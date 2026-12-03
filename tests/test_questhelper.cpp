@@ -1,0 +1,937 @@
+#include "qh_config.h"
+#include "qh_model.h"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+void check_cond(bool cond, const char* expr, int line) {
+    if (!cond) {
+        throw std::string("Assertion failed at line ") + std::to_string(line) + ": " + expr;
+    }
+}
+
+#define CHECK(expr) check_cond((expr), #expr, __LINE__)
+
+void run_test(const char* name, void (*fn)()) {
+    try {
+        fn();
+        ++g_passed;
+        std::cout << "[PASS] tests/test_questhelper.cpp::" << name << "\n";
+    } catch (const std::string& msg) {
+        ++g_failed;
+        std::cout << "[FAIL] tests/test_questhelper.cpp::" << name << " -> " << msg << "\n";
+    } catch (const std::exception& ex) {
+        ++g_failed;
+        std::cout << "[FAIL] tests/test_questhelper.cpp::" << name << " -> " << ex.what() << "\n";
+    }
+}
+
+void config_defaults_avoid_autoloot_hotkey_collisions() {
+    const auto cfg = nax::qh::default_config();
+    CHECK(cfg.hotkey_menu == 0x75);     // F6 (Nax-AutoLoot uses Insert + F7..F11)
+    CHECK(cfg.hotkey_refresh == 0x74);  // F5
+    CHECK(cfg.hotkey_pin_best == 0);
+    CHECK(cfg.hotkey_clear_pin == 0);
+    CHECK(cfg.pin_use_trace_waypoint == true);
+    CHECK(cfg.replace_previous_mod_pin == true);
+    CHECK(cfg.show_challenges == false);
+    CHECK(cfg.language == nax::qh::UiLanguage::English);
+}
+
+void config_parses_utf8_bom_locale_floats_and_clamps_out_of_range() {
+    const std::string ini =
+        "\xEF\xBB\xBF"
+        "[General]\n"
+        "Language=Deutsch\n"
+        "ShowChallenges=true\n"
+        "ShowCompletedSteps=0\n"
+        "ResourceScanRadiusMeters=450,5\n"
+        "OverlayOpacity=40\n"
+        "[MapPin]\n"
+        "PinUseTraceWaypoint=0\n"
+        "PinIconType=99\n"
+        "PinColorIndex=99\n"
+        "ReplacePreviousModPin=false\n"
+        "[Hotkeys]\n"
+        "ToggleMenu=Mouse4\n"
+        "Refresh=F4\n"
+        "PinSelected=F4\n" // duplicate of Refresh -> should deduplicate to None
+        "ClearPin=End\n";
+
+    auto cfg = nax::qh::default_config();
+    nax::qh::parse_config_string(ini, cfg);
+
+    CHECK(cfg.language == nax::qh::UiLanguage::German);
+    CHECK(cfg.show_challenges == true);
+    CHECK(cfg.show_completed_steps == false);
+    CHECK(std::fabs(cfg.resource_scan_radius_meters - 450.5f) < 0.01f);
+    CHECK(cfg.overlay_opacity == nax::qh::kMinOverlayOpacity);
+    CHECK(cfg.pin_use_trace_waypoint == false);
+    CHECK(cfg.pin_icon_type == 0);
+    CHECK(cfg.pin_color_index == 0);
+    CHECK(cfg.replace_previous_mod_pin == false);
+    CHECK(cfg.hotkey_menu == VK_XBUTTON1);
+    CHECK(cfg.hotkey_refresh == VK_F4);
+    CHECK(cfg.hotkey_pin_best == 0);
+    CHECK(cfg.hotkey_clear_pin == VK_END);
+}
+
+void config_rejects_unsafe_hotkeys_and_never_unbinds_menu() {
+    const std::string ini =
+        "[Hotkeys]\n"
+        "ToggleMenu=None\n"
+        "Refresh=0x01\n"   // VK_LBUTTON -> unsafe
+        "PinSelected=0x1B\n" // VK_ESCAPE -> unsafe
+        "ClearPin=F3\n";
+
+    auto cfg = nax::qh::default_config();
+    nax::qh::parse_config_string(ini, cfg);
+
+    CHECK(cfg.hotkey_menu == nax::qh::kDefaultHotkeyMenu);
+    CHECK(cfg.hotkey_refresh == nax::qh::kDefaultHotkeyRefresh);
+    CHECK(cfg.hotkey_pin_best == nax::qh::kDefaultHotkeyPinBest);
+    CHECK(cfg.hotkey_clear_pin == VK_F3);
+    CHECK(!nax::qh::is_safe_hotkey_vk(VK_LBUTTON));
+    CHECK(!nax::qh::is_safe_hotkey_vk(VK_ESCAPE));
+    CHECK(nax::qh::is_safe_hotkey_vk(VK_XBUTTON2));
+}
+
+void config_atomic_save_and_reload_round_trip() {
+    namespace fs = std::filesystem;
+    const fs::path temp_file = fs::temp_directory_path() / L"nax_qh_unit_test_config.ini";
+    std::error_code ec;
+    fs::remove(temp_file, ec);
+
+    auto orig = nax::qh::default_config();
+    orig.language = nax::qh::UiLanguage::German;
+    orig.resource_scan_radius_meters = 500.0f;
+    orig.pin_color_index = 4;
+    orig.hotkey_pin_best = VK_HOME;
+    orig.hotkey_clear_pin = VK_XBUTTON2;
+
+    CHECK(nax::qh::save_config_file_atomic(temp_file.wstring(), orig));
+
+    nax::qh::QuestHelperConfig loaded{};
+    CHECK(nax::qh::reload_config_file(temp_file.wstring(), loaded));
+    CHECK(loaded.language == orig.language);
+    CHECK(std::fabs(loaded.resource_scan_radius_meters - 500.0f) < 0.01f);
+    CHECK(loaded.pin_color_index == 4);
+    CHECK(loaded.hotkey_pin_best == VK_HOME);
+    CHECK(loaded.hotkey_clear_pin == VK_XBUTTON2);
+
+    fs::remove(temp_file, ec);
+}
+
+void coordinate_validation_and_compass_bearing_match_hernand_geometry() {
+    CHECK(!nax::qh::is_coord_nonzero(0.0f, 0.0f, 0.0f));
+    CHECK(!nax::qh::is_coord_nonzero(std::numeric_limits<float>::quiet_NaN(), 10.0f, 20.0f));
+    CHECK(!nax::qh::is_coord_nonzero(9999999.0f, 0.0f, 0.0f));
+    CHECK(nax::qh::is_coord_nonzero(-10347.0f, 537.0f, -3983.0f));
+
+    // Verified live Hernand Castle coordinates: Turnali smithy (-10633, -3839) -> Fine Timber (-10347, -3983)
+    const float dist = nax::qh::horizontal_distance(-10633.3f, -3839.2f, -10347.0f, -3983.0f);
+    CHECK(dist > 315.0f && dist < 325.0f);
+    const float brg = nax::qh::compute_bearing_deg(-10633.3f, -3839.2f, -10347.0f, -3983.0f);
+    CHECK(brg > 110.0f && brg < 125.0f); // East-Southeast
+    CHECK(std::string(nax::qh::bearing_to_compass(brg)) == "SE");
+
+    CHECK(std::string(nax::qh::bearing_to_compass(0.0f)) == "N");
+    CHECK(std::string(nax::qh::bearing_to_compass(90.0f)) == "E");
+    CHECK(std::string(nax::qh::bearing_to_compass(180.0f)) == "S");
+    CHECK(std::string(nax::qh::bearing_to_compass(270.0f)) == "W");
+    CHECK(nax::qh::format_distance(320.4f) == "320 m");
+    CHECK(nax::qh::format_distance(1450.0f) == "1.45 km");
+}
+
+void resolve_best_objective_prefers_active_then_upcoming_step_coord() {
+    nax::qh::QuestEntry q{};
+    q.title = "Turnali's Request";
+    q.active_step_index = 0;
+
+    nax::qh::QuestStepInfo s0{};
+    s0.objective_text = "Talk";
+    s0.status = nax::qh::StepStatus::Active;
+    // Simulate step 0 having no static coordinate
+    s0.coord.valid = false;
+
+    nax::qh::QuestStepInfo s1{};
+    s1.objective_text = "Get fine timber";
+    s1.status = nax::qh::StepStatus::Upcoming;
+    s1.coord.valid = true;
+    s1.coord.x = -10347.0f;
+    s1.coord.y = 537.0f;
+    s1.coord.z = -3983.0f;
+    s1.coord.radius_m = 40.0f;
+    s1.coord.source = nax::qh::CoordSource::DirectMission;
+
+    q.steps.push_back(s0);
+    q.steps.push_back(s1);
+
+    nax::qh::resolve_best_objective(q, -10626.4f, -3813.3f);
+    CHECK(q.best_coord.valid);
+    CHECK(q.best_coord_step_index == 1);
+    CHECK(q.best_coord_is_upcoming == true);
+    CHECK(q.distance_m > 320.0f && q.distance_m < 335.0f);
+
+    // Now give step 0 a valid coordinate: active step must take precedence.
+    q.steps[0].coord.valid = true;
+    q.steps[0].coord.x = -10633.3f;
+    q.steps[0].coord.y = 613.6f;
+    q.steps[0].coord.z = -3839.2f;
+    nax::qh::resolve_best_objective(q, -10626.4f, -3813.3f);
+    CHECK(q.best_coord_step_index == 0);
+    CHECK(q.best_coord_is_upcoming == false);
+    CHECK(q.distance_m > 24.0f && q.distance_m < 30.0f);
+}
+
+void filter_and_sort_hides_challenges_matches_required_items_and_ranks_recent_first() {
+    std::vector<nax::qh::QuestEntry> list;
+
+    nax::qh::QuestEntry ch{};
+    ch.title = "Sanctum of Penitence";
+    ch.internal_name = "ShadowTemple_0001";
+    ch.category = nax::qh::classify_quest_category(ch.internal_name, "");
+    ch.accept_timestamp = 0x18D;
+    ch.is_active_journal_quest = false;
+    list.push_back(ch);
+
+    nax::qh::QuestEntry turnali{};
+    turnali.title = "Turnali's Request";
+    turnali.internal_name = "Mission_HernandCastle_Turnuli";
+    turnali.category = nax::qh::classify_quest_category(turnali.internal_name, "Quest_Node_Her_HernandCastle_MerchantStory");
+    turnali.accept_timestamp = 0x71641;
+    turnali.is_active_journal_quest = true;
+    nax::qh::QuestStepInfo st{};
+    st.objective_text = "Hand over 3 pieces of fine timber";
+    nax::qh::RequiredItemInfo req{};
+    req.internal_name = "Fine_Wood";
+    req.display_name = "Fine Timber";
+    req.required_count = 3;
+    st.required_items.push_back(req);
+    turnali.steps.push_back(st);
+    list.push_back(turnali);
+
+    nax::qh::QuestEntry newer{};
+    newer.title = "Actions Speak Volumes";
+    newer.internal_name = "Mission_MeetAlustain_Alchemist_Cleaning";
+    newer.category = nax::qh::classify_quest_category(newer.internal_name, "Quest_MeetAlustain_Test", 0);
+    newer.accept_timestamp = 0x72A4D;
+    newer.is_active_journal_quest = true;
+    list.push_back(newer);
+    CHECK(newer.category == nax::qh::QuestCategory::Main);
+
+    // Default filter hides Challenge and unaccepted world quests, ranking newer active quest first.
+    const auto def = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::All, false, false, "");
+    CHECK(def.size() == 2);
+    CHECK(list[def[0]].title == "Actions Speak Volumes");
+    CHECK(list[def[1]].title == "Turnali's Request");
+
+    // Search by required item name finds Turnali's Request.
+    const auto by_item = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::All, false, false, "fine timber");
+    CHECK(by_item.size() == 1);
+    CHECK(list[by_item[0]].title == "Turnali's Request");
+
+    // Explicit Challenge category shows Challenge even when show_challenges is false.
+    const auto only_ch = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::Challenge, false, false, "");
+    CHECK(only_ch.size() == 1);
+    CHECK(list[only_ch[0]].title == "Sanctum of Penitence");
+}
+
+void identifier_tokenizer_splits_snake_and_camel_case_and_drops_noise() {
+    const auto t1 = nax::qh::tokenize_identifier("Mission_HernandCastle_Turnuli");
+    CHECK(t1.size() == 3);
+    CHECK(t1[0] == "hernand");
+    CHECK(t1[1] == "castle");
+    CHECK(t1[2] == "turnuli");
+
+    const auto t2 = nax::qh::tokenize_identifier("IronStone");
+    CHECK(t2.size() == 2);
+    CHECK(t2[0] == "iron");
+    CHECK(t2[1] == "stone");
+}
+
+void filter_and_sort_strict_weak_ordering_handles_close_distances_and_nan() {
+    std::vector<nax::qh::QuestEntry> list;
+
+    auto make_q = [](uint32_t key, const char* title, float dist) {
+        nax::qh::QuestEntry q{};
+        q.mission_key = key;
+        q.title = title;
+        q.category = nax::qh::QuestCategory::Side;
+        q.accept_timestamp = 1000;
+        q.is_active_journal_quest = true;
+        q.best_coord.valid = true;
+        q.distance_m = dist;
+        return q;
+    };
+
+    // Distances 10.0, 10.6, 11.2 would violate strict weak ordering under a fuzzy |da-db|>1 comparator.
+    list.push_back(make_q(30, "Quest C", 11.2f));
+    list.push_back(make_q(10, "Quest A", 10.0f));
+    list.push_back(make_q(20, "Quest B", 10.6f));
+    list.push_back(make_q(40, "Quest NaN", std::numeric_limits<float>::quiet_NaN()));
+    list.push_back(make_q(50, "Quest Neg", -5.0f));
+    list.push_back(make_q(15, "Quest A2", 10.0f));
+
+    const auto sorted = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::All, false, false, "");
+    CHECK(sorted.size() == 6);
+    // Finite non-negative distances sort ascending by rounded meter bucket, then mission_key, then invalid/NaN last.
+    CHECK(list[sorted[0]].mission_key == 10);
+    CHECK(list[sorted[1]].mission_key == 15);
+    CHECK(list[sorted[2]].mission_key == 20);
+    CHECK(list[sorted[3]].mission_key == 30);
+    CHECK(list[sorted[4]].mission_key == 40);
+    CHECK(list[sorted[5]].mission_key == 50);
+}
+
+void config_digit_hotkeys_round_trip_and_negative_u32_rejected() {
+    auto cfg = nax::qh::default_config();
+    cfg.hotkey_menu = static_cast<uint32_t>('0');     // VK 0x30 -> must serialize as "D0", not "0" (None)
+    cfg.hotkey_refresh = static_cast<uint32_t>('9');  // VK 0x39 -> "D9"
+    cfg.resource_scan_radius_meters = 325.5f;
+
+    CHECK(nax::qh::hotkey_name(cfg.hotkey_menu) == "D0");
+    CHECK(nax::qh::hotkey_name(cfg.hotkey_refresh) == "D9");
+
+    const std::string serialized = nax::qh::serialize_config(cfg);
+    CHECK(serialized.find("ToggleMenu=D0") != std::string::npos);
+    CHECK(serialized.find("Refresh=D9") != std::string::npos);
+    CHECK(serialized.find("ResourceScanRadiusMeters=325.5") != std::string::npos);
+
+    nax::qh::QuestHelperConfig reparsed{};
+    nax::qh::parse_config_string(serialized, reparsed);
+    CHECK(reparsed.hotkey_menu == static_cast<uint32_t>('0'));
+    CHECK(reparsed.hotkey_refresh == static_cast<uint32_t>('9'));
+    CHECK(std::fabs(reparsed.resource_scan_radius_meters - 325.5f) < 0.01f);
+
+    uint32_t alt_f6 = 0;
+    uint32_t bad_alt_f4 = 0;
+    CHECK(nax::qh::parse_hotkey_value("Alt+F6", alt_f6));
+    CHECK(nax::qh::hotkey_name(alt_f6) == "Alt+F6");
+    CHECK(!nax::qh::parse_hotkey_value("Alt+F4", bad_alt_f4));
+
+    // Negative integers and malformed tokens must be rejected cleanly without unsigned wraparound.
+    nax::qh::QuestHelperConfig neg_test = nax::qh::default_config();
+    neg_test.overlay_opacity = 220;
+    neg_test.pin_color_index = 3;
+    const std::string bad_ini =
+        "[General]\n"
+        "OverlayOpacity=-5\n"
+        "[MapPin]\n"
+        "PinColorIndex=-1\n"
+        "PinIconType=010\n";
+    nax::qh::parse_config_string(bad_ini, neg_test);
+    CHECK(neg_test.overlay_opacity == 220);
+    CHECK(neg_test.pin_color_index == 3);
+    CHECK(neg_test.pin_icon_type == 10); // Base-10 parse, not octal 8.
+}
+
+void config_reload_rejects_empty_file_and_preserves_existing_settings() {
+    namespace fs = std::filesystem;
+    const fs::path temp_file = fs::temp_directory_path() / L"nax_qh_unit_test_empty.ini";
+    std::error_code ec;
+    fs::remove(temp_file, ec);
+
+    {
+        std::ofstream out(temp_file, std::ios::binary | std::ios::trunc);
+        CHECK(out.is_open());
+    }
+
+    auto existing = nax::qh::default_config();
+    existing.language = nax::qh::UiLanguage::German;
+    existing.pin_color_index = 5;
+    existing.resource_scan_radius_meters = 750.0f;
+
+    CHECK(!nax::qh::reload_config_file(temp_file.wstring(), existing));
+    CHECK(existing.language == nax::qh::UiLanguage::German);
+    CHECK(existing.pin_color_index == 5);
+    CHECK(std::fabs(existing.resource_scan_radius_meters - 750.0f) < 0.01f);
+
+    fs::remove(temp_file, ec);
+}
+
+void config_semicolon_hotkey_and_zero_based_pin_uid_sentinel() {
+    auto cfg = nax::qh::default_config();
+    const std::string ini =
+        "[Hotkeys]\n"
+        "Refresh=; ; inline comment after whitespace\n"
+        "PinSelected=Semicolon ; comment\n";
+    nax::qh::parse_config_string(ini, cfg);
+    CHECK(cfg.hotkey_refresh == 0xBA); // VK_OEM_1 (Semicolon)
+    CHECK(cfg.hotkey_pin_best == 0);   // Deduplicated against Refresh
+
+    // Native Crimson Desert pin UIDs are 0-based (0 is valid); kInvalidPinUid must be UINT64_MAX.
+    nax::qh::ActivePinStatus pin{};
+    CHECK(!pin.has_mod_pin);
+    CHECK(pin.pin_uid == nax::qh::kInvalidPinUid);
+    CHECK(pin.pin_uid != 0ULL);
+}
+
+void filter_and_sort_shows_only_active_journal_quests_by_default_and_ranks_them_first() {
+    std::vector<nax::qh::QuestEntry> list;
+
+    // 200 unaccepted world encounter quests (like roadside triggers with 0x0002 subs)
+    for (uint32_t i = 0; i < 200; ++i) {
+        nax::qh::QuestEntry w{};
+        w.mission_key = 1000 + i;
+        w.title = "World Event " + std::to_string(i);
+        w.category = nax::qh::QuestCategory::Side;
+        w.accept_timestamp = 0x999999; // Even higher timestamp must NOT beat active journal quests
+        w.is_active_journal_quest = false;
+        w.best_coord.valid = true;
+        w.distance_m = static_cast<float>(500 - i);
+        list.push_back(w);
+    }
+
+    nax::qh::QuestEntry active1{};
+    active1.mission_key = 1;
+    active1.title = "Turnali's Request";
+    active1.category = nax::qh::QuestCategory::Faction;
+    active1.accept_timestamp = 0x71641;
+    active1.is_active_journal_quest = true;
+    active1.best_coord.valid = true;
+    active1.distance_m = 320.0f;
+    list.push_back(active1);
+
+    nax::qh::QuestEntry active2{};
+    active2.mission_key = 2;
+    active2.title = "Actions Speak Volumes";
+    active2.category = nax::qh::QuestCategory::Main;
+    active2.accept_timestamp = 0x72A4D;
+    active2.is_active_journal_quest = true;
+    list.push_back(active2);
+
+    // Default Active view: ONLY the 2 active journal quests, never the 200 world encounters.
+    const auto active_only = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::All, false, false, "");
+    CHECK(active_only.size() == 2);
+    CHECK(list[active_only[0]].mission_key == 2);
+    CHECK(list[active_only[1]].mission_key == 1);
+
+    // World tab: shows the 200 unaccepted world encounters sorted closest-first.
+    const auto world_tab = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::World, false, false, "");
+    CHECK(world_tab.size() == 200);
+    CHECK(list[world_tab[0]].mission_key == 1199); // distance 301m (closest)
+
+    // When show_world_encounters is explicitly enabled, active journal quests STILL sort strictly first.
+    const auto combined = nax::qh::filter_and_sort_quests(list, nax::qh::QuestCategory::All, true, false, "");
+    CHECK(combined.size() == 202);
+    CHECK(list[combined[0]].is_active_journal_quest == true);
+    CHECK(list[combined[1]].is_active_journal_quest == true);
+    CHECK(list[combined[2]].is_active_journal_quest == false);
+}
+
+void elevation_delta_formats_up_down_and_same_floor_cleanly() {
+    CHECK(nax::qh::format_elevation_delta(649.5f, 650.8f).empty());
+    CHECK(nax::qh::format_elevation_delta(649.5f, 647.2f).empty());
+    CHECK(nax::qh::format_elevation_delta(649.5f, 653.5f) == " \xE2\x86\x91""4m");
+    CHECK(nax::qh::format_elevation_delta(649.5f, 643.0f) == " \xE2\x86\x93""6m" ||
+          nax::qh::format_elevation_delta(649.5f, 643.0f) == " \xE2\x86\x93""7m");
+    CHECK(nax::qh::format_elevation_delta(std::numeric_limits<float>::quiet_NaN(), 650.0f).empty());
+}
+
+void memory_fragment_region_classification_and_learned_filtering_work() {
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Her_Recall") == nax::qh::WorldRegion::Hernand);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Pai_Trace") == nax::qh::WorldRegion::Pailune);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Dem_Town") == nax::qh::WorldRegion::Demeniss);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Del_Nature") == nax::qh::WorldRegion::Delesyia);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Crim_History") == nax::qh::WorldRegion::CrimsonDesert);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Abyss_HideWay") == nax::qh::WorldRegion::Abyss);
+    CHECK(nax::qh::classify_region_from_identifier("KnowledgeGroup_VisioneReadMemory_Alustin_Journal_History") == nax::qh::WorldRegion::Archive);
+
+    std::vector<nax::qh::MemoryFragmentEntry> list;
+    {
+        nax::qh::MemoryFragmentEntry a{};
+        a.knowledge_key = 1001;
+        a.title = "Hidden Treasure";
+        a.region = nax::qh::WorldRegion::Hernand;
+        a.is_learned = true;
+        a.distance_m = 50.0f;
+        list.push_back(a);
+    }
+    {
+        nax::qh::MemoryFragmentEntry b{};
+        b.knowledge_key = 1002;
+        b.title = "Old Grave";
+        b.region = nax::qh::WorldRegion::Hernand;
+        b.is_learned = false;
+        b.distance_m = 420.0f;
+        list.push_back(b);
+    }
+    {
+        nax::qh::MemoryFragmentEntry c{};
+        c.knowledge_key = 1003;
+        c.title = "Mossy Generator";
+        c.region = nax::qh::WorldRegion::Delesyia;
+        c.is_learned = false;
+        c.distance_m = 180.0f;
+        list.push_back(c);
+    }
+
+    // Default (show_learned = false) hides learned fragments and sorts nearest unlearned first.
+    const auto unlearned = nax::qh::filter_and_sort_memory_fragments(list, nax::qh::WorldRegion::All, false, "");
+    CHECK(unlearned.size() == 2);
+    CHECK(list[unlearned[0]].knowledge_key == 1003);
+    CHECK(list[unlearned[1]].knowledge_key == 1002);
+
+    // Region filter narrows to Hernand only.
+    const auto her_only = nax::qh::filter_and_sort_memory_fragments(list, nax::qh::WorldRegion::Hernand, false, "");
+    CHECK(her_only.size() == 1);
+    CHECK(list[her_only[0]].knowledge_key == 1002);
+
+    // When show_learned = true, unlearned fragments still sort strictly ahead of learned ones.
+    const auto all_mems = nax::qh::filter_and_sort_memory_fragments(list, nax::qh::WorldRegion::All, true, "");
+    CHECK(all_mems.size() == 3);
+    CHECK(list[all_mems[0]].is_learned == false);
+    CHECK(list[all_mems[1]].is_learned == false);
+    CHECK(list[all_mems[2]].is_learned == true);
+}
+
+void bounty_filtering_and_status_ranking_prioritize_active_then_nearest_open() {
+    CHECK(nax::qh::classify_region_from_identifier("Quest_Node_Her_HernandCastle_Wanted") == nax::qh::WorldRegion::Hernand);
+    CHECK(nax::qh::classify_region_from_identifier("Quest_Node_Kwe_Pailune_Wanted") == nax::qh::WorldRegion::Pailune);
+    CHECK(nax::qh::classify_region_from_identifier("Quest_Faction_Demeniss_Wanted") == nax::qh::WorldRegion::Demeniss);
+    CHECK(nax::qh::classify_region_from_identifier("Quest_Node_Del_DelesyiaCastle_Wanted") == nax::qh::WorldRegion::Delesyia);
+    CHECK(nax::qh::classify_region_from_identifier("Quest_Node_Crim_Tashkalp_Wanted") == nax::qh::WorldRegion::CrimsonDesert);
+
+    std::vector<nax::qh::BountyEntry> list;
+    {
+        nax::qh::BountyEntry done{};
+        done.mission_key = 2001;
+        done.title = "Bounty Notice - Jeffrey";
+        done.region = nax::qh::WorldRegion::Hernand;
+        done.status = nax::qh::BountyStatus::Completed;
+        done.outlaw_coord.valid = true;
+        done.distance_m = 40.0f;
+        list.push_back(done);
+    }
+    {
+        nax::qh::BountyEntry open_far{};
+        open_far.mission_key = 2002;
+        open_far.title = "Bounty Notice - Simon de Montfort";
+        open_far.region = nax::qh::WorldRegion::Hernand;
+        open_far.status = nax::qh::BountyStatus::NotAccepted;
+        open_far.outlaw_coord.valid = true;
+        open_far.distance_m = 900.0f;
+        list.push_back(open_far);
+    }
+    {
+        nax::qh::BountyEntry active{};
+        active.mission_key = 2003;
+        active.title = "Bounty Notice - Haldin";
+        active.region = nax::qh::WorldRegion::Hernand;
+        active.status = nax::qh::BountyStatus::Active;
+        active.outlaw_coord.valid = true;
+        active.distance_m = 1500.0f;
+        list.push_back(active);
+    }
+    {
+        nax::qh::BountyEntry open_near{};
+        open_near.mission_key = 2004;
+        open_near.title = "Bounty Notice - Torfinn";
+        open_near.region = nax::qh::WorldRegion::Pailune;
+        open_near.status = nax::qh::BountyStatus::NotAccepted;
+        open_near.outlaw_coord.valid = true;
+        open_near.distance_m = 300.0f;
+        list.push_back(open_near);
+    }
+
+    // Default (show_completed = false) hides Completed, ranks Active first, then nearest NotAccepted.
+    const auto open = nax::qh::filter_and_sort_bounties(list, nax::qh::WorldRegion::All, false, "");
+    CHECK(open.size() == 3);
+    CHECK(list[open[0]].mission_key == 2003); // Active
+    CHECK(list[open[1]].mission_key == 2004); // NotAccepted 300m
+    CHECK(list[open[2]].mission_key == 2002); // NotAccepted 900m
+
+    // Search query matches outlaw name case-insensitively.
+    const auto search = nax::qh::filter_and_sort_bounties(list, nax::qh::WorldRegion::All, true, "montfort");
+    CHECK(search.size() == 1);
+    CHECK(list[search[0]].mission_key == 2002);
+}
+
+void config_hide_learned_memories_on_map_defaults_true_and_round_trips() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.hide_learned_memories_on_map);
+
+    const std::string def_ini = nax::qh::serialize_config(cfg);
+    CHECK(def_ini.find("HideLearnedMemoriesOnMap=1") != std::string::npos);
+
+    cfg.hide_learned_memories_on_map = false;
+    const std::string off_ini = nax::qh::serialize_config(cfg);
+    CHECK(off_ini.find("HideLearnedMemoriesOnMap=0") != std::string::npos);
+
+    auto reparsed_off = nax::qh::default_config();
+    nax::qh::parse_config_string(off_ini, reparsed_off);
+    CHECK(!reparsed_off.hide_learned_memories_on_map);
+
+    auto reparsed_on = reparsed_off;
+    nax::qh::parse_config_string(def_ini, reparsed_on);
+    CHECK(reparsed_on.hide_learned_memories_on_map);
+}
+
+void config_reveal_teleporters_on_map_defaults_true_and_round_trips() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.reveal_teleporters_on_map);
+
+    const std::string def_ini = nax::qh::serialize_config(cfg);
+    CHECK(def_ini.find("RevealTeleportersOnMap=1") != std::string::npos);
+
+    cfg.reveal_teleporters_on_map = false;
+    const std::string off_ini = nax::qh::serialize_config(cfg);
+    CHECK(off_ini.find("RevealTeleportersOnMap=0") != std::string::npos);
+
+    auto reparsed_off = nax::qh::default_config();
+    nax::qh::parse_config_string(off_ini, reparsed_off);
+    CHECK(!reparsed_off.reveal_teleporters_on_map);
+
+    auto reparsed_on = reparsed_off;
+    nax::qh::parse_config_string(def_ini, reparsed_on);
+    CHECK(reparsed_on.reveal_teleporters_on_map);
+}
+
+void teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey() {
+    // Enabled Field pad stays Blue (0x0100), allows fast travel, keeps caller template, and clears any stale Disabled icon (0x0103).
+    const auto en_field = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsEnabled, true, true);
+    CHECK(en_field.should_show);
+    CHECK(en_field.allow_fast_travel);
+    CHECK(en_field.target_texture_id == nax::qh::kTexAbyssRuinsEnabled);
+    CHECK(en_field.remove_opposite_texture_id == nax::qh::kTexAbyssRuinsDisabled);
+    CHECK(en_field.target_template_name == nullptr);
+
+    // Enabled Sky Island pad stays Blue Sky (0x0101) and allows fast travel even when reveal is OFF.
+    const auto en_sky = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsSkyEnabled, true, false);
+    CHECK(en_sky.should_show);
+    CHECK(en_sky.allow_fast_travel);
+    CHECK(en_sky.target_texture_id == nax::qh::kTexAbyssRuinsSkyEnabled);
+    CHECK(en_sky.remove_opposite_texture_id == nax::qh::kTexAbyssRuinsSkyDisabled);
+    CHECK(en_sky.target_template_name == nullptr);
+
+    // Missing Field pad with reveal ON becomes native Grey/Disabled (0x0103) with matching MapIcon_Abyss_Ruins_Disabled template, blocks fast travel, and avoids '?' 0x0120.
+    const auto mis_field = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsEnabled, false, true);
+    CHECK(mis_field.should_show);
+    CHECK(!mis_field.allow_fast_travel);
+    CHECK(mis_field.target_texture_id == nax::qh::kTexAbyssRuinsDisabled);
+    CHECK(mis_field.target_texture_id != 0x0100u);
+    CHECK(mis_field.target_texture_id != 0x0120u);
+    CHECK(mis_field.remove_opposite_texture_id == nax::qh::kTexAbyssRuinsEnabled);
+    CHECK(mis_field.target_template_name != nullptr);
+    CHECK(std::strcmp(mis_field.target_template_name, nax::qh::kMapIconTemplateMissingField) == 0);
+
+    // Missing Sky Island pad with reveal ON becomes native Grey/Disabled Sky (0x0104) with matching MapIcon_Abyss_Ruins_Disabled template, blocks fast travel, and avoids '?' 0x0121.
+    const auto mis_sky = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsSkyEnabled, false, true);
+    CHECK(mis_sky.should_show);
+    CHECK(!mis_sky.allow_fast_travel);
+    CHECK(mis_sky.target_texture_id == nax::qh::kTexAbyssRuinsSkyDisabled);
+    CHECK(mis_sky.target_texture_id != 0x0101u);
+    CHECK(mis_sky.target_texture_id != 0x0121u);
+    CHECK(mis_sky.remove_opposite_texture_id == nax::qh::kTexAbyssRuinsSkyEnabled);
+    CHECK(mis_sky.target_template_name != nullptr);
+    CHECK(std::strcmp(mis_sky.target_template_name, nax::qh::kMapIconTemplateMissingSky) == 0);
+
+    // Missing pad with reveal OFF is hidden, blocks fast travel, and removes any previously shown missing icon.
+    const auto mis_hidden = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsEnabled, false, false);
+    CHECK(!mis_hidden.should_show);
+    CHECK(!mis_hidden.allow_fast_travel);
+    CHECK(mis_hidden.remove_opposite_texture_id == nax::qh::kTexAbyssRuinsDisabled);
+    CHECK(mis_hidden.target_template_name == nullptr);
+
+    // Unrelated map icons pass through untouched.
+    const auto other = nax::qh::decide_teleporter_map_icon(0x0042u, false, true);
+    CHECK(other.should_show);
+    CHECK(other.allow_fast_travel);
+    CHECK(other.target_texture_id == 0x0042u);
+    CHECK(other.remove_opposite_texture_id == 0xFFFFu);
+    CHECK(other.target_template_name == nullptr);
+}
+
+void teleporter_region_classification_and_missing_first_sorting_work() {
+    CHECK(nax::qh::classify_region_from_identifier("Knowledge_AbyssRuins_Her_0021") == nax::qh::WorldRegion::Hernand);
+    CHECK(nax::qh::classify_region_from_identifier("Knowledge_AbyssRuins_CD_0001") == nax::qh::WorldRegion::CrimsonDesert);
+    CHECK(nax::qh::classify_region_from_identifier("Knowledge_AbyssRuins_AbyssIsland_0001") == nax::qh::WorldRegion::Abyss);
+
+    std::vector<nax::qh::TeleporterEntry> list;
+    {
+        nax::qh::TeleporterEntry a{};
+        a.knowledge_key = 3001;
+        a.title = "Hernand Castle";
+        a.region = nax::qh::WorldRegion::Hernand;
+        a.is_unlocked = true;
+        a.distance_m = 50.0f;
+        list.push_back(a);
+    }
+    {
+        nax::qh::TeleporterEntry b{};
+        b.knowledge_key = 3002;
+        b.title = "Perwin Gate";
+        b.region = nax::qh::WorldRegion::Hernand;
+        b.is_unlocked = false;
+        b.distance_m = 420.0f;
+        list.push_back(b);
+    }
+    {
+        nax::qh::TeleporterEntry c{};
+        c.knowledge_key = 3003;
+        c.title = "Sky Island Nexus #03";
+        c.kind = nax::qh::TeleporterKind::SkyIsland;
+        c.region = nax::qh::WorldRegion::Abyss;
+        c.is_unlocked = false;
+        c.distance_m = 180.0f;
+        list.push_back(c);
+    }
+
+    // Missing-only hides acquired pads and sorts nearest missing first.
+    const auto missing = nax::qh::filter_and_sort_teleporters(list, nax::qh::WorldRegion::All, false, "");
+    CHECK(missing.size() == 2);
+    CHECK(list[missing[0]].knowledge_key == 3003);
+    CHECK(list[missing[1]].knowledge_key == 3002);
+
+    // Show-all ranks missing pads ahead of acquired pads.
+    const auto all = nax::qh::filter_and_sort_teleporters(list, nax::qh::WorldRegion::All, true, "");
+    CHECK(all.size() == 3);
+    CHECK(list[all[0]].knowledge_key == 3003);
+    CHECK(list[all[1]].knowledge_key == 3002);
+    CHECK(list[all[2]].knowledge_key == 3001);
+
+    // Region filter + search match cleanly.
+    const auto her = nax::qh::filter_and_sort_teleporters(list, nax::qh::WorldRegion::Hernand, true, "perwin");
+    CHECK(her.size() == 1);
+    CHECK(list[her[0]].knowledge_key == 3002);
+}
+
+void config_show_minimap_icons_on_world_map_defaults_true_and_round_trips() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.show_minimap_icons_on_world_map);
+
+    const std::string def_ini = nax::qh::serialize_config(cfg);
+    CHECK(def_ini.find("ShowMinimapIconsOnWorldMap=1") != std::string::npos);
+
+    cfg.show_minimap_icons_on_world_map = false;
+    const std::string off_ini = nax::qh::serialize_config(cfg);
+    CHECK(off_ini.find("ShowMinimapIconsOnWorldMap=0") != std::string::npos);
+
+    auto reparsed_off = nax::qh::default_config();
+    nax::qh::parse_config_string(off_ini, reparsed_off);
+    CHECK(!reparsed_off.show_minimap_icons_on_world_map);
+
+    auto reparsed_on = reparsed_off;
+    nax::qh::parse_config_string(def_ini, reparsed_on);
+    CHECK(reparsed_on.show_minimap_icons_on_world_map);
+}
+
+void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicates() {
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDropItem));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDialogInteraction));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDeadBodyLootable));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDeadBodyLootableSub));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexOceanDropBox));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexSomethingItem00));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssTreasureBox));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssTreasureBoxOpened));
+
+    // Native World Map icons (teleporters, chests, campfires, generic dots) must never be mirrored.
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssRuinsEnabled));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssRuinsDisabled));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x00F8u));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x0122u));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0xFFFFu));
+}
+
+void minimap_tooltip_description_includes_localized_category_distance_and_elevation() {
+    const std::string en = nax::qh::build_minimap_tooltip_description(
+        nax::qh::kTexDropItem, false, 100.0f, 50.0f, 100.0f, 100.0f, 44.0f, 110.0f);
+    CHECK(en.find("Dropped Item") != std::string::npos);
+    CHECK(en.find("10 m") != std::string::npos);
+    CHECK(en.find("6m") != std::string::npos);
+
+    const std::string de = nax::qh::build_minimap_tooltip_description(
+        nax::qh::kTexDialogInteraction, true, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(de == "Interaktion / Gespraech");
+}
+
+void nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_ids() {
+    // Decorative props from Lioncrest Manor must be filtered out of automatic Nearby scans.
+    CHECK(nax::qh::is_decorative_clutter_prop("Collection_Prop_Bottle_0037"));
+    CHECK(nax::qh::is_decorative_clutter_prop("Collection_Prop_Cup_0002"));
+    CHECK(nax::qh::is_decorative_clutter_prop("gimmick_collection_prop_Ceramic_0024"));
+    CHECK(nax::qh::is_decorative_clutter_prop("Door_Wooden_01"));
+    CHECK(nax::qh::is_decorative_clutter_prop(""));
+
+    // Genuine gatherables, mines, herbs, and treasure chests (including ambiguous substrings) must never be filtered out.
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Collect_Iron_Ore_0012"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Herb_Silverleaf_03"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_LevelTreasureBox_01"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("DropItem_Pouch_01"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Collectable_Herb_01"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Vegetable_Carrot_02"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Herb_Bed_01"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Ore_Bed_02"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Swallow_Nest_01"));
+
+    // Friendly formatter strips technical prefixes and trailing numeric IDs.
+    CHECK(nax::qh::format_friendly_gimmick_name("Gimmick_Collect_Iron_Ore_0012") == "Iron Ore");
+    CHECK(nax::qh::format_friendly_gimmick_name("gimmick_collection_prop_Ceramic_0024") == "Ceramic");
+    CHECK(nax::qh::format_friendly_gimmick_name("Gimmick_Herb_Silverleaf_03") == "Herb Silverleaf");
+}
+
+void nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers() {
+    // Non-housing gimmick with a Barley drop table is matched as Gatherable even if internal name is opaque.
+    const auto crop = nax::qh::classify_nearby_all_resources(
+        true, false, false, false, "Gimmick_FieldProp_042", "Field Prop", {"Barley"}, false);
+    CHECK(crop.matched);
+    CHECK(crop.kind == nax::qh::NearbyTargetKind::Gatherable);
+    CHECK(crop.matched_for == "Drops: Barley");
+
+    // Housing furniture gimmick with a drop table must not flood Scan All Resources.
+    const auto housing = nax::qh::classify_nearby_all_resources(
+        true, false, true, false, "Gimmick_House_Chair_01", "Chair", {"Wooden Chair"}, false);
+    CHECK(!housing.matched);
+
+    // Huntable wild boar dropping Tough Meat is classified as Wildlife with drop summary.
+    const auto boar = nax::qh::classify_nearby_all_resources(
+        false, false, false, false, "ANI_WildBoar_01", "Wild Boar", {"Tough Meat", "Boar Hide"}, false);
+    CHECK(boar.matched);
+    CHECK(boar.kind == nax::qh::NearbyTargetKind::Wildlife);
+    CHECK(boar.matched_for == "Drops: Tough Meat, Boar Hide");
+
+    // Catchable critter is classified as Wildlife even without keyword match.
+    const auto critter = nax::qh::classify_nearby_all_resources(
+        false, false, false, true, "CRI_Ambient_07", "Golden Flutter", {"Golden Flutter"}, true);
+    CHECK(critter.matched);
+    CHECK(critter.kind == nax::qh::NearbyTargetKind::Wildlife);
+    CHECK(critter.matched_for == "Beute: Golden Flutter");
+
+    // Ordinary villager NPC without Unique_ or Merchant role is excluded from Scan All Resources.
+    const auto villager = nax::qh::classify_nearby_all_resources(
+        false, false, false, false, "NPC_Hernand_Villager_12", "Townsman", {}, false);
+    CHECK(!villager.matched);
+
+    // Merchant NPC is included cleanly.
+    const auto merchant = nax::qh::classify_nearby_all_resources(
+        false, false, false, false, "NPC_Hernand_Blacksmith_01", "Blacksmith", {}, false);
+    CHECK(merchant.matched);
+    CHECK(merchant.kind == nax::qh::NearbyTargetKind::Npc);
+    CHECK(merchant.matched_for == "Merchant");
+}
+
+void nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife() {
+    auto has_tok = [](const std::vector<std::string>& toks, std::string_view needle) {
+        for (const auto& t : toks) {
+            if (t == needle) return true;
+        }
+        return false;
+    };
+
+    std::vector<std::string> meat_toks = nax::qh::tokenize_identifier("Tough Meat");
+    nax::qh::expand_search_synonyms("Tough Meat", meat_toks);
+    CHECK(has_tok(meat_toks, "boar"));
+    CHECK(has_tok(meat_toks, "deer"));
+    CHECK(has_tok(meat_toks, "wolf"));
+
+    std::vector<std::string> barley_toks = nax::qh::tokenize_identifier("Barley");
+    nax::qh::expand_search_synonyms("Barley", barley_toks);
+    CHECK(has_tok(barley_toks, "wheat"));
+    CHECK(has_tok(barley_toks, "crop"));
+    CHECK(has_tok(barley_toks, "grain"));
+
+    // Protected clutter list never drops barley or wheat fields.
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Barley_Bed_01"));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_Wheat_Field_Table_02"));
+}
+
+void nearby_word_boundaries_reject_substring_false_positives_and_housing_chests() {
+    // Substring collisions must NOT misclassify ordinary NPCs, props, or quest queries.
+    CHECK(!nax::qh::is_wildlife_actor("NPC_Crowd_01", "Crowd Member"));
+    CHECK(!nax::qh::is_wildlife_actor("NPC_Crown_Guard", "Crown Guard"));
+    CHECK(!nax::qh::is_wildlife_actor("NPC_Hostage_01", "Stage Performer"));
+    CHECK(nax::qh::is_wildlife_actor("MON_WildBoar_01", "Wild Boar"));
+    CHECK(nax::qh::is_wildlife_actor("Ani_ForestStag_02", "Forest Stag"));
+
+    CHECK(!nax::qh::is_merchant_npc("NPC_Constable_01", "Constable"));
+    CHECK(!nax::qh::is_merchant_npc("NPC_Bishop_01", "Bishop Aldric"));
+    CHECK(!nax::qh::is_merchant_npc("Gimmick_Workshop_01", "Workshop"));
+    CHECK(nax::qh::is_merchant_npc("NPC_StableMaster_01", "Stable Master"));
+    CHECK(nax::qh::is_merchant_npc("NPC_Shopkeeper_01", "Item Shop"));
+
+    CHECK(!nax::qh::is_crop_or_gather_resource("Gimmick_Store_Sign", "Shore Rock"));
+    CHECK(!nax::qh::is_crop_or_gather_resource("Gimmick_Spear_Rack", "Spear Rack"));
+    CHECK(!nax::qh::is_crop_or_gather_resource("Gimmick_Kerze_01", "Kerze"));
+    CHECK(nax::qh::is_crop_or_gather_resource("Gimmick_IronOre_01", "Iron Ore"));
+    CHECK(nax::qh::is_crop_or_gather_resource("Gimmick_Pear_Tree", "Pear"));
+
+    std::vector<std::string> forest_toks;
+    nax::qh::expand_search_synonyms("Forest Hideout Furnace", forest_toks);
+    CHECK(forest_toks.empty());
+
+    // Housing chests/boxes must be excluded in Scan All Resources.
+    const auto housing_chest = nax::qh::classify_nearby_all_resources(
+        true, false, true, false, "Gimmick_Housing_Chest_01", "Storage Chest", {}, false);
+    CHECK(!housing_chest.matched);
+
+    const auto world_chest = nax::qh::classify_nearby_all_resources(
+        true, false, false, false, "Gimmick_Treasure_Chest_01", "Treasure Chest", {}, false);
+    CHECK(world_chest.matched);
+    CHECK(world_chest.kind == nax::qh::NearbyTargetKind::Loot);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
+        const std::string out_utf8 = argv[2];
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, out_utf8.c_str(), -1, nullptr, 0);
+        std::wstring out_w(static_cast<size_t>(wlen > 0 ? wlen - 1 : 0), L'\0');
+        if (wlen > 1) {
+            MultiByteToWideChar(CP_UTF8, 0, out_utf8.c_str(), -1, out_w.data(), wlen - 1);
+        }
+        if (!nax::qh::save_config_file_atomic(out_w, nax::qh::default_config())) {
+            std::cerr << "Failed to write default NaxQuestHelper.ini\n";
+            return 1;
+        }
+        return 0;
+    }
+
+    run_test("config_defaults_avoid_autoloot_hotkey_collisions", config_defaults_avoid_autoloot_hotkey_collisions);
+    run_test("config_parses_utf8_bom_locale_floats_and_clamps_out_of_range", config_parses_utf8_bom_locale_floats_and_clamps_out_of_range);
+    run_test("config_rejects_unsafe_hotkeys_and_never_unbinds_menu", config_rejects_unsafe_hotkeys_and_never_unbinds_menu);
+    run_test("config_atomic_save_and_reload_round_trip", config_atomic_save_and_reload_round_trip);
+    run_test("coordinate_validation_and_compass_bearing_match_hernand_geometry", coordinate_validation_and_compass_bearing_match_hernand_geometry);
+    run_test("resolve_best_objective_prefers_active_then_upcoming_step_coord", resolve_best_objective_prefers_active_then_upcoming_step_coord);
+    run_test("filter_and_sort_hides_challenges_matches_required_items_and_ranks_recent_first", filter_and_sort_hides_challenges_matches_required_items_and_ranks_recent_first);
+    run_test("identifier_tokenizer_splits_snake_and_camel_case_and_drops_noise", identifier_tokenizer_splits_snake_and_camel_case_and_drops_noise);
+    run_test("filter_and_sort_strict_weak_ordering_handles_close_distances_and_nan", filter_and_sort_strict_weak_ordering_handles_close_distances_and_nan);
+    run_test("config_digit_hotkeys_round_trip_and_negative_u32_rejected", config_digit_hotkeys_round_trip_and_negative_u32_rejected);
+    run_test("config_reload_rejects_empty_file_and_preserves_existing_settings", config_reload_rejects_empty_file_and_preserves_existing_settings);
+    run_test("config_semicolon_hotkey_and_zero_based_pin_uid_sentinel", config_semicolon_hotkey_and_zero_based_pin_uid_sentinel);
+    run_test("filter_and_sort_shows_only_active_journal_quests_by_default_and_ranks_them_first", filter_and_sort_shows_only_active_journal_quests_by_default_and_ranks_them_first);
+    run_test("elevation_delta_formats_up_down_and_same_floor_cleanly", elevation_delta_formats_up_down_and_same_floor_cleanly);
+    run_test("memory_fragment_region_classification_and_learned_filtering_work", memory_fragment_region_classification_and_learned_filtering_work);
+    run_test("bounty_filtering_and_status_ranking_prioritize_active_then_nearest_open", bounty_filtering_and_status_ranking_prioritize_active_then_nearest_open);
+    run_test("config_hide_learned_memories_on_map_defaults_true_and_round_trips", config_hide_learned_memories_on_map_defaults_true_and_round_trips);
+    run_test("config_reveal_teleporters_on_map_defaults_true_and_round_trips", config_reveal_teleporters_on_map_defaults_true_and_round_trips);
+    run_test("teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey", teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey);
+    run_test("teleporter_region_classification_and_missing_first_sorting_work", teleporter_region_classification_and_missing_first_sorting_work);
+    run_test("config_show_minimap_icons_on_world_map_defaults_true_and_round_trips", config_show_minimap_icons_on_world_map_defaults_true_and_round_trips);
+    run_test("minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicates", minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicates);
+    run_test("minimap_tooltip_description_includes_localized_category_distance_and_elevation", minimap_tooltip_description_includes_localized_category_distance_and_elevation);
+    run_test("nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_ids", nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_ids);
+    run_test("nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers", nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers);
+    run_test("nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife", nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife);
+    run_test("nearby_word_boundaries_reject_substring_false_positives_and_housing_chests", nearby_word_boundaries_reject_substring_false_positives_and_housing_chests);
+
+    std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
+    return (g_failed == 0) ? 0 : 1;
+}

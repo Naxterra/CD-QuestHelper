@@ -1,0 +1,2560 @@
+#include "qh_overlay.h"
+
+#include "../common/hotkey_chord.h"
+#include "../common/logger.h"
+#include "../common/ui_sound.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace nax::qh {
+
+namespace {
+
+constexpr int kWinWidth = 940;
+constexpr int kWinHeight = 620;
+constexpr int kHeaderHeight = 46;
+constexpr int kTabHeight = 34;
+constexpr int kLeftPaneWidth = 345;
+constexpr int kPad = 14;
+constexpr UINT kMsgToggle = WM_APP + 201;
+constexpr UINT kMsgRepaint = WM_APP + 202;
+constexpr UINT_PTR kTimerRefreshId = 77;
+constexpr uint64_t kPostCaptureCooldownMs = 250;
+
+// Dark-mode palette matching Nax-AutoLoot
+constexpr COLORREF kColBg = RGB(18, 20, 26);
+constexpr COLORREF kColPanel = RGB(24, 27, 35);
+constexpr COLORREF kColCard = RGB(31, 35, 45);
+constexpr COLORREF kColCardSel = RGB(48, 34, 38);
+constexpr COLORREF kColBorder = RGB(52, 58, 74);
+constexpr COLORREF kColBorderAcc = RGB(196, 62, 62);
+constexpr COLORREF kColAccent = RGB(204, 58, 58);
+constexpr COLORREF kColGold = RGB(230, 184, 92);
+constexpr COLORREF kColGreen = RGB(84, 198, 128);
+constexpr COLORREF kColBlue = RGB(92, 168, 238);
+constexpr COLORREF kColText = RGB(235, 238, 245);
+constexpr COLORREF kColMuted = RGB(152, 160, 178);
+constexpr COLORREF kColDim = RGB(112, 120, 138);
+constexpr COLORREF kColBtn = RGB(42, 47, 60);
+constexpr COLORREF kColBtnAccent = RGB(164, 46, 46);
+constexpr COLORREF kColInputBg = RGB(15, 17, 22);
+
+enum HitKind : int {
+    kHitClose = 1,
+    kHitLang = 2,
+    kHitRefresh = 3,
+    kHitClearPin = 4,
+    kHitTab = 5,
+    kHitCategory = 6,
+    kHitSearchBox = 7,
+    kHitSearchClear = 8,
+    kHitSelectQuest = 9,
+    kHitPinStep = 10,
+    kHitPinBest = 11,
+    kHitFindNearby = 12,
+    kHitPinNearby = 13,
+    kHitNearbyAll = 14,
+    kHitToggleSetting = 15,
+    kHitRadiusPreset = 16,
+    kHitColorPreset = 17,
+    kHitHotkeyRow = 18,
+    kHitMemoryRegion = 19,
+    kHitMemoryToggleLearned = 20,
+    kHitSelectMemory = 21,
+    kHitPinMemory = 22,
+    kHitBountyRegion = 23,
+    kHitBountyToggleCompleted = 24,
+    kHitSelectBounty = 25,
+    kHitPinBountyOutlaw = 26,
+    kHitPinBountyTurnin = 27,
+    kHitTeleporterRegion = 28,
+    kHitTeleporterToggleUnlocked = 29,
+    kHitSelectTeleporter = 30,
+    kHitPinTeleporter = 31,
+};
+
+std::wstring utf8_to_wide(std::string_view s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+void fill_solid_rect(HDC hdc, const RECT& rc, COLORREF col) {
+    HBRUSH br = CreateSolidBrush(col);
+    FillRect(hdc, &rc, br);
+    DeleteObject(br);
+}
+
+void draw_round_box(HDC hdc, const RECT& rc, COLORREF fill, COLORREF border, int radius = 6) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ old_br = SelectObject(hdc, br);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(br);
+    DeleteObject(pen);
+}
+
+void draw_text_line(HDC hdc, HFONT font, const RECT& rc, const std::wstring& text, COLORREF color, UINT align = DT_LEFT) {
+    HGDIOBJ old_font = SelectObject(hdc, font);
+    SetTextColor(hdc, color);
+    SetBkMode(hdc, TRANSPARENT);
+    RECT copy = rc;
+    DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &copy,
+        align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(hdc, old_font);
+}
+
+int draw_text_wrapped(HDC hdc, HFONT font, const RECT& rc, const std::wstring& text, COLORREF color) {
+    HGDIOBJ old_font = SelectObject(hdc, font);
+    SetTextColor(hdc, color);
+    SetBkMode(hdc, TRANSPARENT);
+    RECT copy = rc;
+    const int h = DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &copy,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, old_font);
+    return h;
+}
+
+HWND find_game_window() {
+    struct Finder {
+        DWORD pid;
+        HWND best;
+    } f{GetCurrentProcessId(), nullptr};
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* st = reinterpret_cast<Finder*>(lp);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != st->pid || !IsWindowVisible(hwnd)) {
+            return TRUE;
+        }
+        wchar_t cls[64]{};
+        GetClassNameW(hwnd, cls, 64);
+        if (std::wcsstr(cls, L"NaxQuestHelper") || std::wcsstr(cls, L"NaxAutoLoot")) {
+            return TRUE;
+        }
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc) && (rc.right - rc.left) >= 640 && (rc.bottom - rc.top) >= 360) {
+            st->best = hwnd;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&f));
+    return f.best;
+}
+
+bool get_file_mtime(const std::wstring& path, FILETIME& out_ft) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        return false;
+    }
+    out_ft = fad.ftLastWriteTime;
+    return true;
+}
+
+const QuestEntry* find_quest_by_key(const QuestWorldSnapshot& snap, uint32_t mission_key) noexcept {
+    for (const auto& q : snap.quests) {
+        if (q.mission_key == mission_key) {
+            return &q;
+        }
+    }
+    return nullptr;
+}
+
+const MemoryFragmentEntry* find_memory_by_key(const QuestWorldSnapshot& snap, uint32_t knowledge_key) noexcept {
+    for (const auto& m : snap.memory_fragments) {
+        if (m.knowledge_key == knowledge_key) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
+const BountyEntry* find_bounty_by_key(const QuestWorldSnapshot& snap, uint32_t mission_key) noexcept {
+    for (const auto& b : snap.bounties) {
+        if (b.mission_key == mission_key) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+const TeleporterEntry* find_teleporter_by_key(const QuestWorldSnapshot& snap, uint32_t knowledge_key) noexcept {
+    for (const auto& tp : snap.teleporters) {
+        if (tp.knowledge_key == knowledge_key) {
+            return &tp;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+QuestOverlay::~QuestOverlay() {
+    shutdown();
+}
+
+void QuestOverlay::start(const std::wstring& ini_path, const QuestHelperConfig& initial_cfg) {
+    if (thread_handle_) {
+        return;
+    }
+    ini_path_ = ini_path;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_ = initial_cfg;
+    }
+    stop_requested_.store(false, std::memory_order_release);
+    thread_handle_ = CreateThread(nullptr, 0, ui_thread_proc, this, 0, nullptr);
+}
+
+void QuestOverlay::shutdown() {
+    stop_requested_.store(true, std::memory_order_release);
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (h) {
+        PostMessageW(h, WM_CLOSE, 0, 0);
+    }
+    if (thread_handle_) {
+        WaitForSingleObject(thread_handle_, 2000);
+        CloseHandle(thread_handle_);
+        thread_handle_ = nullptr;
+    }
+}
+
+void QuestOverlay::toggle_visibility() {
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (h) {
+        PostMessageW(h, kMsgToggle, 0, 0);
+    }
+}
+
+bool QuestOverlay::is_hotkey_capture_active(uint64_t now_ms) const noexcept {
+    if (capturing_hotkey_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    return now_ms < capture_cooldown_until_ms_.load(std::memory_order_acquire);
+}
+
+void QuestOverlay::try_sync_external_config(const QuestHelperConfig& cfg) noexcept {
+    try {
+        if (has_pending_config_activity()) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
+        cfg_ = cfg;
+        HWND h = hwnd_.load(std::memory_order_acquire);
+        if (h && visible_.load(std::memory_order_acquire)) {
+            PostMessageW(h, kMsgRepaint, 0, 0);
+        }
+    } catch (...) {
+    }
+}
+
+void QuestOverlay::try_publish_snapshot(const QuestWorldSnapshot& snapshot) noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
+        snapshot_ = snapshot;
+        HWND h = hwnd_.load(std::memory_order_acquire);
+        if (h && visible_.load(std::memory_order_acquire)) {
+            PostMessageW(h, kMsgRepaint, 0, 0);
+        }
+    } catch (...) {
+    }
+}
+
+void QuestOverlay::try_clear_for_unload() noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
+        snapshot_ = QuestWorldSnapshot{};
+        pending_pin_cmd_ = PinCommand{};
+        HWND h = hwnd_.load(std::memory_order_acquire);
+        if (h && visible_.load(std::memory_order_acquire)) {
+            PostMessageW(h, kMsgRepaint, 0, 0);
+        }
+    } catch (...) {
+    }
+}
+
+bool QuestOverlay::try_consume_config_update(QuestHelperConfig& out_cfg, FILETIME& out_saved_mtime) noexcept {
+    try {
+        const uint64_t ver = menu_config_version_.load(std::memory_order_acquire);
+        if (ver == last_consumed_version_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return false;
+        }
+        out_cfg = cfg_;
+        out_saved_mtime = last_saved_mtime_;
+        last_consumed_version_.store(ver, std::memory_order_release);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool QuestOverlay::has_pending_config_activity() const noexcept {
+    if (save_in_flight_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    return menu_config_version_.load(std::memory_order_acquire) !=
+           last_consumed_version_.load(std::memory_order_acquire);
+}
+
+bool QuestOverlay::consume_refresh_request() noexcept {
+    return refresh_requested_.exchange(false, std::memory_order_acq_rel);
+}
+
+bool QuestOverlay::try_consume_pin_command(PinCommand& out_cmd) noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock() || pending_pin_cmd_.type == PinCommand::Type::None) {
+            return false;
+        }
+        out_cmd = std::move(pending_pin_cmd_);
+        pending_pin_cmd_ = PinCommand{};
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool QuestOverlay::try_get_scan_focus(uint32_t& out_focus_mission_key, std::string& out_nearby_query) const noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return false;
+        }
+        out_focus_mission_key = focus_mission_key_;
+        out_nearby_query = nearby_query_utf8_;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool QuestOverlay::try_trigger_pin_selected_from_hotkey() noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return false;
+        }
+        const QuestEntry* target = find_quest_by_key(snapshot_, focus_mission_key_);
+        if (!target) {
+            const auto ranked = filter_and_sort_quests(
+                snapshot_.quests, QuestCategory::All, cfg_.show_world_encounters, cfg_.show_challenges, "");
+            for (size_t idx : ranked) {
+                if (idx < snapshot_.quests.size() && snapshot_.quests[idx].best_coord.valid) {
+                    target = &snapshot_.quests[idx];
+                    break;
+                }
+            }
+        }
+        if (!target || !target->best_coord.valid) {
+            return false;
+        }
+        PinCommand cmd{};
+        cmd.type = PinCommand::Type::SetPin;
+        cmd.x = target->best_coord.x;
+        cmd.y = target->best_coord.y;
+        cmd.z = target->best_coord.z;
+        cmd.icon_type = cfg_.pin_icon_type;
+        cmd.color_index = cfg_.pin_color_index;
+        cmd.is_trace_pin = cfg_.pin_use_trace_waypoint;
+        cmd.replace_previous = cfg_.replace_previous_mod_pin;
+        cmd.label = target->title;
+        pending_pin_cmd_ = std::move(cmd);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool QuestOverlay::try_trigger_clear_pin_from_hotkey() noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return false;
+        }
+        PinCommand cmd{};
+        cmd.type = PinCommand::Type::ClearPin;
+        pending_pin_cmd_ = std::move(cmd);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void QuestOverlay::queue_pin_command_from_ui(const PinCommand& cmd) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_pin_cmd_ = cmd;
+}
+
+void QuestOverlay::set_search_focused(bool focused) noexcept {
+    search_focused_ = focused;
+    search_focused_atomic_.store(focused, std::memory_order_release);
+}
+
+DWORD WINAPI QuestOverlay::ui_thread_proc(LPVOID param) {
+    auto* self = reinterpret_cast<QuestOverlay*>(param);
+    if (self) {
+        self->run_ui_loop();
+    }
+    return 0;
+}
+
+void QuestOverlay::run_ui_loop() {
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    static constexpr wchar_t kClassName[] = L"NaxQuestHelperOverlayClass";
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kClassName;
+    const bool class_registered = (RegisterClassExW(&wc) != 0);
+
+    auto cleanup_resources = [&]() {
+        if (font_title_) { DeleteObject(font_title_); font_title_ = nullptr; }
+        if (font_section_) { DeleteObject(font_section_); font_section_ = nullptr; }
+        if (font_bold_) { DeleteObject(font_bold_); font_bold_ = nullptr; }
+        if (font_body_) { DeleteObject(font_body_); font_body_ = nullptr; }
+        if (font_small_) { DeleteObject(font_small_); font_small_ = nullptr; }
+        if (class_registered) {
+            UnregisterClassW(kClassName, hinst);
+        }
+    };
+
+    font_title_ = CreateFontW(20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    font_section_ = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    font_bold_ = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    font_body_ = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    font_small_ = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        kClassName,
+        L"Nax-QuestHelper",
+        WS_POPUP,
+        80, 80, kWinWidth, kWinHeight,
+        nullptr, nullptr, hinst, this);
+
+    if (!hwnd) {
+        cleanup_resources();
+        return;
+    }
+
+    uint8_t opacity = 242;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        opacity = cfg_.overlay_opacity;
+    }
+    SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
+    hwnd_.store(hwnd, std::memory_order_release);
+
+    MSG msg{};
+    while (!stop_requested_.load(std::memory_order_acquire) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    KillTimer(hwnd, kTimerRefreshId);
+    visible_.store(false, std::memory_order_release);
+    set_search_focused(false);
+    capturing_hotkey_.store(false, std::memory_order_release);
+    hwnd_.store(nullptr, std::memory_order_release);
+    if (IsWindow(hwnd)) {
+        DestroyWindow(hwnd);
+    }
+    cleanup_resources();
+}
+
+LRESULT CALLBACK QuestOverlay::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    QuestOverlay* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        self = reinterpret_cast<QuestOverlay*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<QuestOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (!self) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    return self->handle_message(hwnd, msg, wp, lp);
+}
+
+bool QuestOverlay::is_current_position_on_screen() const noexcept {
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (!h) return false;
+    RECT rc{};
+    if (!GetWindowRect(h, &rc)) return false;
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
+    return mon != nullptr;
+}
+
+void QuestOverlay::position_near_game_window() {
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (!h) return;
+    if (has_custom_position_ && is_current_position_on_screen()) {
+        return;
+    }
+    HWND game = find_game_window();
+    RECT target{};
+    if (game && GetWindowRect(game, &target)) {
+        const int x = static_cast<int>(target.left) + std::max<int>(24, static_cast<int>((target.right - target.left) - kWinWidth) / 2);
+        const int y = static_cast<int>(target.top) + std::max<int>(24, static_cast<int>((target.bottom - target.top) - kWinHeight) / 2);
+        SetWindowPos(h, HWND_TOPMOST, x, y, kWinWidth, kWinHeight, SWP_NOACTIVATE);
+    } else {
+        const int sx = GetSystemMetrics(SM_CXSCREEN);
+        const int sy = GetSystemMetrics(SM_CYSCREEN);
+        SetWindowPos(h, HWND_TOPMOST, (sx - kWinWidth) / 2, (sy - kWinHeight) / 2, kWinWidth, kWinHeight, SWP_NOACTIVATE);
+    }
+}
+
+void QuestOverlay::set_visible_on_ui_thread(bool show) {
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (!h) return;
+
+    if (show) {
+        HWND fg = GetForegroundWindow();
+        if (fg && fg != h) {
+            return_hwnd_ = fg;
+        }
+        position_near_game_window();
+        ClipCursor(nullptr);
+        visible_.store(true, std::memory_order_release);
+        refresh_requested_.store(true, std::memory_order_release);
+        SetTimer(h, kTimerRefreshId, 500, nullptr);
+        ShowWindow(h, SW_SHOW);
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(h);
+        SetFocus(h);
+        InvalidateRect(h, nullptr, FALSE);
+    } else {
+        KillTimer(h, kTimerRefreshId);
+        cancel_hotkey_capture(h);
+        set_search_focused(false);
+        if (dragging_window_) {
+            dragging_window_ = false;
+            if (GetCapture() == h) {
+                ReleaseCapture();
+            }
+        }
+        visible_.store(false, std::memory_order_release);
+        ShowWindow(h, SW_HIDE);
+        if (return_hwnd_ && IsWindow(return_hwnd_) && return_hwnd_ != h) {
+            SetForegroundWindow(return_hwnd_);
+        }
+    }
+}
+
+void QuestOverlay::cancel_hotkey_capture(HWND hwnd) {
+    if (capturing_hotkey_idx_ >= 0) {
+        capturing_hotkey_idx_ = -1;
+        capture_cooldown_until_ms_.store(GetTickCount64() + kPostCaptureCooldownMs, std::memory_order_release);
+        capturing_hotkey_.store(false, std::memory_order_release);
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+void QuestOverlay::finish_hotkey_capture(HWND hwnd, uint32_t new_vk) {
+    if (capturing_hotkey_idx_ < 0) return;
+    if (capturing_hotkey_idx_ == 0 && new_vk == 0) {
+        // Menu hotkey cannot be unbound.
+        cancel_hotkey_capture(hwnd);
+        return;
+    }
+    if (!is_safe_hotkey_vk(new_vk)) {
+        return;
+    }
+
+    QuestHelperConfig updated{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        updated = cfg_;
+    }
+
+    // Reject binding an optional hotkey onto the menu hotkey without clobbering the target row.
+    if (capturing_hotkey_idx_ > 0 && new_vk != 0 && new_vk == updated.hotkey_menu) {
+        if (updated.audio_feedback) {
+            nax::play_ui_sound_async(nax::UiSoundKind::ToggleOff);
+        }
+        cancel_hotkey_capture(hwnd);
+        return;
+    }
+
+    // Move key cleanly if another optional hotkey already holds new_vk.
+    if (new_vk != 0) {
+        if (capturing_hotkey_idx_ != 1 && updated.hotkey_refresh == new_vk) updated.hotkey_refresh = 0;
+        if (capturing_hotkey_idx_ != 2 && updated.hotkey_pin_best == new_vk) updated.hotkey_pin_best = 0;
+        if (capturing_hotkey_idx_ != 3 && updated.hotkey_clear_pin == new_vk) updated.hotkey_clear_pin = 0;
+    }
+
+    switch (capturing_hotkey_idx_) {
+        case 0: updated.hotkey_menu = new_vk; break;
+        case 1: updated.hotkey_refresh = new_vk; break;
+        case 2: updated.hotkey_pin_best = new_vk; break;
+        case 3: updated.hotkey_clear_pin = new_vk; break;
+        default: break;
+    }
+    clamp_config(updated);
+
+    // Commit config and arm cooldown BEFORE clearing capturing_hotkey_ so the simulation thread
+    // never observes an unguarded window where the newly captured key fires immediately.
+    commit_config_change(updated, true);
+    capture_cooldown_until_ms_.store(GetTickCount64() + kPostCaptureCooldownMs, std::memory_order_release);
+    capturing_hotkey_idx_ = -1;
+    capturing_hotkey_.store(false, std::memory_order_release);
+    if (GetCapture() == hwnd) {
+        ReleaseCapture();
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void QuestOverlay::commit_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk) {
+    QuestHelperConfig clamped = new_cfg;
+    clamp_config(clamped);
+
+    save_in_flight_.store(true, std::memory_order_release);
+    FILETIME mtime{};
+    if (persist_to_disk && !ini_path_.empty()) {
+        if (save_config_file_atomic(ini_path_, clamped)) {
+            get_file_mtime(ini_path_, mtime);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_ = clamped;
+        if (mtime.dwLowDateTime != 0 || mtime.dwHighDateTime != 0) {
+            last_saved_mtime_ = mtime;
+        }
+    }
+    menu_config_version_.fetch_add(1, std::memory_order_acq_rel);
+    save_in_flight_.store(false, std::memory_order_release);
+
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (h) {
+        SetLayeredWindowAttributes(h, 0, clamped.overlay_opacity, LWA_ALPHA);
+        InvalidateRect(h, nullptr, FALSE);
+    }
+}
+
+void QuestOverlay::refresh_filtered_indices(const QuestHelperConfig& cfg_copy, const QuestWorldSnapshot& snap_copy) {
+    filtered_indices_ = filter_and_sort_quests(
+        snap_copy.quests, category_filter_, cfg_copy.show_world_encounters, cfg_copy.show_challenges, quest_search_utf8_);
+
+    bool sel_exists = false;
+    for (size_t idx : filtered_indices_) {
+        if (snap_copy.quests[idx].mission_key == selected_mission_key_) {
+            sel_exists = true;
+            break;
+        }
+    }
+    if (!sel_exists) {
+        selected_mission_key_ = filtered_indices_.empty() ? 0 : snap_copy.quests[filtered_indices_[0]].mission_key;
+        detail_scroll_ = 0;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Preserve explicit "Scan All Resources" mode (focus_mission_key_ == 0) across Tab 0 visits;
+        // only sync focus when a non-zero quest focus is already active.
+        if (focus_mission_key_ != 0 && focus_mission_key_ != selected_mission_key_) {
+            focus_mission_key_ = selected_mission_key_;
+            refresh_requested_.store(true, std::memory_order_release);
+        }
+    }
+}
+
+LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case kMsgToggle: {
+            const bool next = !visible_.load(std::memory_order_acquire);
+            set_visible_on_ui_thread(next);
+            return 0;
+        }
+        case kMsgRepaint:
+            if (visible_.load(std::memory_order_acquire)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == kTimerRefreshId && visible_.load(std::memory_order_acquire)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            paint(hwnd);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            const int x = static_cast<short>(LOWORD(lp));
+            const int y = static_cast<short>(HIWORD(lp));
+            if (capturing_hotkey_idx_ >= 0) {
+                cancel_hotkey_capture(hwnd);
+                return 0;
+            }
+            // Hit-test interactive controls BEFORE starting header drag so header buttons (Clear Pin, Refresh, etc.)
+            // always remain clickable regardless of layout width.
+            POINT pt{x, y};
+            for (auto it = hit_rects_.rbegin(); it != hit_rects_.rend(); ++it) {
+                if (PtInRect(&it->rc, pt)) {
+                    handle_click(hwnd, x, y);
+                    return 0;
+                }
+            }
+            set_search_focused(false);
+            if (y < kHeaderHeight) {
+                dragging_window_ = true;
+                RECT rc{};
+                GetWindowRect(hwnd, &rc);
+                POINT spt{x, y};
+                ClientToScreen(hwnd, &spt);
+                drag_offset_.x = spt.x - rc.left;
+                drag_offset_.y = spt.y - rc.top;
+                SetCapture(hwnd);
+                return 0;
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_RBUTTONDOWN:
+            if (capturing_hotkey_idx_ >= 0) {
+                cancel_hotkey_capture(hwnd);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_MOUSEMOVE: {
+            if (dragging_window_) {
+                POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                ClientToScreen(hwnd, &pt);
+                SetWindowPos(hwnd, HWND_TOPMOST, pt.x - drag_offset_.x, pt.y - drag_offset_.y,
+                    0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                has_custom_position_ = true;
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (dragging_window_) {
+                dragging_window_ = false;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            dragging_window_ = false;
+            if (capturing_hotkey_idx_ >= 0) {
+                capturing_hotkey_idx_ = -1;
+                capture_cooldown_until_ms_.store(GetTickCount64() + kPostCaptureCooldownMs, std::memory_order_release);
+                capturing_hotkey_.store(false, std::memory_order_release);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_CANCELMODE:
+        case WM_KILLFOCUS:
+            if (dragging_window_) {
+                dragging_window_ = false;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+            }
+            cancel_hotkey_capture(hwnd);
+            if (msg == WM_KILLFOCUS && search_focused_) {
+                set_search_focused(false);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_MBUTTONDOWN:
+            if (capturing_hotkey_idx_ >= 0) {
+                finish_hotkey_capture(hwnd, nax::hk::make_chord(VK_MBUTTON, nax::hk::current_sync_modifiers()));
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_XBUTTONDOWN:
+            if (capturing_hotkey_idx_ >= 0) {
+                const WORD btn = HIWORD(wp);
+                finish_hotkey_capture(
+                    hwnd,
+                    nax::hk::make_chord((btn == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2, nax::hk::current_sync_modifiers()));
+                return TRUE;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_MOUSEWHEEL: {
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            ScreenToClient(hwnd, &pt);
+            handle_mouse_wheel(hwnd, pt.x, pt.y, GET_WHEEL_DELTA_WPARAM(wp));
+            return 0;
+        }
+        case WM_KEYDOWN:
+            handle_keydown(hwnd, wp, lp);
+            return 0;
+        case WM_SYSKEYDOWN:
+            // Capture Alt+<key> combos (such as Alt+F6) and bare F10 while rebinding without triggering system menu/beep.
+            if (capturing_hotkey_idx_ >= 0) {
+                if ((lp & (1LL << 30)) == 0) {
+                    handle_keydown(hwnd, wp, lp);
+                }
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            if (capturing_hotkey_idx_ >= 0 && nax::hk::is_modifier_vk(static_cast<uint32_t>(wp))) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CHAR:
+            handle_char(hwnd, static_cast<wchar_t>(wp));
+            return 0;
+        case WM_CLOSE:
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                PostQuitMessage(0);
+            } else {
+                set_visible_on_ui_thread(false);
+            }
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void QuestOverlay::handle_mouse_wheel(HWND hwnd, int x, int /*y*/, int delta) {
+    const int step = (delta > 0) ? -1 : 1;
+    if (active_tab_ == 0) {
+        if (x < kLeftPaneWidth + kPad) {
+            list_scroll_ = std::max(0, list_scroll_ + step * 2);
+        } else {
+            detail_scroll_ = std::clamp(detail_scroll_ + step * 36, 0, std::max(0, last_max_detail_scroll_));
+        }
+    } else if (active_tab_ == 1) {
+        memory_scroll_ = std::max(0, memory_scroll_ + step * 3);
+    } else if (active_tab_ == 2) {
+        bounty_scroll_ = std::max(0, bounty_scroll_ + step * 3);
+    } else if (active_tab_ == 3) {
+        teleporter_scroll_ = std::max(0, teleporter_scroll_ + step * 3);
+    } else if (active_tab_ == 4) {
+        nearby_scroll_ = std::max(0, nearby_scroll_ + step * 2);
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
+    const bool is_repeat = (lp & (1LL << 30)) != 0;
+    const uint32_t vk = static_cast<uint32_t>(wp);
+
+    if (capturing_hotkey_idx_ >= 0) {
+        if (is_repeat) return;
+        if (nax::hk::is_modifier_vk(vk)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        if (vk == VK_ESCAPE) {
+            cancel_hotkey_capture(hwnd);
+            return;
+        }
+        const uint32_t mods = nax::hk::current_sync_modifiers();
+        if (mods == 0u && (vk == VK_DELETE || vk == VK_BACK)) {
+            finish_hotkey_capture(hwnd, 0);
+            return;
+        }
+        finish_hotkey_capture(hwnd, nax::hk::make_chord(vk, mods));
+        return;
+    }
+
+    if (vk == VK_ESCAPE) {
+        if (search_focused_) {
+            set_search_focused(false);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        set_visible_on_ui_thread(false);
+        return;
+    }
+
+    if (search_focused_) {
+        std::string& target_str =
+            (active_tab_ == 1) ? memory_search_utf8_ :
+            (active_tab_ == 2) ? bounty_search_utf8_ :
+            (active_tab_ == 3) ? teleporter_search_utf8_ :
+            (active_tab_ == 4) ? nearby_search_utf8_ : quest_search_utf8_;
+        if (vk == VK_BACK && !target_str.empty()) {
+            // Trim trailing UTF-8 codepoint.
+            while (!target_str.empty() && (static_cast<unsigned char>(target_str.back()) & 0xC0) == 0x80) {
+                target_str.pop_back();
+            }
+            if (!target_str.empty()) {
+                target_str.pop_back();
+            }
+            if (active_tab_ == 4) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                nearby_query_utf8_ = nearby_search_utf8_;
+                refresh_requested_.store(true, std::memory_order_release);
+            } else if (active_tab_ == 1) {
+                memory_scroll_ = 0;
+            } else if (active_tab_ == 2) {
+                bounty_scroll_ = 0;
+            } else if (active_tab_ == 3) {
+                teleporter_scroll_ = 0;
+            } else {
+                list_scroll_ = 0;
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (vk == VK_RETURN) {
+            set_search_focused(false);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    // Note: ToggleMenu hotkey is owned exclusively by the simulation thread to avoid double-toggle races.
+}
+
+void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
+    if (!search_focused_ || capturing_hotkey_idx_ >= 0) {
+        return;
+    }
+    if (ch < 32 || ch == 127) {
+        return;
+    }
+    std::string& target_str =
+        (active_tab_ == 1) ? memory_search_utf8_ :
+        (active_tab_ == 2) ? bounty_search_utf8_ :
+        (active_tab_ == 3) ? teleporter_search_utf8_ :
+        (active_tab_ == 4) ? nearby_search_utf8_ : quest_search_utf8_;
+    if (target_str.size() >= 48) {
+        return;
+    }
+    char utf8[8]{};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, &ch, 1, utf8, sizeof(utf8), nullptr, nullptr);
+    if (n > 0) {
+        target_str.append(utf8, static_cast<size_t>(n));
+        if (active_tab_ == 4) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            nearby_query_utf8_ = nearby_search_utf8_;
+            refresh_requested_.store(true, std::memory_order_release);
+            nearby_scroll_ = 0;
+        } else if (active_tab_ == 1) {
+            memory_scroll_ = 0;
+        } else if (active_tab_ == 2) {
+            bounty_scroll_ = 0;
+        } else if (active_tab_ == 3) {
+            teleporter_scroll_ = 0;
+        } else {
+            list_scroll_ = 0;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
+    set_search_focused(false);
+    POINT pt{x, y};
+
+    QuestHelperConfig cfg_copy{};
+    QuestWorldSnapshot snap_copy{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_copy = cfg_;
+        snap_copy = snapshot_;
+    }
+
+    for (auto it = hit_rects_.rbegin(); it != hit_rects_.rend(); ++it) {
+        if (!PtInRect(&it->rc, pt)) {
+            continue;
+        }
+        switch (it->kind) {
+            case kHitClose:
+                set_visible_on_ui_thread(false);
+                return;
+            case kHitLang:
+                cfg_copy.language = (cfg_copy.language == UiLanguage::English) ? UiLanguage::German : UiLanguage::English;
+                commit_config_change(cfg_copy, true);
+                return;
+            case kHitRefresh:
+                refresh_requested_.store(true, std::memory_order_release);
+                if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ActionSweep);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitClearPin: {
+                PinCommand cmd{};
+                cmd.type = PinCommand::Type::ClearPin;
+                queue_pin_command_from_ui(cmd);
+                if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOff);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitTab:
+                active_tab_ = it->arg1;
+                if (active_tab_ == 1 || active_tab_ == 2 || active_tab_ == 3 || active_tab_ == 4) {
+                    refresh_requested_.store(true, std::memory_order_release);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitCategory:
+                category_filter_ = static_cast<QuestCategory>(it->arg1);
+                list_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSearchBox:
+                set_search_focused(true);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSearchClear:
+                if (active_tab_ == 4) {
+                    nearby_search_utf8_.clear();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    focus_mission_key_ = 0;
+                    nearby_query_utf8_.clear();
+                    refresh_requested_.store(true, std::memory_order_release);
+                    nearby_scroll_ = 0;
+                } else if (active_tab_ == 1) {
+                    memory_search_utf8_.clear();
+                    memory_scroll_ = 0;
+                } else if (active_tab_ == 2) {
+                    bounty_search_utf8_.clear();
+                    bounty_scroll_ = 0;
+                } else if (active_tab_ == 3) {
+                    teleporter_search_utf8_.clear();
+                    teleporter_scroll_ = 0;
+                } else {
+                    quest_search_utf8_.clear();
+                    list_scroll_ = 0;
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSelectQuest: {
+                if (const QuestEntry* q = find_quest_by_key(snap_copy, it->key1)) {
+                    selected_mission_key_ = q->mission_key;
+                    detail_scroll_ = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        focus_mission_key_ = selected_mission_key_;
+                        nearby_query_utf8_.clear();
+                    }
+                    nearby_search_utf8_.clear();
+                    refresh_requested_.store(true, std::memory_order_release);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitPinStep: {
+                if (const QuestEntry* q = find_quest_by_key(snap_copy, it->key1)) {
+                    const QuestStepInfo* st = nullptr;
+                    for (const auto& cand : q->steps) {
+                        if (cand.mission_key == it->key2) {
+                            st = &cand;
+                            break;
+                        }
+                    }
+                    if (!st && it->arg1 >= 0 && static_cast<size_t>(it->arg1) < q->steps.size()) {
+                        st = &q->steps[static_cast<size_t>(it->arg1)];
+                    }
+                    if (st && st->coord.valid) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = st->coord.x;
+                        cmd.y = st->coord.y;
+                        cmd.z = st->coord.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = q->title + " - " + st->objective_text;
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitPinBest: {
+                if (const QuestEntry* q = find_quest_by_key(snap_copy, it->key1)) {
+                    if (q->best_coord.valid) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = q->best_coord.x;
+                        cmd.y = q->best_coord.y;
+                        cmd.z = q->best_coord.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = q->title;
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitFindNearby: {
+                active_tab_ = 4;
+                nearby_scroll_ = 0;
+                nearby_search_utf8_.clear();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    nearby_query_utf8_.clear();
+                    focus_mission_key_ = selected_mission_key_;
+                }
+                refresh_requested_.store(true, std::memory_order_release);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitPinNearby: {
+                const NearbyResourceMatch* found = nullptr;
+                for (const auto& m : snap_copy.nearby_matches) {
+                    if (m.actor_key == it->key1) {
+                        found = &m;
+                        break;
+                    }
+                }
+                if (found) {
+                    PinCommand cmd{};
+                    cmd.type = PinCommand::Type::SetPin;
+                    cmd.x = found->x;
+                    cmd.y = found->y;
+                    cmd.z = found->z;
+                    cmd.icon_type = cfg_copy.pin_icon_type;
+                    cmd.color_index = cfg_copy.pin_color_index;
+                    cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                    cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                    cmd.label = found->matched_for + ": " + found->display_name;
+                    queue_pin_command_from_ui(cmd);
+                    if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitNearbyAll: {
+                nearby_search_utf8_.clear();
+                nearby_scroll_ = 0;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    focus_mission_key_ = 0;
+                    nearby_query_utf8_.clear();
+                }
+                refresh_requested_.store(true, std::memory_order_release);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitToggleSetting: {
+                switch (it->arg1) {
+                    case 0: cfg_copy.pin_use_trace_waypoint = !cfg_copy.pin_use_trace_waypoint; break;
+                    case 1: cfg_copy.replace_previous_mod_pin = !cfg_copy.replace_previous_mod_pin; break;
+                    case 2: cfg_copy.show_challenges = !cfg_copy.show_challenges; break;
+                    case 3: cfg_copy.show_completed_steps = !cfg_copy.show_completed_steps; break;
+                    case 4: cfg_copy.audio_feedback = !cfg_copy.audio_feedback; break;
+                    case 5: cfg_copy.show_world_encounters = !cfg_copy.show_world_encounters; break;
+                    case 6: cfg_copy.hide_learned_memories_on_map = !cfg_copy.hide_learned_memories_on_map; break;
+                    case 7: cfg_copy.reveal_teleporters_on_map = !cfg_copy.reveal_teleporters_on_map; break;
+                    case 8: cfg_copy.show_minimap_icons_on_world_map = !cfg_copy.show_minimap_icons_on_world_map; break;
+                    default: break;
+                }
+                commit_config_change(cfg_copy, true);
+                return;
+            }
+            case kHitRadiusPreset: {
+                static constexpr float kPresets[5] = {100.0f, 200.0f, 300.0f, 500.0f, 1000.0f};
+                if (it->arg1 >= 0 && it->arg1 < 5) {
+                    cfg_copy.resource_scan_radius_meters = kPresets[it->arg1];
+                    commit_config_change(cfg_copy, true);
+                    refresh_requested_.store(true, std::memory_order_release);
+                }
+                return;
+            }
+            case kHitColorPreset: {
+                if (it->arg1 >= 0 && it->arg1 <= kMaxPinColorIndex) {
+                    cfg_copy.pin_color_index = static_cast<uint8_t>(it->arg1);
+                    commit_config_change(cfg_copy, true);
+                }
+                return;
+            }
+            case kHitHotkeyRow: {
+                capturing_hotkey_idx_ = it->arg1;
+                capturing_hotkey_.store(true, std::memory_order_release);
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitMemoryRegion:
+                memory_region_filter_ = static_cast<WorldRegion>(it->arg1);
+                memory_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitMemoryToggleLearned:
+                memory_show_learned_ = !memory_show_learned_;
+                memory_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSelectMemory:
+                selected_memory_key_ = it->key1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPinMemory: {
+                if (const MemoryFragmentEntry* m = find_memory_by_key(snap_copy, it->key1)) {
+                    PinCommand cmd{};
+                    cmd.type = PinCommand::Type::SetPin;
+                    cmd.x = m->x;
+                    cmd.y = m->y;
+                    cmd.z = m->z;
+                    cmd.icon_type = cfg_copy.pin_icon_type;
+                    cmd.color_index = cfg_copy.pin_color_index;
+                    cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                    cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                    cmd.label = "Memory: " + m->title;
+                    queue_pin_command_from_ui(cmd);
+                    if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitBountyRegion:
+                bounty_region_filter_ = static_cast<WorldRegion>(it->arg1);
+                bounty_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitBountyToggleCompleted:
+                bounty_show_completed_ = !bounty_show_completed_;
+                bounty_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSelectBounty:
+                selected_bounty_key_ = it->key1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPinBountyOutlaw: {
+                if (const BountyEntry* b = find_bounty_by_key(snap_copy, it->key1)) {
+                    if (b->outlaw_coord.valid) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = b->outlaw_coord.x;
+                        cmd.y = b->outlaw_coord.y;
+                        cmd.z = b->outlaw_coord.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = b->title;
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitPinBountyTurnin: {
+                if (const BountyEntry* b = find_bounty_by_key(snap_copy, it->key1)) {
+                    if (b->turnin_coord.valid) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = b->turnin_coord.x;
+                        cmd.y = b->turnin_coord.y;
+                        cmd.z = b->turnin_coord.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = b->title + " (Turn-in)";
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitTeleporterRegion:
+                teleporter_region_filter_ = static_cast<WorldRegion>(it->arg1);
+                teleporter_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitTeleporterToggleUnlocked:
+                teleporter_show_unlocked_ = !teleporter_show_unlocked_;
+                teleporter_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSelectTeleporter:
+                selected_teleporter_key_ = it->key1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPinTeleporter: {
+                if (const TeleporterEntry* tp = find_teleporter_by_key(snap_copy, it->key1)) {
+                    PinCommand cmd{};
+                    cmd.type = PinCommand::Type::SetPin;
+                    cmd.x = tp->x;
+                    cmd.y = tp->y;
+                    cmd.z = tp->z;
+                    cmd.icon_type = cfg_copy.pin_icon_type;
+                    cmd.color_index = cfg_copy.pin_color_index;
+                    cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                    cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                    cmd.label = "Nexus: " + tp->title;
+                    queue_pin_command_from_ui(cmd);
+                    if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            default:
+                break;
+        }
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void QuestOverlay::paint(HWND hwnd) {
+    PAINTSTRUCT ps{};
+    HDC screen_dc = BeginPaint(hwnd, &ps);
+
+    HDC hdc = CreateCompatibleDC(screen_dc);
+    HBITMAP bmp = CreateCompatibleBitmap(screen_dc, kWinWidth, kWinHeight);
+    HGDIOBJ old_bmp = SelectObject(hdc, bmp);
+
+    hit_rects_.clear();
+    auto add_hit = [&](const RECT& rc, int kind, int arg1 = 0, uint32_t key1 = 0, uint32_t key2 = 0) {
+        hit_rects_.push_back(HitRect{rc, kind, arg1, key1, key2});
+    };
+
+    // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
+    QuestHelperConfig cfg_copy{};
+    QuestWorldSnapshot snap_copy{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_copy = cfg_;
+        snap_copy = snapshot_;
+    }
+    const bool de = (cfg_copy.language == UiLanguage::German);
+    auto tr = [&](const wchar_t* en, const wchar_t* ger) -> std::wstring {
+        return de ? ger : en;
+    };
+
+    // Main background + border
+    RECT full_rc{0, 0, kWinWidth, kWinHeight};
+    fill_solid_rect(hdc, full_rc, kColBg);
+    HPEN border_pen = CreatePen(PS_SOLID, 1, kColBorder);
+    HGDIOBJ old_pen = SelectObject(hdc, border_pen);
+    HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, 0, 0, kWinWidth, kWinHeight);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(border_pen);
+
+    // Header bar
+    RECT hdr_rc{1, 1, kWinWidth - 1, kHeaderHeight};
+    fill_solid_rect(hdc, hdr_rc, kColPanel);
+    RECT accent_bar{1, 1, kWinWidth - 1, 3};
+    fill_solid_rect(hdc, accent_bar, kColAccent);
+
+    const std::wstring title_txt = std::wstring(L"Nax-QuestHelper ") + kQuestHelperVersionW;
+    draw_text_line(hdc, font_title_, RECT{16, 6, 260, kHeaderHeight}, title_txt, kColText);
+
+    // Player coordinates badge
+    std::wstring status_txt = snap_copy.world_ready
+        ? utf8_to_wide("Pos " + format_coords(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z))
+        : tr(L"Waiting for game world...", L"Warte auf Spielwelt...");
+    draw_text_line(hdc, font_small_, RECT{240, 8, 520, kHeaderHeight}, status_txt,
+        snap_copy.world_ready ? kColMuted : kColGold);
+
+    // Header buttons: Clear Pin (if pinned), Refresh, EN/DE, Close
+    RECT rc_close{kWinWidth - 40, 10, kWinWidth - 12, 36};
+    draw_round_box(hdc, rc_close, kColBtn, kColBorder, 4);
+    draw_text_line(hdc, font_bold_, rc_close, L"X", kColText, DT_CENTER);
+    add_hit(rc_close, kHitClose);
+
+    RECT rc_lang{kWinWidth - 94, 10, kWinWidth - 48, 36};
+    draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 4);
+    draw_text_line(hdc, font_bold_, rc_lang, de ? L"DE" : L"EN", kColGold, DT_CENTER);
+    add_hit(rc_lang, kHitLang);
+
+    RECT rc_ref{kWinWidth - 186, 10, kWinWidth - 102, 36};
+    draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 4);
+    draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis."), kColText, DT_CENTER);
+    add_hit(rc_ref, kHitRefresh);
+
+    if (snap_copy.active_pin.has_mod_pin) {
+        RECT rc_clr{kWinWidth - 294, 10, kWinWidth - 194, 36};
+        draw_round_box(hdc, rc_clr, kColBtnAccent, kColBorderAcc, 4);
+        draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen"), kColText, DT_CENTER);
+        add_hit(rc_clr, kHitClearPin);
+    }
+
+    // Tab Bar (6 tabs: Quests, Memories, Bounties, Teleporters, Nearby, Settings)
+    const int tab_y = kHeaderHeight + 4;
+    const uint32_t mem_remaining = (snap_copy.memory_fragments.size() >= snap_copy.memory_learned_count)
+        ? static_cast<uint32_t>(snap_copy.memory_fragments.size() - snap_copy.memory_learned_count)
+        : 0u;
+    const uint32_t bty_remaining = (snap_copy.bounties.size() >= snap_copy.bounty_completed_count)
+        ? static_cast<uint32_t>(snap_copy.bounties.size() - snap_copy.bounty_completed_count)
+        : 0u;
+    const uint32_t tp_remaining = (snap_copy.teleporters.size() >= snap_copy.teleporter_unlocked_count)
+        ? static_cast<uint32_t>(snap_copy.teleporters.size() - snap_copy.teleporter_unlocked_count)
+        : 0u;
+
+    std::wstring tab_labels[6];
+    tab_labels[0] = tr(L"Quests", L"Quests");
+    tab_labels[1] = tr(L"Memories", L"Erinnerungen") + (snap_copy.memory_fragments_ready ? (L" (" + std::to_wstring(mem_remaining) + L")") : L"");
+    tab_labels[2] = tr(L"Bounties", L"Kopfgelder") + (snap_copy.bounties_ready ? (L" (" + std::to_wstring(bty_remaining) + L")") : L"");
+    tab_labels[3] = tr(L"Teleporters", L"Teleporter") + (snap_copy.teleporters_ready ? (L" (" + std::to_wstring(tp_remaining) + L")") : L"");
+    tab_labels[4] = tr(L"Nearby", L"In der Naehe");
+    tab_labels[5] = tr(L"Settings", L"Einstellungen");
+
+    const int tab_widths[6] = {78, 134, 126, 146, 94, 96};
+    int tx = kPad;
+    for (int i = 0; i < 6; ++i) {
+        const int tw = tab_widths[i];
+        RECT trc{tx, tab_y, tx + tw, tab_y + kTabHeight};
+        const bool sel = (active_tab_ == i);
+        draw_round_box(hdc, trc, sel ? kColCardSel : kColPanel, sel ? kColBorderAcc : kColBorder, 5);
+        draw_text_line(hdc, font_bold_, trc, tab_labels[i], sel ? kColText : kColMuted, DT_CENTER);
+        add_hit(trc, kHitTab, i);
+        tx += tw + 5;
+    }
+
+    // Active Pin status strip on right side of tab bar
+    if (snap_copy.active_pin.has_mod_pin) {
+        std::wstring pin_str = tr(L"Pin: ", L"Pin: ") + utf8_to_wide(snap_copy.active_pin.label);
+        draw_text_line(hdc, font_small_, RECT{tx + 4, tab_y, kWinWidth - kPad, tab_y + kTabHeight}, pin_str, kColGold, DT_RIGHT);
+    }
+
+    const int body_y = tab_y + kTabHeight + 10;
+    const int body_h = kWinHeight - body_y - kPad;
+
+    if (active_tab_ == 0) {
+        refresh_filtered_indices(cfg_copy, snap_copy);
+
+        // Filter row on top of left pane: Active (default: accepted journal quests only), Main, Faction, Side, World.
+        const int left_x = kPad;
+        const QuestCategory cat_vals[5] = {
+            QuestCategory::All, QuestCategory::Main, QuestCategory::Faction, QuestCategory::Side, QuestCategory::World
+        };
+        const wchar_t* cat_en[5] = {
+            cfg_copy.show_world_encounters ? L"All" : L"Active", L"Main", L"Faction", L"Side", L"World"
+        };
+        const wchar_t* cat_de[5] = {
+            cfg_copy.show_world_encounters ? L"Alle" : L"Aktiv", L"Haupt", L"Frakt.", L"Neben", L"Welt"
+        };
+        int cx = left_x;
+        for (int c = 0; c < 5; ++c) {
+            const int cw = (c == 2 || c == 4) ? 68 : 60;
+            RECT crc{cx, body_y, cx + cw, body_y + 24};
+            const bool sel = (category_filter_ == cat_vals[c]);
+            draw_round_box(hdc, crc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, crc, de ? cat_de[c] : cat_en[c], sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(crc, kHitCategory, static_cast<int>(cat_vals[c]));
+            cx += cw + 5;
+        }
+
+        // Search input box
+        const int search_y = body_y + 30;
+        RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
+        draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
+        std::wstring s_txt = quest_search_utf8_.empty()
+            ? tr(L"Search quests or items...", L"Quests oder Gegenstaende suchen...")
+            : utf8_to_wide(quest_search_utf8_) + (search_focused_ ? L"|" : L"");
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+            s_txt, quest_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(s_rc, kHitSearchBox);
+
+        RECT sc_rc{s_rc.right + 4, search_y, left_x + kLeftPaneWidth, search_y + 26};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        add_hit(sc_rc, kHitSearchClear);
+
+        // Quest List Pane
+        const int list_y = search_y + 32;
+        const int list_h = body_y + body_h - list_y;
+        RECT list_panel{left_x, list_y, left_x + kLeftPaneWidth, list_y + list_h};
+        draw_round_box(hdc, list_panel, kColPanel, kColBorder, 6);
+
+        const int item_h = 54;
+        const int visible_rows = std::max(1, (list_h - 10) / item_h);
+        const int max_scroll = std::max(0, static_cast<int>(filtered_indices_.size()) - visible_rows);
+        list_scroll_ = std::clamp(list_scroll_, 0, max_scroll);
+
+        if (filtered_indices_.empty()) {
+            draw_text_line(hdc, font_body_, list_panel,
+                snap_copy.world_ready ? tr(L"No matching active quests.", L"Keine passenden aktiven Quests.")
+                                      : tr(L"Load into the world to inspect quests.", L"Welt laden, um Quests anzuzeigen."),
+                kColMuted, DT_CENTER);
+        } else {
+            for (int r = 0; r < visible_rows; ++r) {
+                const size_t fi = static_cast<size_t>(list_scroll_ + r);
+                if (fi >= filtered_indices_.size()) break;
+                const size_t qidx = filtered_indices_[fi];
+                if (qidx >= snap_copy.quests.size()) break;
+                const auto& q = snap_copy.quests[qidx];
+                const bool sel = (q.mission_key == selected_mission_key_);
+                RECT row_rc{left_x + 6, list_y + 6 + r * item_h, left_x + kLeftPaneWidth - 6, list_y + 6 + r * item_h + item_h - 4};
+                draw_round_box(hdc, row_rc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 5);
+                add_hit(row_rc, kHitSelectQuest, 0, q.mission_key);
+
+                draw_text_line(hdc, font_bold_, RECT{row_rc.left + 8, row_rc.top + 4, row_rc.right - 108, row_rc.top + 24},
+                    utf8_to_wide(q.title), kColText);
+
+                // Distance + compass + elevation badge
+                if (q.best_coord.valid && q.distance_m >= 0.0f) {
+                    const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                        ? format_elevation_delta(snap_copy.player_y, q.best_coord.y)
+                        : std::string{};
+                    std::wstring dtxt = utf8_to_wide(format_distance(q.distance_m) + " " + q.compass_dir + elev);
+                    draw_text_line(hdc, font_small_, RECT{row_rc.right - 106, row_rc.top + 4, row_rc.right - 8, row_rc.top + 24},
+                        dtxt, q.best_coord_is_upcoming ? kColBlue : kColGold, DT_RIGHT);
+                }
+
+                // Current active step text
+                std::wstring sub_txt;
+                if (q.active_step_index >= 0 && static_cast<size_t>(q.active_step_index) < q.steps.size()) {
+                    sub_txt = utf8_to_wide(q.steps[static_cast<size_t>(q.active_step_index)].objective_text);
+                } else if (!q.steps.empty()) {
+                    sub_txt = utf8_to_wide(q.steps[0].objective_text);
+                }
+                draw_text_line(hdc, font_small_, RECT{row_rc.left + 8, row_rc.top + 25, row_rc.right - 8, row_rc.bottom - 4},
+                    sub_txt, kColMuted);
+            }
+        }
+
+        // Right Detail Pane
+        const int right_x = left_x + kLeftPaneWidth + 12;
+        const int right_w = kWinWidth - right_x - kPad;
+        const int action_bar_h = 42;
+        RECT det_panel{right_x, body_y, right_x + right_w, body_y + body_h - action_bar_h - 8};
+        draw_round_box(hdc, det_panel, kColPanel, kColBorder, 6);
+
+        const QuestEntry* sel_q = find_quest_by_key(snap_copy, selected_mission_key_);
+
+        if (!sel_q) {
+            draw_text_line(hdc, font_body_, det_panel,
+                tr(L"Select a quest on the left to inspect all steps and objective locations.",
+                   L"Links eine Quest waehlen, um alle Schritte und Zielorte zu sehen."),
+                kColMuted, DT_CENTER);
+        } else {
+            RECT det_clip{det_panel.left + 2, det_panel.top + 2, det_panel.right - 2, det_panel.bottom - 2};
+            HRGN clip = CreateRectRgn(det_clip.left, det_clip.top, det_clip.right, det_clip.bottom);
+            SelectClipRgn(hdc, clip);
+
+            int y = det_panel.top + 12 - detail_scroll_;
+            const int inner_l = det_panel.left + 14;
+            const int inner_r = det_panel.right - 14;
+
+            draw_text_line(hdc, font_title_, RECT{inner_l, y, inner_r, y + 26}, utf8_to_wide(sel_q->title), kColText);
+            y += 26;
+
+            if (!sel_q->parent_quest_title.empty()) {
+                draw_text_line(hdc, font_small_, RECT{inner_l, y, inner_r, y + 18},
+                    utf8_to_wide(sel_q->parent_quest_title), kColGold);
+                y += 20;
+            }
+
+            if (!sel_q->description.empty()) {
+                const int dh = draw_text_wrapped(hdc, font_body_, RECT{inner_l, y, inner_r, y + 80},
+                    utf8_to_wide(sel_q->description), kColMuted);
+                y += dh + 10;
+            }
+
+            // Section header: Objective Steps
+            draw_text_line(hdc, font_section_, RECT{inner_l, y, inner_r, y + 22},
+                tr(L"Objective Steps (Full Chain)", L"Quest-Schritte (Vollstaendige Kette)"), kColText);
+            y += 26;
+
+            for (size_t s = 0; s < sel_q->steps.size(); ++s) {
+                const auto& st = sel_q->steps[s];
+                if (!cfg_copy.show_completed_steps && st.status == StepStatus::Completed) {
+                    continue;
+                }
+
+                // Estimate card height
+                int card_h = 46;
+                if (!st.required_items.empty()) {
+                    card_h += static_cast<int>(st.required_items.size()) * 42;
+                }
+
+                RECT card{inner_l, y, inner_r, y + card_h};
+                const COLORREF cfill = (st.status == StepStatus::Active) ? kColCardSel : kColCard;
+                const COLORREF cbrd = (st.status == StepStatus::Active) ? kColBorderAcc : kColBorder;
+                draw_round_box(hdc, card, cfill, cbrd, 5);
+
+                const wchar_t* badge = (st.status == StepStatus::Active)
+                    ? (de ? L"[AKTIV]" : L"[NOW]")
+                    : (st.status == StepStatus::Completed ? (de ? L"[FERTIG]" : L"[DONE]") : (de ? L"[NAECH.]" : L"[NEXT]"));
+                const COLORREF badge_col = (st.status == StepStatus::Active)
+                    ? kColGold
+                    : (st.status == StepStatus::Completed ? kColGreen : kColBlue);
+
+                std::wstring line1 = std::wstring(badge) + L" " + std::to_wstring(s + 1) + L". " + utf8_to_wide(st.objective_text);
+                const int pin_btn_w = st.coord.valid ? 74 : 0;
+                draw_text_line(hdc, font_bold_, RECT{card.left + 10, card.top + 5, card.right - pin_btn_w - 14, card.top + 24},
+                    line1, (st.status == StepStatus::Completed) ? kColMuted : kColText);
+
+                if (st.coord.valid) {
+                    const bool has_ppos = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z);
+                    std::string sub_info;
+                    if (has_ppos) {
+                        const float dist = horizontal_distance(snap_copy.player_x, snap_copy.player_z, st.coord.x, st.coord.z);
+                        const char* dir = bearing_to_compass(compute_bearing_deg(snap_copy.player_x, snap_copy.player_z, st.coord.x, st.coord.z));
+                        const std::string elev = format_elevation_delta(snap_copy.player_y, st.coord.y);
+                        sub_info = format_distance(dist) + " " + dir + elev + "  " + format_coords(st.coord.x, st.coord.y, st.coord.z);
+                    } else {
+                        sub_info = format_coords(st.coord.x, st.coord.y, st.coord.z);
+                    }
+                    if (st.coord.radius_m > 1.0f) {
+                        char rbuf[32];
+                        std::snprintf(rbuf, sizeof(rbuf), "  (r=%.0fm)", st.coord.radius_m);
+                        sub_info += rbuf;
+                    }
+                    if (!st.coord.stage_name.empty()) {
+                        sub_info += "  [" + st.coord.stage_name + "]";
+                    }
+                    draw_text_line(hdc, font_small_, RECT{card.left + 10, card.top + 24, card.right - pin_btn_w - 14, card.top + 42},
+                        utf8_to_wide(sub_info), badge_col);
+
+                    RECT pin_rc{card.right - pin_btn_w - 8, card.top + 9, card.right - 8, card.top + 35};
+                    RECT clipped_pin_rc{};
+                    if (IntersectRect(&clipped_pin_rc, &pin_rc, &det_clip) && !IsRectEmpty(&clipped_pin_rc)) {
+                        draw_round_box(hdc, pin_rc, kColBtnAccent, kColBorderAcc, 4);
+                        draw_text_line(hdc, font_small_, pin_rc, tr(L"Set Pin", L"Pin setzen"), kColText, DT_CENTER);
+                        add_hit(clipped_pin_rc, kHitPinStep, static_cast<int>(s), sel_q->mission_key, st.mission_key);
+                    }
+                } else {
+                    std::wstring fallback_info = !st.coord.stage_name.empty()
+                        ? (tr(L"Dynamic stage: ", L"Dynamische Zone: ") + utf8_to_wide(st.coord.stage_name) + tr(L" (use Nearby Finder)", L" (Naehe-Suche nutzen)"))
+                        : tr(L"No static waypoint (check items / Nearby Finder)", L"Kein fester Wegpunkt (Items / Naehe-Suche pruefen)");
+                    draw_text_line(hdc, font_small_, RECT{card.left + 10, card.top + 24, card.right - 10, card.top + 42},
+                        fallback_info, kColDim);
+                }
+
+                // Required items inside this step
+                int iy = card.top + 44;
+                for (const auto& req : st.required_items) {
+                    const bool have_enough = req.owned_count >= req.required_count;
+                    char cnt_buf[64];
+                    std::snprintf(cnt_buf, sizeof(cnt_buf), "%llu / %u",
+                        static_cast<unsigned long long>(req.owned_count), req.required_count);
+                    std::wstring rline = tr(L"Required: ", L"Benoetigt: ") + utf8_to_wide(req.display_name) +
+                                         L"  (" + utf8_to_wide(cnt_buf) + L")";
+                    draw_text_line(hdc, font_bold_, RECT{card.left + 14, iy, card.right - 10, iy + 18},
+                        rline, have_enough ? kColGreen : kColGold);
+                    if (!req.hint_text.empty()) {
+                        draw_text_line(hdc, font_small_, RECT{card.left + 14, iy + 18, card.right - 10, iy + 36},
+                            utf8_to_wide(req.hint_text), kColMuted);
+                    }
+                    iy += 40;
+                }
+
+                y += card_h + 8;
+            }
+
+            const int content_h = (y + detail_scroll_) - static_cast<int>(det_panel.top);
+            const int max_det_scroll = std::max<int>(0, content_h - static_cast<int>(det_panel.bottom - det_panel.top) + 12);
+            last_max_detail_scroll_ = max_det_scroll;
+            const int clamped_scroll = std::clamp(detail_scroll_, 0, max_det_scroll);
+            if (clamped_scroll != detail_scroll_) {
+                detail_scroll_ = clamped_scroll;
+                PostMessageW(hwnd, kMsgRepaint, 0, 0);
+            }
+
+            SelectClipRgn(hdc, nullptr);
+            DeleteObject(clip);
+
+            // Bottom Action Bar
+            const int act_y = det_panel.bottom + 8;
+            RECT act_pin{right_x, act_y, right_x + 180, act_y + action_bar_h};
+            draw_round_box(hdc, act_pin, sel_q->best_coord.valid ? kColBtnAccent : kColCard,
+                sel_q->best_coord.valid ? kColBorderAcc : kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_pin,
+                tr(L"Pin Best Objective", L"Bestes Ziel markieren"),
+                sel_q->best_coord.valid ? kColText : kColDim, DT_CENTER);
+            if (sel_q->best_coord.valid) {
+                add_hit(act_pin, kHitPinBest, 0, sel_q->mission_key);
+            }
+
+            RECT act_near{act_pin.right + 10, act_y, act_pin.right + 190, act_y + action_bar_h};
+            draw_round_box(hdc, act_near, kColBtn, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_near, tr(L"Find Nearby Targets", L"Ziele in der Naehe"), kColText, DT_CENTER);
+            add_hit(act_near, kHitFindNearby);
+
+            RECT act_clr{act_near.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
+            draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+                snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
+            if (snap_copy.active_pin.has_mod_pin) {
+                add_hit(act_clr, kHitClearPin);
+            }
+        }
+    } else if (active_tab_ == 1) {
+        // Tab 1: Visione Memory Fragments Tracker (live learned status from ClientKnowledgeActorComponent +0x150)
+        filtered_memory_indices_ = filter_and_sort_memory_fragments(
+            snap_copy.memory_fragments, memory_region_filter_, memory_show_learned_, memory_search_utf8_);
+
+        // Top region filter row + Hide Learned toggle + live learned progress counter
+        static constexpr WorldRegion kMemRegions[8] = {
+            WorldRegion::All, WorldRegion::Hernand, WorldRegion::Pailune, WorldRegion::Demeniss,
+            WorldRegion::Delesyia, WorldRegion::CrimsonDesert, WorldRegion::Abyss, WorldRegion::Archive
+        };
+        int rx = kPad;
+        for (int i = 0; i < 8; ++i) {
+            const int rw = (i == 0) ? 48 : ((i == 6) ? 58 : 74);
+            RECT rrc{rx, body_y, rx + rw, body_y + 24};
+            const bool sel = (memory_region_filter_ == kMemRegions[i]);
+            draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kMemRegions[i], de)),
+                sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitMemoryRegion, static_cast<int>(kMemRegions[i]));
+            rx += rw + 4;
+        }
+
+        RECT tog_rc{rx + 6, body_y, rx + 126, body_y + 24};
+        draw_round_box(hdc, tog_rc, memory_show_learned_ ? kColPanel : kColCardSel,
+            memory_show_learned_ ? kColBorder : kColGreen, 4);
+        draw_text_line(hdc, font_small_, tog_rc,
+            memory_show_learned_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Unlearned Only", L"Nur ungelernt"),
+            memory_show_learned_ ? kColMuted : kColGreen, DT_CENTER);
+        add_hit(tog_rc, kHitMemoryToggleLearned);
+
+        char prog_buf[96];
+        std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
+            snap_copy.memory_learned_count,
+            snap_copy.memory_fragments.size(),
+            de ? "gelernt" : "learned");
+        draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
+            utf8_to_wide(prog_buf), kColGold, DT_RIGHT);
+
+        // Left pane: Search + Scrollable Memory Fragment list
+        const int left_x = kPad;
+        const int search_y = body_y + 30;
+        RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
+        draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
+        std::wstring s_txt = memory_search_utf8_.empty()
+            ? tr(L"Search memory fragments...", L"Erinnerungsfragmente suchen...")
+            : utf8_to_wide(memory_search_utf8_) + (search_focused_ ? L"|" : L"");
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+            s_txt, memory_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(s_rc, kHitSearchBox);
+
+        RECT sc_rc{s_rc.right + 4, search_y, left_x + kLeftPaneWidth, search_y + 26};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        add_hit(sc_rc, kHitSearchClear);
+
+        const int list_y = search_y + 32;
+        const int list_h = body_y + body_h - list_y;
+        RECT list_rc{left_x, list_y, left_x + kLeftPaneWidth, list_y + list_h};
+        draw_round_box(hdc, list_rc, kColPanel, kColBorder, 6);
+
+        // Maintain valid selection
+        const MemoryFragmentEntry* sel_mf = nullptr;
+        if (selected_memory_key_ != 0) {
+            for (size_t idx : filtered_memory_indices_) {
+                if (idx < snap_copy.memory_fragments.size() &&
+                    snap_copy.memory_fragments[idx].knowledge_key == selected_memory_key_) {
+                    sel_mf = &snap_copy.memory_fragments[idx];
+                    break;
+                }
+            }
+        }
+        if (!sel_mf && !filtered_memory_indices_.empty()) {
+            const size_t first_idx = filtered_memory_indices_.front();
+            if (first_idx < snap_copy.memory_fragments.size()) {
+                sel_mf = &snap_copy.memory_fragments[first_idx];
+                selected_memory_key_ = sel_mf->knowledge_key;
+            }
+        }
+
+        const int row_h = 46;
+        const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
+        const int max_sc = std::max<int>(0, static_cast<int>(filtered_memory_indices_.size()) - vis_rows);
+        memory_scroll_ = std::clamp(memory_scroll_, 0, max_sc);
+
+        if (filtered_memory_indices_.empty()) {
+            draw_text_line(hdc, font_body_, list_rc,
+                snap_copy.memory_fragments_ready
+                    ? tr(L"No matching memory fragments.", L"Keine passenden Erinnerungsfragmente.")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                kColMuted, DT_CENTER);
+        } else {
+            for (int r = 0; r < vis_rows; ++r) {
+                const size_t fi = static_cast<size_t>(memory_scroll_ + r);
+                if (fi >= filtered_memory_indices_.size()) break;
+                const size_t m_idx = filtered_memory_indices_[fi];
+                if (m_idx >= snap_copy.memory_fragments.size()) continue;
+                const auto& mf = snap_copy.memory_fragments[m_idx];
+                const bool is_sel = (sel_mf && mf.knowledge_key == sel_mf->knowledge_key);
+
+                RECT rrc{list_rc.left + 6, list_rc.top + 5 + r * row_h, list_rc.right - 6, list_rc.top + 5 + r * row_h + row_h - 4};
+                draw_round_box(hdc, rrc, is_sel ? kColCardSel : kColCard, is_sel ? kColBorderAcc : kColBorder, 5);
+                add_hit(rrc, kHitSelectMemory, 0, mf.knowledge_key);
+
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 92, rrc.top + 22},
+                    utf8_to_wide(mf.title), mf.is_learned ? kColMuted : kColText);
+
+                std::string sub = std::string(region_display_name(mf.region, de));
+                if (!mf.group_label.empty()) {
+                    sub += " - " + mf.group_label;
+                }
+                draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 92, rrc.bottom - 2},
+                    utf8_to_wide(sub), kColMuted);
+
+                if (mf.is_learned) {
+                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 88, rrc.top + 4, rrc.right - 8, rrc.bottom - 4},
+                        tr(L"LEARNED", L"GELERNT"), kColGreen, DT_RIGHT);
+                } else {
+                    std::string dstr = format_distance(mf.distance_m);
+                    if (!mf.compass_dir.empty()) dstr += " " + mf.compass_dir;
+                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 88, rrc.top + 4, rrc.right - 8, rrc.bottom - 4},
+                        utf8_to_wide(dstr), kColGold, DT_RIGHT);
+                }
+            }
+        }
+
+        // Right pane: Memory Fragment Detail + Pin Button
+        const int right_x = left_x + kLeftPaneWidth + 12;
+        const int right_w = kWinWidth - right_x - kPad;
+        const int action_bar_h = 36;
+        RECT det_rc{right_x, search_y, right_x + right_w, body_y + body_h - action_bar_h - 8};
+        draw_round_box(hdc, det_rc, kColPanel, kColBorder, 6);
+
+        if (!sel_mf) {
+            draw_text_line(hdc, font_body_, det_rc,
+                tr(L"Select a Memory Fragment on the left to view its location and pin it on the map.",
+                   L"Links ein Erinnerungsfragment auswaehlen, um Position und Pin anzuzeigen."),
+                kColMuted, DT_CENTER);
+        } else {
+            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            SelectClipRgn(hdc, det_clip);
+
+            int y = det_rc.top + 14;
+            draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 120, y + 26},
+                utf8_to_wide(sel_mf->title), kColText);
+
+            RECT badge{det_rc.right - 114, y + 2, det_rc.right - 14, y + 24};
+            draw_round_box(hdc, badge, sel_mf->is_learned ? kColGreen : kColBtnAccent, kColBorder, 4);
+            draw_text_line(hdc, font_small_, badge,
+                sel_mf->is_learned ? tr(L"LEARNED", L"GELERNT") : tr(L"UNLEARNED", L"UNGELERNT"),
+                sel_mf->is_learned ? RGB(14, 24, 18) : kColText, DT_CENTER);
+            y += 32;
+
+            std::string meta = std::string(region_display_name(sel_mf->region, de));
+            if (!sel_mf->group_label.empty()) meta += "  |  " + sel_mf->group_label;
+            draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
+                utf8_to_wide(meta), kColBlue);
+            y += 28;
+
+            const int loc_card_h = 84;
+            const int max_desc_h = std::max<int>(36, static_cast<int>(det_rc.bottom - y - loc_card_h - 24));
+            if (!sel_mf->description.empty()) {
+                RECT desc_rc{det_rc.left + 14, y, det_rc.right - 14, y + max_desc_h};
+                const int dh = draw_text_wrapped(hdc, font_body_, desc_rc, utf8_to_wide(sel_mf->description), kColText);
+                y += std::max<int>(std::min<int>(dh, max_desc_h) + 12, 36);
+            }
+
+            // Location Card
+            RECT loc_card{det_rc.left + 14, y, det_rc.right - 14, y + loc_card_h};
+            draw_round_box(hdc, loc_card, kColCard, kColBorder, 5);
+            draw_text_line(hdc, font_section_, RECT{loc_card.left + 12, loc_card.top + 8, loc_card.right - 12, loc_card.top + 28},
+                tr(L"World Location", L"Weltposition"), kColGold);
+            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                ? format_elevation_delta(snap_copy.player_y, sel_mf->y)
+                : std::string{};
+            std::string loc_line = format_coords(sel_mf->x, sel_mf->y, sel_mf->z) +
+                "   |   " + format_distance(sel_mf->distance_m) + " " + sel_mf->compass_dir + elev;
+            draw_text_line(hdc, font_bold_, RECT{loc_card.left + 12, loc_card.top + 34, loc_card.right - 12, loc_card.top + 56},
+                utf8_to_wide(loc_line), kColText);
+            draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 56, loc_card.right - 12, loc_card.top + 76},
+                tr(L"Automatically hides once learned in-game (live Knowledge sync).",
+                   L"Wird automatisch ausgeblendet, sobald es im Spiel gelernt wurde."),
+                kColMuted);
+
+            SelectClipRgn(hdc, nullptr);
+            DeleteObject(det_clip);
+
+            const int act_y = det_rc.bottom + 8;
+            RECT act_pin{right_x, act_y, right_x + 240, act_y + action_bar_h};
+            draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
+            draw_text_line(hdc, font_bold_, act_pin,
+                tr(L"Pin Memory on Map & Compass", L"Erinnerung auf Karte markieren"), kColText, DT_CENTER);
+            add_hit(act_pin, kHitPinMemory, 0, sel_mf->knowledge_key);
+
+            RECT act_clr{act_pin.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
+            draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+                snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
+            if (snap_copy.active_pin.has_mod_pin) {
+                add_hit(act_clr, kHitClearPin);
+            }
+        }
+    } else if (active_tab_ == 2) {
+        // Tab 2: Regional Bounties Tracker (exact outlaw coordinates via NPCScheduleManager + turn-in jail)
+        filtered_bounty_indices_ = filter_and_sort_bounties(
+            snap_copy.bounties, bounty_region_filter_, bounty_show_completed_, bounty_search_utf8_);
+
+        static constexpr WorldRegion kBountyRegions[6] = {
+            WorldRegion::All, WorldRegion::Hernand, WorldRegion::Pailune,
+            WorldRegion::Demeniss, WorldRegion::Delesyia, WorldRegion::CrimsonDesert
+        };
+        int rx = kPad;
+        for (int i = 0; i < 6; ++i) {
+            const int rw = (i == 0) ? 54 : 84;
+            RECT rrc{rx, body_y, rx + rw, body_y + 24};
+            const bool sel = (bounty_region_filter_ == kBountyRegions[i]);
+            draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kBountyRegions[i], de)),
+                sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitBountyRegion, static_cast<int>(kBountyRegions[i]));
+            rx += rw + 5;
+        }
+
+        RECT tog_rc{rx + 6, body_y, rx + 132, body_y + 24};
+        draw_round_box(hdc, tog_rc, bounty_show_completed_ ? kColPanel : kColCardSel,
+            bounty_show_completed_ ? kColBorder : kColGreen, 4);
+        draw_text_line(hdc, font_small_, tog_rc,
+            bounty_show_completed_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Hide Completed", L"Erledigte ausbl."),
+            bounty_show_completed_ ? kColMuted : kColGreen, DT_CENTER);
+        add_hit(tog_rc, kHitBountyToggleCompleted);
+
+        char prog_buf[96];
+        std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
+            snap_copy.bounty_completed_count,
+            snap_copy.bounties.size(),
+            de ? "erledigt" : "completed");
+        draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
+            utf8_to_wide(prog_buf), kColGold, DT_RIGHT);
+
+        // Left pane: Search + Scrollable Bounty list
+        const int left_x = kPad;
+        const int search_y = body_y + 30;
+        RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
+        draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
+        std::wstring s_txt = bounty_search_utf8_.empty()
+            ? tr(L"Search bounties or outlaws...", L"Kopfgelder oder Banditen suchen...")
+            : utf8_to_wide(bounty_search_utf8_) + (search_focused_ ? L"|" : L"");
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+            s_txt, bounty_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(s_rc, kHitSearchBox);
+
+        RECT sc_rc{s_rc.right + 4, search_y, left_x + kLeftPaneWidth, search_y + 26};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        add_hit(sc_rc, kHitSearchClear);
+
+        const int list_y = search_y + 32;
+        const int list_h = body_y + body_h - list_y;
+        RECT list_rc{left_x, list_y, left_x + kLeftPaneWidth, list_y + list_h};
+        draw_round_box(hdc, list_rc, kColPanel, kColBorder, 6);
+
+        const BountyEntry* sel_b = nullptr;
+        if (selected_bounty_key_ != 0) {
+            for (size_t idx : filtered_bounty_indices_) {
+                if (idx < snap_copy.bounties.size() &&
+                    snap_copy.bounties[idx].mission_key == selected_bounty_key_) {
+                    sel_b = &snap_copy.bounties[idx];
+                    break;
+                }
+            }
+        }
+        if (!sel_b && !filtered_bounty_indices_.empty()) {
+            const size_t first_idx = filtered_bounty_indices_.front();
+            if (first_idx < snap_copy.bounties.size()) {
+                sel_b = &snap_copy.bounties[first_idx];
+                selected_bounty_key_ = sel_b->mission_key;
+            }
+        }
+
+        const int row_h = 46;
+        const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
+        const int max_sc = std::max<int>(0, static_cast<int>(filtered_bounty_indices_.size()) - vis_rows);
+        bounty_scroll_ = std::clamp(bounty_scroll_, 0, max_sc);
+
+        if (filtered_bounty_indices_.empty()) {
+            draw_text_line(hdc, font_body_, list_rc,
+                snap_copy.bounties_ready
+                    ? tr(L"No matching bounties.", L"Keine passenden Kopfgelder.")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                kColMuted, DT_CENTER);
+        } else {
+            for (int r = 0; r < vis_rows; ++r) {
+                const size_t fi = static_cast<size_t>(bounty_scroll_ + r);
+                if (fi >= filtered_bounty_indices_.size()) break;
+                const size_t b_idx = filtered_bounty_indices_[fi];
+                if (b_idx >= snap_copy.bounties.size()) continue;
+                const auto& b = snap_copy.bounties[b_idx];
+                const bool is_sel = (sel_b && b.mission_key == sel_b->mission_key);
+
+                RECT rrc{list_rc.left + 6, list_rc.top + 5 + r * row_h, list_rc.right - 6, list_rc.top + 5 + r * row_h + row_h - 4};
+                draw_round_box(hdc, rrc, is_sel ? kColCardSel : kColCard, is_sel ? kColBorderAcc : kColBorder, 5);
+                add_hit(rrc, kHitSelectBounty, 0, b.mission_key);
+
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 92, rrc.top + 22},
+                    utf8_to_wide(b.title), (b.status == BountyStatus::Completed) ? kColMuted : kColText);
+
+                const std::wstring st_tag = (b.status == BountyStatus::Active) ? tr(L"[ACTIVE] ", L"[AKTIV] ")
+                    : ((b.status == BountyStatus::Completed) ? tr(L"[DONE] ", L"[ERLEDIGT] ") : std::wstring{});
+                std::wstring sub = st_tag + utf8_to_wide(region_display_name(b.region, de));
+                draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 92, rrc.bottom - 2},
+                    sub, (b.status == BountyStatus::Active) ? kColGreen : kColMuted);
+
+                std::string dstr = format_distance(b.distance_m);
+                if (!b.compass_dir.empty()) dstr += " " + b.compass_dir;
+                draw_text_line(hdc, font_bold_, RECT{rrc.right - 88, rrc.top + 4, rrc.right - 8, rrc.bottom - 4},
+                    utf8_to_wide(dstr), (b.status == BountyStatus::Completed) ? kColDim : kColGold, DT_RIGHT);
+            }
+        }
+
+        // Right pane: Bounty Detail + Outlaw Pin + Turn-in Jail Pin
+        const int right_x = left_x + kLeftPaneWidth + 12;
+        const int right_w = kWinWidth - right_x - kPad;
+        const int action_bar_h = 36;
+        RECT det_rc{right_x, search_y, right_x + right_w, body_y + body_h - action_bar_h - 8};
+        draw_round_box(hdc, det_rc, kColPanel, kColBorder, 6);
+
+        if (!sel_b) {
+            draw_text_line(hdc, font_body_, det_rc,
+                tr(L"Select a Bounty on the left to see the outlaw location and pin it on your map.",
+                   L"Links ein Kopfgeld auswaehlen, um den Aufenthaltsort des Banditen zu markieren."),
+                kColMuted, DT_CENTER);
+        } else {
+            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            SelectClipRgn(hdc, det_clip);
+
+            int y = det_rc.top + 14;
+            draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 120, y + 26},
+                utf8_to_wide(sel_b->title), kColText);
+
+            const COLORREF bcol = (sel_b->status == BountyStatus::Active) ? kColGreen
+                : ((sel_b->status == BountyStatus::Completed) ? kColBtn : kColGold);
+            const COLORREF btxt = (sel_b->status == BountyStatus::Completed) ? kColMuted : RGB(18, 20, 26);
+            const std::wstring bstr = (sel_b->status == BountyStatus::Active) ? tr(L"ACTIVE", L"AKTIV")
+                : ((sel_b->status == BountyStatus::Completed) ? tr(L"COMPLETED", L"ERLEDIGT") : tr(L"AVAILABLE", L"OFFEN"));
+            RECT badge{det_rc.right - 114, y + 2, det_rc.right - 14, y + 24};
+            draw_round_box(hdc, badge, bcol, kColBorder, 4);
+            draw_text_line(hdc, font_small_, badge, bstr, btxt, DT_CENTER);
+            y += 32;
+
+            std::string reg_line = !sel_b->region_title.empty()
+                ? sel_b->region_title
+                : std::string(region_display_name(sel_b->region, de));
+            draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
+                utf8_to_wide(reg_line), kColBlue);
+            y += 28;
+
+            const int cards_h = sel_b->turnin_coord.valid ? (66 + 10 + 62) : 66;
+            const int max_desc_h = std::max<int>(36, static_cast<int>(det_rc.bottom - y - cards_h - 24));
+            if (!sel_b->description.empty()) {
+                RECT desc_rc{det_rc.left + 14, y, det_rc.right - 14, y + max_desc_h};
+                const int dh = draw_text_wrapped(hdc, font_body_, desc_rc, utf8_to_wide(sel_b->description), kColText);
+                y += std::max<int>(std::min<int>(dh, max_desc_h) + 12, 36);
+            }
+
+            // Outlaw Location Card
+            RECT out_card{det_rc.left + 14, y, det_rc.right - 14, y + 66};
+            draw_round_box(hdc, out_card, kColCard, kColBorderAcc, 5);
+            draw_text_line(hdc, font_section_, RECT{out_card.left + 12, out_card.top + 8, out_card.right - 12, out_card.top + 28},
+                tr(L"Outlaw Location", L"Aufenthaltsort des Banditen"), kColGold);
+            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                ? format_elevation_delta(snap_copy.player_y, sel_b->outlaw_coord.y)
+                : std::string{};
+            std::string oloc = format_coords(sel_b->outlaw_coord.x, sel_b->outlaw_coord.y, sel_b->outlaw_coord.z) +
+                "   |   " + format_distance(sel_b->distance_m) + " " + sel_b->compass_dir + elev;
+            draw_text_line(hdc, font_bold_, RECT{out_card.left + 12, out_card.top + 34, out_card.right - 12, out_card.top + 56},
+                utf8_to_wide(oloc), kColText);
+            y += 76;
+
+            // Turn-in Constabulary / Jail Card (if resolved)
+            if (sel_b->turnin_coord.valid) {
+                RECT turn_card{det_rc.left + 14, y, det_rc.right - 14, y + 62};
+                draw_round_box(hdc, turn_card, kColCard, kColBorder, 5);
+                draw_text_line(hdc, font_bold_, RECT{turn_card.left + 12, turn_card.top + 8, turn_card.right - 12, turn_card.top + 26},
+                    tr(L"Bounty Turn-In (Constabulary / Jail)", L"Abgabeort (Wache / Gefaengnis)"), kColMuted);
+                const float tdist = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                    ? horizontal_distance(snap_copy.player_x, snap_copy.player_z, sel_b->turnin_coord.x, sel_b->turnin_coord.z)
+                    : -1.0f;
+                std::string tloc = format_coords(sel_b->turnin_coord.x, sel_b->turnin_coord.y, sel_b->turnin_coord.z) +
+                    "   |   " + format_distance(tdist);
+                draw_text_line(hdc, font_small_, RECT{turn_card.left + 12, turn_card.top + 32, turn_card.right - 12, turn_card.top + 52},
+                    utf8_to_wide(tloc), kColText);
+            }
+
+            SelectClipRgn(hdc, nullptr);
+            DeleteObject(det_clip);
+
+            const int act_y = det_rc.bottom + 8;
+            RECT act_pin{right_x, act_y, right_x + 200, act_y + action_bar_h};
+            draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
+            draw_text_line(hdc, font_bold_, act_pin,
+                tr(L"Pin Outlaw Location", L"Bandit markieren"), kColText, DT_CENTER);
+            add_hit(act_pin, kHitPinBountyOutlaw, 0, sel_b->mission_key);
+
+            RECT act_turn{act_pin.right + 8, act_y, act_pin.right + 178, act_y + action_bar_h};
+            draw_round_box(hdc, act_turn, sel_b->turnin_coord.valid ? kColBtn : kColCard, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_turn,
+                tr(L"Pin Turn-In Jail", L"Abgabe markieren"),
+                sel_b->turnin_coord.valid ? kColText : kColDim, DT_CENTER);
+            if (sel_b->turnin_coord.valid) {
+                add_hit(act_turn, kHitPinBountyTurnin, 0, sel_b->mission_key);
+            }
+
+            RECT act_clr{act_turn.right + 8, act_y, right_x + right_w, act_y + action_bar_h};
+            draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Pin", L"Pin loeschen"),
+                snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
+            if (snap_copy.active_pin.has_mod_pin) {
+                add_hit(act_clr, kHitClearPin);
+            }
+        }
+    } else if (active_tab_ == 3) {
+        // Tab 3: Abyss Nexus Teleporters Tracker (clear ACQUIRED vs MISSING status + vanilla map reveal)
+        filtered_teleporter_indices_ = filter_and_sort_teleporters(
+            snap_copy.teleporters, teleporter_region_filter_, teleporter_show_unlocked_, teleporter_search_utf8_);
+
+        static constexpr WorldRegion kTpRegions[7] = {
+            WorldRegion::All, WorldRegion::Hernand, WorldRegion::Pailune, WorldRegion::Demeniss,
+            WorldRegion::Delesyia, WorldRegion::CrimsonDesert, WorldRegion::Abyss
+        };
+        int rx = kPad;
+        for (int i = 0; i < 7; ++i) {
+            const int rw = (i == 0) ? 50 : ((i == 6) ? 62 : 76);
+            RECT rrc{rx, body_y, rx + rw, body_y + 24};
+            const bool sel = (teleporter_region_filter_ == kTpRegions[i]);
+            draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kTpRegions[i], de)),
+                sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitTeleporterRegion, static_cast<int>(kTpRegions[i]));
+            rx += rw + 4;
+        }
+
+        RECT tog_rc{rx + 6, body_y, rx + 132, body_y + 24};
+        draw_round_box(hdc, tog_rc, teleporter_show_unlocked_ ? kColPanel : kColCardSel,
+            teleporter_show_unlocked_ ? kColBorder : kColGold, 4);
+        draw_text_line(hdc, font_small_, tog_rc,
+            teleporter_show_unlocked_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Missing Only", L"Nur fehlende"),
+            teleporter_show_unlocked_ ? kColText : kColGold, DT_CENTER);
+        add_hit(tog_rc, kHitTeleporterToggleUnlocked);
+
+        char prog_buf[96];
+        std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
+            snap_copy.teleporter_unlocked_count,
+            snap_copy.teleporters.size(),
+            de ? "aktiviert" : "acquired");
+        draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
+            utf8_to_wide(prog_buf), kColGreen, DT_RIGHT);
+
+        // Left pane: Search + Scrollable Teleporter list
+        const int left_x = kPad;
+        const int search_y = body_y + 30;
+        RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
+        draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
+        std::wstring s_txt = teleporter_search_utf8_.empty()
+            ? tr(L"Search teleporters or landmarks...", L"Teleporter oder Orte suchen...")
+            : utf8_to_wide(teleporter_search_utf8_) + (search_focused_ ? L"|" : L"");
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+            s_txt, teleporter_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(s_rc, kHitSearchBox);
+
+        RECT sc_rc{s_rc.right + 4, search_y, left_x + kLeftPaneWidth, search_y + 26};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        add_hit(sc_rc, kHitSearchClear);
+
+        const int list_y = search_y + 32;
+        const int list_h = body_y + body_h - list_y;
+        RECT list_rc{left_x, list_y, left_x + kLeftPaneWidth, list_y + list_h};
+        draw_round_box(hdc, list_rc, kColPanel, kColBorder, 6);
+
+        const TeleporterEntry* sel_tp = nullptr;
+        if (selected_teleporter_key_ != 0) {
+            for (size_t idx : filtered_teleporter_indices_) {
+                if (idx < snap_copy.teleporters.size() &&
+                    snap_copy.teleporters[idx].knowledge_key == selected_teleporter_key_) {
+                    sel_tp = &snap_copy.teleporters[idx];
+                    break;
+                }
+            }
+        }
+        if (!sel_tp && !filtered_teleporter_indices_.empty()) {
+            const size_t first_idx = filtered_teleporter_indices_.front();
+            if (first_idx < snap_copy.teleporters.size()) {
+                sel_tp = &snap_copy.teleporters[first_idx];
+                selected_teleporter_key_ = sel_tp->knowledge_key;
+            }
+        }
+
+        const int row_h = 46;
+        const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
+        const int max_sc = std::max<int>(0, static_cast<int>(filtered_teleporter_indices_.size()) - vis_rows);
+        teleporter_scroll_ = std::clamp(teleporter_scroll_, 0, max_sc);
+
+        if (filtered_teleporter_indices_.empty()) {
+            draw_text_line(hdc, font_body_, list_rc,
+                snap_copy.teleporters_ready
+                    ? tr(L"No matching Abyss Nexus teleporters.", L"Keine passenden Abyss-Nexus-Teleporter.")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                kColMuted, DT_CENTER);
+        } else {
+            for (int r = 0; r < vis_rows; ++r) {
+                const size_t fi = static_cast<size_t>(teleporter_scroll_ + r);
+                if (fi >= filtered_teleporter_indices_.size()) break;
+                const size_t t_idx = filtered_teleporter_indices_[fi];
+                if (t_idx >= snap_copy.teleporters.size()) continue;
+                const auto& tp = snap_copy.teleporters[t_idx];
+                const bool is_sel = (sel_tp && tp.knowledge_key == sel_tp->knowledge_key);
+
+                RECT rrc{list_rc.left + 6, list_rc.top + 5 + r * row_h, list_rc.right - 6, list_rc.top + 5 + r * row_h + row_h - 4};
+                draw_round_box(hdc, rrc, is_sel ? kColCardSel : kColCard,
+                    is_sel ? kColBorderAcc : (tp.is_unlocked ? kColGreen : kColBorder), 5);
+                add_hit(rrc, kHitSelectTeleporter, 0, tp.knowledge_key);
+
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 100, rrc.top + 22},
+                    utf8_to_wide(tp.title), tp.is_unlocked ? kColGreen : kColText);
+
+                std::string sub = std::string(region_display_name(tp.region, de)) +
+                    " - " + teleporter_kind_display_name(tp.kind, de);
+                draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 100, rrc.bottom - 2},
+                    utf8_to_wide(sub), kColMuted);
+
+                if (tp.is_unlocked) {
+                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
+                        tr(L"ACQUIRED", L"AKTIVIERT"), kColGreen, DT_RIGHT);
+                    std::string dstr = format_distance(tp.distance_m);
+                    if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
+                    draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
+                        utf8_to_wide(dstr), kColMuted, DT_RIGHT);
+                } else {
+                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
+                        tr(L"MISSING", L"FEHLT"), kColGold, DT_RIGHT);
+                    std::string dstr = format_distance(tp.distance_m);
+                    if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
+                    draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
+                        utf8_to_wide(dstr), kColText, DT_RIGHT);
+                }
+            }
+        }
+
+        // Right pane: Teleporter Detail + Pin Button
+        const int right_x = left_x + kLeftPaneWidth + 12;
+        const int right_w = kWinWidth - right_x - kPad;
+        const int action_bar_h = 36;
+        RECT det_rc{right_x, search_y, right_x + right_w, body_y + body_h - action_bar_h - 8};
+        draw_round_box(hdc, det_rc, kColPanel, kColBorder, 6);
+
+        if (!sel_tp) {
+            draw_text_line(hdc, font_body_, det_rc,
+                tr(L"Select an Abyss Nexus teleporter on the left to inspect its status and pin it on the map.",
+                   L"Links einen Abyss-Nexus-Teleporter auswaehlen, um Status und Position anzuzeigen."),
+                kColMuted, DT_CENTER);
+        } else {
+            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            SelectClipRgn(hdc, det_clip);
+
+            int y = det_rc.top + 14;
+            draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 124, y + 26},
+                utf8_to_wide(sel_tp->title), kColText);
+
+            RECT badge{det_rc.right - 118, y + 2, det_rc.right - 14, y + 24};
+            draw_round_box(hdc, badge, sel_tp->is_unlocked ? kColGreen : kColBtnAccent, kColBorder, 4);
+            draw_text_line(hdc, font_small_, badge,
+                sel_tp->is_unlocked ? tr(L"ACQUIRED", L"AKTIVIERT") : tr(L"MISSING", L"FEHLT"),
+                sel_tp->is_unlocked ? RGB(14, 24, 18) : kColText, DT_CENTER);
+            y += 32;
+
+            std::string meta = std::string(region_display_name(sel_tp->region, de)) +
+                "  |  " + teleporter_kind_display_name(sel_tp->kind, de);
+            draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
+                utf8_to_wide(meta), kColBlue);
+            y += 30;
+
+            // World Location Card
+            RECT loc_card{det_rc.left + 14, y, det_rc.right - 14, y + 92};
+            draw_round_box(hdc, loc_card, kColCard, kColBorder, 5);
+            draw_text_line(hdc, font_section_, RECT{loc_card.left + 12, loc_card.top + 8, loc_card.right - 12, loc_card.top + 28},
+                tr(L"Teleporter Coordinates", L"Teleporter-Koordinaten"), kColGold);
+            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                ? format_elevation_delta(snap_copy.player_y, sel_tp->y)
+                : std::string{};
+            std::string loc_line = format_coords(sel_tp->x, sel_tp->y, sel_tp->z) +
+                "   |   " + format_distance(sel_tp->distance_m) + " " + sel_tp->compass_dir + elev;
+            draw_text_line(hdc, font_bold_, RECT{loc_card.left + 12, loc_card.top + 34, loc_card.right - 12, loc_card.top + 56},
+                utf8_to_wide(loc_line), kColText);
+            std::wstring status_hint = sel_tp->is_unlocked
+                ? tr(L"Acquired: Shown as a Blue Abyss Nexus icon on your World Map (double-click on map to fast travel).",
+                     L"Aktiviert: Wird als blaues Abyss-Nexus-Symbol auf der Weltkarte angezeigt (Schnellreise verfuegbar).")
+                : tr(L"Missing: Stand in the center of the Abyss Nexus pad to sync it permanently.",
+                     L"Fehlt: Stelle dich in die Mitte der Abyss-Nexus-Plattform, um sie dauerhaft zu aktivieren.");
+            draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 58, loc_card.right - 12, loc_card.top + 82},
+                status_hint, sel_tp->is_unlocked ? kColGreen : kColMuted);
+            y += 106;
+
+            // Vanilla Map Legend Card
+            RECT map_card{det_rc.left + 14, y, det_rc.right - 14, y + 96};
+            draw_round_box(hdc, map_card, kColCard, cfg_copy.reveal_teleporters_on_map ? kColBlue : kColBorder, 5);
+            draw_text_line(hdc, font_section_, RECT{map_card.left + 12, map_card.top + 8, map_card.right - 12, map_card.top + 28},
+                tr(L"World Map & Minimap Legend", L"Weltkarte & Minikarte Legende"), kColBlue);
+            draw_text_wrapped(hdc, font_small_, RECT{map_card.left + 12, map_card.top + 32, map_card.right - 12, map_card.bottom - 8},
+                cfg_copy.reveal_teleporters_on_map
+                    ? tr(L"Map Reveal is ON: Enabled Abyss Nexus pads show in Blue (fast-travel ready), and not-yet-enabled pads show as Grey/Disabled Abyss Nexus icons with fast travel locked on both World Map and Minimap (flips to Blue live when activated).",
+                         L"Karten-Anzeige ist AN: Aktivierte Abyss-Nexus-Punkte erscheinen in Blau (Schnellreise), noch nicht aktivierte als graue/deaktivierte Abyss-Nexus-Symbole ohne Schnellreise auf Weltkarte und Minikarte (wechselt live zu Blau).")
+                    : tr(L"Map Reveal is OFF: Only enabled Blue Abyss Nexus pads appear on your map. Turn on 'Show Missing Teleporters on Map' in Settings to reveal unactivated pads as Grey/Disabled icons.",
+                         L"Karten-Anzeige ist AUS: Nur aktivierte blaue Abyss-Nexus-Punkte erscheinen auf der Karte. Aktiviere die Option in Einstellungen fuer graue Symbole fehlender Punkte."),
+                kColText);
+
+            SelectClipRgn(hdc, nullptr);
+            DeleteObject(det_clip);
+
+            const int act_y = det_rc.bottom + 8;
+            RECT act_pin{right_x, act_y, right_x + 250, act_y + action_bar_h};
+            draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
+            draw_text_line(hdc, font_bold_, act_pin,
+                tr(L"Pin Teleporter on Map & Compass", L"Teleporter auf Karte markieren"), kColText, DT_CENTER);
+            add_hit(act_pin, kHitPinTeleporter, 0, sel_tp->knowledge_key);
+
+            RECT act_clr{act_pin.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
+            draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+                snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
+            if (snap_copy.active_pin.has_mod_pin) {
+                add_hit(act_clr, kHitClearPin);
+            }
+        }
+    } else if (active_tab_ == 4) {
+        // Tab 4: Nearby World Resources & NPCs Finder
+        RECT s_rc{kPad, body_y, kPad + 360, body_y + 28};
+        draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
+        std::wstring s_txt = nearby_search_utf8_.empty()
+            ? tr(L"Filter actors or drops (e.g. barley, meat, iron, boar)...",
+                 L"Akteure/Beute filtern (z.B. barley, meat, iron, boar)...")
+            : utf8_to_wide(nearby_search_utf8_) + (search_focused_ ? L"|" : L"");
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+            s_txt, nearby_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(s_rc, kHitSearchBox);
+
+        RECT sc_rc{s_rc.right + 6, body_y, s_rc.right + 34, body_y + 28};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        add_hit(sc_rc, kHitSearchClear);
+
+        const bool all_resources_mode = snap_copy.nearby_filter_label.empty() && nearby_search_utf8_.empty();
+        RECT all_rc{sc_rc.right + 10, body_y, sc_rc.right + 165, body_y + 28};
+        draw_round_box(hdc, all_rc, all_resources_mode ? kColBtnAccent : kColBtn,
+            all_resources_mode ? kColBorderAcc : kColBorder, 4);
+        draw_text_line(hdc, font_small_, all_rc, tr(L"Scan All Resources", L"Alle Ressourcen"), kColText, DT_CENTER);
+        add_hit(all_rc, kHitNearbyAll);
+
+        char stat_buf[128];
+        std::snprintf(stat_buf, sizeof(stat_buf), "Loaded: %u  |  Matches: %zu  |  Radius: %.0fm",
+            snap_copy.total_loaded_actors, snap_copy.nearby_matches.size(), cfg_copy.resource_scan_radius_meters);
+        draw_text_line(hdc, font_small_, RECT{all_rc.right + 12, body_y, kWinWidth - kPad, body_y + 28},
+            utf8_to_wide(stat_buf), kColMuted, DT_RIGHT);
+
+        int list_top_y = body_y + 36;
+        if (!snap_copy.nearby_filter_label.empty()) {
+            RECT filt_rc{kPad, body_y + 34, kWinWidth - kPad, body_y + 56};
+            draw_round_box(hdc, filt_rc, kColCard, kColBorder, 4);
+            std::string filt_txt = (de ? "Aktiver Filter: " : "Active Filter: ") + snap_copy.nearby_filter_label;
+            draw_text_line(hdc, font_small_, RECT{filt_rc.left + 8, filt_rc.top, filt_rc.right - 8, filt_rc.bottom},
+                utf8_to_wide(filt_txt), kColGold);
+            list_top_y = body_y + 62;
+        }
+
+        RECT list_rc{kPad, list_top_y, kWinWidth - kPad, body_y + body_h};
+        draw_round_box(hdc, list_rc, kColPanel, kColBorder, 6);
+
+        const int row_h = 44;
+        const int vis_rows = std::max<int>(1, static_cast<int>(list_rc.bottom - list_rc.top - 12) / row_h);
+        const int max_sc = std::max<int>(0, static_cast<int>(snap_copy.nearby_matches.size()) - vis_rows);
+        nearby_scroll_ = std::clamp(nearby_scroll_, 0, max_sc);
+
+        if (snap_copy.nearby_matches.empty()) {
+            const int mid_y = (list_rc.top + list_rc.bottom) / 2;
+            if (!snap_copy.nearby_filter_label.empty()) {
+                std::wstring line1 = utf8_to_wide(
+                    (de ? "Keine geladenen Treffer fuer [" : "0 loaded matches for [") +
+                    snap_copy.nearby_filter_label +
+                    (de ? "] im Streaming-Bereich (~120m)." : "] within game streaming range (~120m)."));
+                draw_text_line(hdc, font_bold_, RECT{list_rc.left + 16, mid_y - 24, list_rc.right - 16, mid_y},
+                    line1, kColGold, DT_CENTER);
+                draw_text_line(hdc, font_body_, RECT{list_rc.left + 16, mid_y + 2, list_rc.right - 16, mid_y + 28},
+                    tr(L"Click 'Scan All Resources' to list all loaded crops, wildlife, chests, and NPCs nearby, or move closer.",
+                       L"Klicke 'Alle Ressourcen' fuer alle geladenen Pflanzen, Wildtiere, Truhen und NPCs in der Naehe."),
+                    kColMuted, DT_CENTER);
+            } else {
+                draw_text_line(hdc, font_body_, list_rc,
+                    tr(L"No gatherables, crops, wildlife, chests, or unique NPCs are currently streamed in around you.",
+                       L"Derzeit keine Ressourcen, Pflanzen, Wildtiere, Truhen oder einzigartigen NPCs in Reichweite geladen."),
+                    kColMuted, DT_CENTER);
+            }
+        } else {
+            for (int r = 0; r < vis_rows; ++r) {
+                const size_t idx = static_cast<size_t>(nearby_scroll_ + r);
+                if (idx >= snap_copy.nearby_matches.size()) break;
+                const auto& m = snap_copy.nearby_matches[idx];
+                RECT rrc{list_rc.left + 8, list_rc.top + 6 + r * row_h, list_rc.right - 8, list_rc.top + 6 + r * row_h + row_h - 4};
+                draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
+
+                const wchar_t* ktag = (m.kind == NearbyTargetKind::Loot) ? L"[LOOT]"
+                    : (m.kind == NearbyTargetKind::Gatherable ? L"[GATHER]"
+                    : (m.kind == NearbyTargetKind::Wildlife ? L"[WILD]"
+                    : (m.kind == NearbyTargetKind::Enemy ? L"[ENEMY]" : L"[NPC]")));
+                const COLORREF kcol = (m.kind == NearbyTargetKind::Loot) ? kColGold
+                    : (m.kind == NearbyTargetKind::Gatherable ? kColGreen
+                    : (m.kind == NearbyTargetKind::Wildlife ? RGB(90, 210, 185)
+                    : (m.kind == NearbyTargetKind::Enemy ? kColAccent : kColBlue)));
+
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 10, rrc.top, rrc.left + 86, rrc.bottom}, ktag, kcol);
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 90, rrc.top + 2, rrc.right - 290, rrc.top + 21},
+                    utf8_to_wide(m.display_name), kColText);
+                draw_text_line(hdc, font_small_, RECT{rrc.left + 90, rrc.top + 21, rrc.right - 290, rrc.bottom - 2},
+                    utf8_to_wide(m.matched_for + "  " + format_coords(m.x, m.y, m.z)), kColMuted);
+
+                const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                    ? format_elevation_delta(snap_copy.player_y, m.y)
+                    : std::string{};
+                std::wstring dist_w = utf8_to_wide(format_distance(m.distance_m) + " " + m.compass_dir + elev);
+                draw_text_line(hdc, font_bold_, RECT{rrc.right - 280, rrc.top, rrc.right - 102, rrc.bottom},
+                    dist_w, kColGold, DT_RIGHT);
+
+                RECT prc{rrc.right - 92, rrc.top + 7, rrc.right - 8, rrc.bottom - 7};
+                draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                draw_text_line(hdc, font_small_, prc, tr(L"Set Pin", L"Pin setzen"), kColText, DT_CENTER);
+                add_hit(prc, kHitPinNearby, 0, m.actor_key);
+            }
+        }
+    } else {
+        // Tab 2: Settings & Hotkeys
+        RECT left_card{kPad, body_y, kPad + 440, body_y + body_h};
+        RECT right_card{left_card.right + 12, body_y, kWinWidth - kPad, body_y + body_h};
+        draw_round_box(hdc, left_card, kColPanel, kColBorder, 6);
+        draw_round_box(hdc, right_card, kColPanel, kColBorder, 6);
+
+        int y = left_card.top + 10;
+        draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
+            tr(L"General & Native Map Pins", L"Allgemein & Karten-Pins"), kColText);
+        y += 22;
+
+        struct ToggleDef { int id; const wchar_t* en; const wchar_t* de; bool val; };
+        ToggleDef toggles[9] = {
+            {0, L"Use Native Trace Waypoint (Compass + Map)", L"Nativen Kompass-Wegpunkt nutzen (Karte + Kompass)", cfg_copy.pin_use_trace_waypoint},
+            {1, L"Replace Previous Mod Pin Automatically", L"Vorherigen Mod-Pin automatisch ersetzen", cfg_copy.replace_previous_mod_pin},
+            {6, L"Hide Learned Memories on Vanilla Map & Minimap", L"Gelernte Erinnerungen auf Karte ausblenden", cfg_copy.hide_learned_memories_on_map},
+            {7, L"Show Missing Teleporters on Map (Blue vs Grey)", L"Fehlende Teleporter auf Karte (Blau vs Grau)", cfg_copy.reveal_teleporters_on_map},
+            {8, L"Mirror Minimap Icons on World Map (with Tooltips)", L"Minikarten-Symbole auf Weltkarte (mit Tooltip)", cfg_copy.show_minimap_icons_on_world_map},
+            {5, L"Include Unaccepted World Quests in Main List", L"Nicht angenommene Welt-Quests in Hauptliste", cfg_copy.show_world_encounters},
+            {2, L"Include World Challenges & Mini-Games", L"Herausforderungen & Minispiele anzeigen", cfg_copy.show_challenges},
+            {3, L"Show Completed Steps in Quest Chain", L"Abgeschlossene Schritte in Kette anzeigen", cfg_copy.show_completed_steps},
+            {4, L"Audio Feedback Chimes", L"Akustisches Feedback", cfg_copy.audio_feedback},
+        };
+        for (const auto& t : toggles) {
+            RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 26};
+            draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
+            draw_text_line(hdc, font_small_, RECT{rrc.left + 12, rrc.top, rrc.right - 68, rrc.bottom},
+                de ? t.de : t.en, kColText);
+            RECT pill{rrc.right - 56, rrc.top + 3, rrc.right - 10, rrc.bottom - 3};
+            draw_round_box(hdc, pill, t.val ? kColGreen : kColBtn, kColBorder, 9);
+            draw_text_line(hdc, font_small_, pill, t.val ? L"ON" : L"OFF", t.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitToggleSetting, t.id);
+            y += 29;
+        }
+
+        y += 6;
+        draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
+            tr(L"Nearby Resource Scan Radius", L"Scan-Radius fuer Ressourcen"), kColText);
+        y += 22;
+
+        static constexpr float kRadii[5] = {100.0f, 200.0f, 300.0f, 500.0f, 1000.0f};
+        static constexpr const wchar_t* kRadLabels[5] = {L"100m", L"200m", L"300m", L"500m", L"1000m"};
+        int rx = left_card.left + 14;
+        for (int i = 0; i < 5; ++i) {
+            RECT rrc{rx, y, rx + 76, y + 26};
+            const bool sel = (std::fabs(cfg_copy.resource_scan_radius_meters - kRadii[i]) < 5.0f);
+            draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColCard, sel ? kColBorderAcc : kColBorder, 5);
+            draw_text_line(hdc, font_small_, rrc, kRadLabels[i], sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitRadiusPreset, i);
+            rx += 82;
+        }
+        y += 34;
+
+        draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
+            tr(L"Map Pin Color Index (0..7)", L"Karten-Pin Farbindex (0..7)"), kColText);
+        y += 22;
+        int col_x = left_card.left + 14;
+        for (int i = 0; i < 8; ++i) {
+            RECT crc{col_x, y, col_x + 44, y + 26};
+            const bool sel = (cfg_copy.pin_color_index == static_cast<uint8_t>(i));
+            draw_round_box(hdc, crc, sel ? kColBtnAccent : kColCard, sel ? kColGold : kColBorder, 4);
+            draw_text_line(hdc, font_small_, crc, std::to_wstring(i), sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(crc, kHitColorPreset, i);
+            col_x += 50;
+        }
+
+        // Right card: Hotkeys
+        int hy = right_card.top + 14;
+        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
+            tr(L"Hotkeys (Click to Rebind)", L"Tastenkuerzel (Klicken zum Aendern)"), kColText);
+        hy += 30;
+
+        struct HkDef { int id; const wchar_t* en; const wchar_t* de; uint32_t vk; };
+        HkDef hks[4] = {
+            {0, L"Toggle QuestHelper Menu", L"QuestHelper Menue umschalten", cfg_copy.hotkey_menu},
+            {1, L"Refresh Quests & Nearby Scan", L"Quests & Naehe aktualisieren", cfg_copy.hotkey_refresh},
+            {2, L"Pin Selected Quest Objective", L"Ausgewaehltes Ziel markieren", cfg_copy.hotkey_pin_best},
+            {3, L"Clear Active Mod Pin", L"Aktiven Mod-Pin loeschen", cfg_copy.hotkey_clear_pin},
+        };
+        for (const auto& hk : hks) {
+            RECT hrc{right_card.left + 14, hy, right_card.right - 14, hy + 40};
+            const bool cap = (capturing_hotkey_idx_ == hk.id);
+            draw_round_box(hdc, hrc, cap ? kColCardSel : kColCard, cap ? kColGold : kColBorder, 5);
+            draw_text_line(hdc, font_body_, RECT{hrc.left + 12, hrc.top, hrc.right - 126, hrc.bottom},
+                de ? hk.de : hk.en, kColText);
+            RECT kbox{hrc.right - 118, hrc.top + 7, hrc.right - 10, hrc.bottom - 7};
+            draw_round_box(hdc, kbox, cap ? kColBtnAccent : kColInputBg, cap ? kColGold : kColBorder, 4);
+            const uint32_t live_mods = cap ? nax::hk::current_sync_modifiers() : 0u;
+            std::wstring kval = cap
+                ? (live_mods != 0u
+                    ? (nax::hk::format_modifier_prefix_w(live_mods) + L"...")
+                    : tr(L"Press key...", L"Taste druecken..."))
+                : hotkey_name_w(hk.vk);
+            draw_text_line(hdc, font_bold_, kbox, kval, cap ? kColGold : kColText, DT_CENTER);
+            add_hit(hrc, kHitHotkeyRow, hk.id);
+            hy += 48;
+        }
+
+        hy += 8;
+        draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 80},
+            tr(L"Tip: Press Escape to cancel rebinding. Press Delete or Backspace to unbind optional hotkeys. Mouse 3, 4, and 5 are supported. Settings save atomically to NaxQuestHelper.ini.",
+               L"Tipp: Escape bricht das Belegen ab. Entf oder Ruecktaste loescht optionale Tasten. Maus 3, 4 und 5 werden unterstuetzt. Aenderungen werden atomar in NaxQuestHelper.ini gespeichert."),
+            kColMuted);
+    }
+
+    BitBlt(screen_dc, 0, 0, kWinWidth, kWinHeight, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(hdc);
+    EndPaint(hwnd, &ps);
+}
+
+} // namespace nax::qh

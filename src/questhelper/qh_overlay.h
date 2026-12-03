@@ -1,0 +1,142 @@
+#pragma once
+
+#include "qh_config.h"
+#include "qh_game_api.h"
+#include "qh_model.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace nax::qh {
+
+class QuestOverlay {
+public:
+    QuestOverlay() = default;
+    ~QuestOverlay();
+
+    QuestOverlay(const QuestOverlay&) = delete;
+    QuestOverlay& operator=(const QuestOverlay&) = delete;
+
+    void start(const std::wstring& ini_path, const QuestHelperConfig& initial_cfg);
+    void shutdown();
+
+    void toggle_visibility();
+    bool is_visible() const noexcept { return visible_.load(std::memory_order_acquire); }
+    bool is_search_focused() const noexcept { return search_focused_atomic_.load(std::memory_order_acquire); }
+    bool is_hotkey_capture_active(uint64_t now_ms) const noexcept;
+
+    // Non-blocking sync from simulation thread
+    void try_sync_external_config(const QuestHelperConfig& cfg) noexcept;
+    void try_publish_snapshot(const QuestWorldSnapshot& snapshot) noexcept;
+    void try_clear_for_unload() noexcept;
+
+    // Non-blocking polling from simulation thread
+    bool try_consume_config_update(QuestHelperConfig& out_cfg, FILETIME& out_saved_mtime) noexcept;
+    bool has_pending_config_activity() const noexcept;
+    bool consume_refresh_request() noexcept;
+    bool try_consume_pin_command(PinCommand& out_cmd) noexcept;
+    bool try_get_scan_focus(uint32_t& out_focus_mission_key, std::string& out_nearby_query) const noexcept;
+
+    // Non-blocking triggers from global hotkeys on the simulation thread
+    bool try_trigger_pin_selected_from_hotkey() noexcept;
+    bool try_trigger_clear_pin_from_hotkey() noexcept;
+
+private:
+    struct HitRect {
+        RECT rc{};
+        int kind = 0;
+        int arg1 = 0;
+        uint32_t key1 = 0;
+        uint32_t key2 = 0;
+    };
+
+    static DWORD WINAPI ui_thread_proc(LPVOID param);
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+    void run_ui_loop();
+    LRESULT handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    void paint(HWND hwnd);
+    void handle_click(HWND hwnd, int x, int y);
+    void handle_keydown(HWND hwnd, WPARAM vk, LPARAM lp);
+    void handle_char(HWND hwnd, wchar_t ch);
+    void handle_mouse_wheel(HWND hwnd, int x, int y, int delta);
+    void set_search_focused(bool focused) noexcept;
+    void cancel_hotkey_capture(HWND hwnd);
+    void finish_hotkey_capture(HWND hwnd, uint32_t new_vk);
+    void commit_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk);
+    void queue_pin_command_from_ui(const PinCommand& cmd);
+    void set_visible_on_ui_thread(bool show);
+    void position_near_game_window();
+    bool is_current_position_on_screen() const noexcept;
+    void refresh_filtered_indices(const QuestHelperConfig& cfg_copy, const QuestWorldSnapshot& snap_copy);
+
+    std::wstring ini_path_;
+    HANDLE thread_handle_ = nullptr;
+    std::atomic<HWND> hwnd_{nullptr};
+    HWND return_hwnd_ = nullptr;
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> visible_{false};
+    std::atomic<bool> search_focused_atomic_{false};
+    std::atomic<bool> save_in_flight_{false};
+    std::atomic<bool> refresh_requested_{false};
+    std::atomic<uint64_t> menu_config_version_{0};
+    std::atomic<uint64_t> last_consumed_version_{0};
+    std::atomic<bool> capturing_hotkey_{false};
+    std::atomic<uint64_t> capture_cooldown_until_ms_{0};
+
+    mutable std::mutex mutex_;
+    QuestHelperConfig cfg_{};
+    QuestWorldSnapshot snapshot_{};
+    FILETIME last_saved_mtime_{};
+    PinCommand pending_pin_cmd_{};
+    uint32_t focus_mission_key_ = 0;
+    std::string nearby_query_utf8_;
+
+    // UI-thread-only state
+    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Settings
+    QuestCategory category_filter_ = QuestCategory::All;
+    std::string quest_search_utf8_;
+    std::string nearby_search_utf8_;
+    WorldRegion memory_region_filter_ = WorldRegion::All;
+    bool memory_show_learned_ = false;
+    std::string memory_search_utf8_;
+    uint32_t selected_memory_key_ = 0;
+    int memory_scroll_ = 0;
+    std::vector<size_t> filtered_memory_indices_;
+    WorldRegion bounty_region_filter_ = WorldRegion::All;
+    bool bounty_show_completed_ = false;
+    std::string bounty_search_utf8_;
+    uint32_t selected_bounty_key_ = 0;
+    int bounty_scroll_ = 0;
+    std::vector<size_t> filtered_bounty_indices_;
+    WorldRegion teleporter_region_filter_ = WorldRegion::All;
+    bool teleporter_show_unlocked_ = true; // Show both ACQUIRED and MISSING clearly by default; toggleable to Missing Only
+    std::string teleporter_search_utf8_;
+    uint32_t selected_teleporter_key_ = 0;
+    int teleporter_scroll_ = 0;
+    std::vector<size_t> filtered_teleporter_indices_;
+    bool search_focused_ = false;
+    uint32_t selected_mission_key_ = 0;
+    int list_scroll_ = 0;
+    int detail_scroll_ = 0;
+    int last_max_detail_scroll_ = 0;
+    int nearby_scroll_ = 0;
+    int capturing_hotkey_idx_ = -1;
+    bool dragging_window_ = false;
+    bool has_custom_position_ = false;
+    POINT drag_offset_{};
+    std::vector<size_t> filtered_indices_;
+    std::vector<HitRect> hit_rects_;
+    HFONT font_title_ = nullptr;
+    HFONT font_section_ = nullptr;
+    HFONT font_body_ = nullptr;
+    HFONT font_bold_ = nullptr;
+    HFONT font_small_ = nullptr;
+};
+
+} // namespace nax::qh

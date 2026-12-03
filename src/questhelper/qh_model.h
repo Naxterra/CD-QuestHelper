@@ -1,0 +1,357 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nax::qh {
+
+enum class CoordSource : uint8_t {
+    None = 0,
+    DirectMission = 1,
+    StageStatic = 2,
+    LiveWorldActor = 3,
+    NpcSchedule = 4,
+};
+
+enum class WorldRegion : uint8_t {
+    All = 0,
+    Hernand = 1,
+    Pailune = 2,
+    Demeniss = 3,
+    Delesyia = 4,
+    CrimsonDesert = 5,
+    Abyss = 6,
+    Archive = 7,
+};
+
+enum class BountyStatus : uint8_t {
+    NotAccepted = 0,
+    Active = 1,
+    Completed = 2,
+};
+
+enum class QuestCategory : uint8_t {
+    All = 0,
+    Main = 1,
+    Faction = 2,
+    Side = 3,
+    Challenge = 4,
+    World = 5,
+};
+
+enum class StepStatus : uint8_t {
+    Upcoming = 0,
+    Active = 1,
+    Completed = 2,
+};
+
+enum class NearbyTargetKind : uint8_t {
+    Gatherable = 0,
+    Npc = 1,
+    Enemy = 2,
+    Loot = 3,
+    Wildlife = 4,
+};
+
+struct ObjectiveCoord {
+    bool valid = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float radius_m = 0.0f;
+    CoordSource source = CoordSource::None;
+    std::string stage_name;
+};
+
+struct RequiredItemInfo {
+    uint16_t item_idx = 0xFFFFu;
+    uint32_t item_key = 0;
+    std::string internal_name;
+    std::string display_name;
+    std::string hint_text;
+    uint32_t required_count = 0;
+    uint64_t owned_count = 0;
+};
+
+struct QuestStepInfo {
+    uint16_t mission_idx = 0xFFFFu;
+    uint32_t mission_key = 0;
+    std::string internal_name;
+    std::string objective_text;
+    StepStatus status = StepStatus::Upcoming;
+    ObjectiveCoord coord{};
+    std::vector<RequiredItemInfo> required_items;
+};
+
+struct QuestEntry {
+    uint16_t mission_idx = 0xFFFFu;
+    uint32_t mission_key = 0;
+    uint16_t parent_quest_idx = 0xFFFFu;
+    std::string internal_name;
+    std::string title;
+    std::string description;
+    std::string parent_quest_title;
+    QuestCategory category = QuestCategory::Side;
+    uint64_t accept_timestamp = 0;
+    bool is_active_journal_quest = false;
+    bool has_active_sub = false;
+    int32_t active_step_index = -1;
+
+    std::vector<QuestStepInfo> steps;
+
+    // Derived best pin target (preferring current active step's coord, falling back to first upcoming step with coord).
+    ObjectiveCoord best_coord{};
+    int32_t best_coord_step_index = -1;
+    bool best_coord_is_upcoming = false;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+struct NearbyResourceMatch {
+    uint32_t actor_key = 0;
+    uint32_t static_key = 0;
+    NearbyTargetKind kind = NearbyTargetKind::Gatherable;
+    std::string display_name;
+    std::string internal_name;
+    std::string matched_for;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = 0.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+inline constexpr uint64_t kInvalidPinUid = UINT64_MAX;
+
+struct ActivePinStatus {
+    bool has_mod_pin = false;
+    uint64_t pin_uid = kInvalidPinUid;
+    bool is_trace_pin = true;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::string label;
+};
+
+struct MemoryFragmentEntry {
+    uint16_t knowledge_idx = 0xFFFFu;
+    uint32_t knowledge_key = 0;
+    uint16_t vision_chip_id = 0xFFFFu;
+    std::string internal_name;
+    std::string title;
+    std::string description;
+    std::string group_label;
+    WorldRegion region = WorldRegion::All;
+    bool is_learned = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+struct BountyEntry {
+    uint16_t mission_idx = 0xFFFFu;
+    uint32_t mission_key = 0;
+    uint16_t parent_quest_idx = 0xFFFFu;
+    std::string internal_name;
+    std::string title;
+    std::string description;
+    std::string region_title;
+    WorldRegion region = WorldRegion::All;
+    BountyStatus status = BountyStatus::NotAccepted;
+    ObjectiveCoord outlaw_coord{};
+    ObjectiveCoord turnin_coord{};
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+enum class TeleporterKind : uint8_t {
+    Field = 0,
+    SkyIsland = 1,
+    Housing = 2,
+    Quest = 3,
+    BossRush = 4,
+};
+
+struct TeleporterEntry {
+    uint16_t knowledge_idx = 0xFFFFu;
+    uint32_t knowledge_key = 0;
+    uint32_t req_level = 1;
+    uint32_t lg_idx = 0;
+    uint32_t scene_index = 0;
+    TeleporterKind kind = TeleporterKind::Field;
+    WorldRegion region = WorldRegion::All;
+    std::string internal_name;
+    std::string title;
+    std::string near_landmark;
+    bool is_unlocked = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+struct QuestWorldSnapshot {
+    bool world_ready = false;
+    bool pin_api_ready = false;
+    bool memory_fragments_ready = false;
+    bool bounties_ready = false;
+    bool teleporters_ready = false;
+    uint64_t snapshot_tick_ms = 0;
+    float player_x = 0.0f;
+    float player_y = 0.0f;
+    float player_z = 0.0f;
+    uint32_t total_loaded_actors = 0;
+    uint32_t memory_learned_count = 0;
+    uint32_t bounty_completed_count = 0;
+    uint32_t teleporter_unlocked_count = 0;
+    ActivePinStatus active_pin{};
+    std::string nearby_filter_label;
+    std::vector<QuestEntry> quests;
+    std::vector<NearbyResourceMatch> nearby_matches;
+    std::vector<MemoryFragmentEntry> memory_fragments;
+    std::vector<BountyEntry> bounties;
+    std::vector<TeleporterEntry> teleporters;
+};
+
+// Pure geometry & compass utilities
+float horizontal_distance(float x1, float z1, float x2, float z2) noexcept;
+float compute_bearing_deg(float px, float pz, float tx, float tz) noexcept;
+const char* bearing_to_compass(float bearing_deg) noexcept;
+std::string format_distance(float meters);
+std::string format_elevation_delta(float player_y, float target_y);
+std::string format_coords(float x, float y, float z);
+
+// Pure quest logic
+QuestCategory classify_quest_category(
+    std::string_view mission_internal,
+    std::string_view parent_quest_internal,
+    uint8_t mission_group_flag = 0xFFu) noexcept;
+bool is_coord_nonzero(float x, float y, float z) noexcept;
+void resolve_best_objective(QuestEntry& entry, float player_x, float player_z);
+
+// Filter and sort quests for UI display (returns indices into `quests`).
+// By default (`show_world_encounters == false`), only accepted in-journal quests (`is_active_journal_quest`)
+// are listed on Active/Main/Faction/Side; selecting `QuestCategory::World` shows unaccepted world triggers.
+std::vector<size_t> filter_and_sort_quests(
+    const std::vector<QuestEntry>& quests,
+    QuestCategory category_filter,
+    bool show_world_encounters,
+    bool show_challenges,
+    std::string_view search_query);
+
+// Case-insensitive UTF-8/ASCII substring match
+bool contains_icase(std::string_view haystack, std::string_view needle) noexcept;
+
+// Extract meaningful search tokens from an internal item/mission/gimmick name (e.g. "Fine_Wood" -> ["fine", "wood"]).
+std::vector<std::string> tokenize_identifier(std::string_view name);
+
+// Pure Memory Fragment and Bounty classification, filtering, and sorting
+WorldRegion classify_region_from_identifier(std::string_view identifier) noexcept;
+const char* region_display_name(WorldRegion region, bool german) noexcept;
+
+std::vector<size_t> filter_and_sort_memory_fragments(
+    const std::vector<MemoryFragmentEntry>& fragments,
+    WorldRegion region_filter,
+    bool show_learned,
+    std::string_view search_query);
+
+std::vector<size_t> filter_and_sort_bounties(
+    const std::vector<BountyEntry>& bounties,
+    WorldRegion region_filter,
+    bool show_completed,
+    std::string_view search_query);
+
+const char* teleporter_kind_display_name(TeleporterKind kind, bool german) noexcept;
+
+std::vector<size_t> filter_and_sort_teleporters(
+    const std::vector<TeleporterEntry>& teleporters,
+    WorldRegion region_filter,
+    bool show_unlocked,
+    std::string_view search_query);
+
+// Verified native UIMapTextureInfoManager IDs for Abyss Nexus fast-travel pads.
+// Both 0x0103 (Field) and 0x0104 (Sky Island) bind Pearl Abyss's native "MapIcon_Abyss_Ruins_Disabled"
+// template (same Abyss Nexus emblem in disabled/grey styling, GroupFilter_Abyss, full WorldMap+MiniMap zoom).
+inline constexpr uint16_t kTexAbyssRuinsEnabled = 0x0100u;     // Abyss_Ruins (Blue, fast-travel ready)
+inline constexpr uint16_t kTexAbyssRuinsSkyEnabled = 0x0101u;  // Abyss_Ruins_Abyss (Blue Sky Island, fast-travel ready)
+inline constexpr uint16_t kTexAbyssRuinsDisabled = 0x0103u;    // Abyss_Ruins_Disabled (Grey/Disabled Field, fast-travel locked)
+inline constexpr uint16_t kTexAbyssRuinsSkyDisabled = 0x0104u; // Abyss_Ruins_Abyss_Disabled (Grey/Disabled Sky Island, fast-travel locked)
+
+// Exact UIMapTextureInfo+0x3A UI template names passed in UIMapManager::addIcon arg8 (const char*).
+inline constexpr const char* kMapIconTemplateMissingField = "MapIcon_Abyss_Ruins_Disabled";
+inline constexpr const char* kMapIconTemplateMissingSky = "MapIcon_Abyss_Ruins_Disabled";
+
+struct TeleporterMapIconDecision {
+    bool should_show = true;
+    bool allow_fast_travel = true;
+    uint16_t target_texture_id = 0xFFFFu;
+    uint16_t remove_opposite_texture_id = 0xFFFFu;
+    const char* target_template_name = nullptr; // nullptr keeps caller's original arg8 template name
+};
+
+// Pure mapping used by the UIMapManager::addIcon hook to differentiate enabled (Blue) vs missing (Grey/Disabled) pads.
+TeleporterMapIconDecision decide_teleporter_map_icon(
+    uint16_t vanilla_texture_id,
+    bool is_unlocked,
+    bool reveal_missing_on_map) noexcept;
+
+// Verified native UIMapTextureInfoManager IDs for useful Minimap-only icons (+0x38=0, +0x39=1, +0x3E=0xFFFF)
+// that can be mirrored onto the World Map with dynamic localized hover tooltips.
+inline constexpr uint16_t kTexDeadBodyLootable = 0x0022u;       // Actor_DeadBody_Lootable
+inline constexpr uint16_t kTexDeadBodyLootableSub = 0x0023u;    // Actor_DeadBody_Lootable_Sub
+inline constexpr uint16_t kTexDropItem = 0x0025u;               // DropItem
+inline constexpr uint16_t kTexOceanDropBox = 0x0026u;           // OceanDropBox
+inline constexpr uint16_t kTexSomethingItem00 = 0x0027u;        // SomethingItem00
+inline constexpr uint16_t kTexAbyssTreasureBox = 0x0029u;       // AbyssTreasureBox
+inline constexpr uint16_t kTexAbyssTreasureBoxOpened = 0x002Au; // AbyssTreasureBoxOpened
+inline constexpr uint16_t kTexDialogInteraction = 0x00C7u;      // Dialog_Icon_Interaction
+
+bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
+const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept;
+std::string build_minimap_tooltip_description(
+    uint16_t texture_id,
+    bool german,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z);
+
+// Pure Nearby clutter filter, resource/wildlife/merchant classification, search synonyms, and display-name formatter.
+bool is_decorative_clutter_prop(std::string_view internal_name) noexcept;
+bool is_wildlife_actor(std::string_view internal_name, std::string_view display_name) noexcept;
+bool is_crop_or_gather_resource(std::string_view internal_name, std::string_view display_name) noexcept;
+bool is_merchant_npc(std::string_view internal_name, std::string_view display_name) noexcept;
+void expand_search_synonyms(std::string_view text, std::vector<std::string>& out_tokens);
+std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german);
+
+struct NearbyAllResourcesDecision {
+    bool matched = false;
+    NearbyTargetKind kind = NearbyTargetKind::Gatherable;
+    std::string matched_for;
+};
+
+NearbyAllResourcesDecision classify_nearby_all_resources(
+    bool is_gimmick,
+    bool has_direct_item,
+    bool is_housing_gimmick,
+    bool is_catchable_critter,
+    std::string_view internal_name,
+    std::string_view display_name,
+    const std::vector<std::string>& drop_display_names,
+    bool german);
+
+std::string format_friendly_gimmick_name(std::string_view internal_name);
+
+} // namespace nax::qh

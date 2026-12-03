@@ -1,0 +1,1157 @@
+#include "qh_model.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace nax::qh {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+
+char lower_ascii(char c) noexcept {
+    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+} // namespace
+
+bool is_coord_nonzero(float x, float y, float z) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+        return false;
+    }
+    return (std::fabs(x) > 1.0f || std::fabs(z) > 1.0f) &&
+           std::fabs(x) < 500000.0f && std::fabs(y) < 500000.0f && std::fabs(z) < 500000.0f;
+}
+
+float horizontal_distance(float x1, float z1, float x2, float z2) noexcept {
+    const float dx = x2 - x1;
+    const float dz = z2 - z1;
+    return std::sqrt(dx * dx + dz * dz);
+}
+
+float compute_bearing_deg(float px, float pz, float tx, float tz) noexcept {
+    const float dx = tx - px;
+    const float dz = tz - pz;
+    if (std::fabs(dx) < 1e-4f && std::fabs(dz) < 1e-4f) {
+        return 0.0f;
+    }
+    // BlackSpace world coordinates: +Z = North, +X = East (Hernand Castle confirmed: Turnali timber ESE has +X, -Z).
+    float rad = std::atan2(dx, dz);
+    float deg = rad * (180.0f / kPi);
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    return deg;
+}
+
+const char* bearing_to_compass(float bearing_deg) noexcept {
+    static constexpr const char* kDirs[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    float norm = std::fmod(bearing_deg, 360.0f);
+    if (norm < 0.0f) {
+        norm += 360.0f;
+    }
+    const int idx = static_cast<int>(std::floor((norm + 22.5f) / 45.0f)) & 7;
+    return kDirs[idx];
+}
+
+std::string format_distance(float meters) {
+    if (!std::isfinite(meters) || meters < 0.0f) {
+        return "--";
+    }
+    char buf[32];
+    if (meters >= 1000.0f) {
+        std::snprintf(buf, sizeof(buf), "%.2f km", meters / 1000.0f);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.0f m", meters);
+    }
+    return buf;
+}
+
+std::string format_elevation_delta(float player_y, float target_y) {
+    if (!std::isfinite(player_y) || !std::isfinite(target_y)) {
+        return {};
+    }
+    const float dy = target_y - player_y;
+    if (std::fabs(dy) < 2.5f) {
+        return {};
+    }
+    char buf[32];
+    if (dy > 0.0f) {
+        std::snprintf(buf, sizeof(buf), " \xE2\x86\x91%.0fm", dy); // UTF-8 ↑
+    } else {
+        std::snprintf(buf, sizeof(buf), " \xE2\x86\x93%.0fm", -dy); // UTF-8 ↓
+    }
+    return buf;
+}
+
+std::string format_coords(float x, float y, float z) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "(%.0f, %.0f, %.0f)", x, y, z);
+    return buf;
+}
+
+bool contains_icase(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty()) {
+        return true;
+    }
+    if (needle.size() > haystack.size()) {
+        return false;
+    }
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (lower_ascii(haystack[i + j]) != lower_ascii(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QuestCategory classify_quest_category(
+    std::string_view mission_internal,
+    std::string_view parent_quest_internal,
+    uint8_t mission_group_flag) noexcept {
+    if (contains_icase(mission_internal, "Challenge_") ||
+        contains_icase(mission_internal, "ShadowTemple_") ||
+        contains_icase(mission_internal, "Maze_") ||
+        contains_icase(mission_internal, "Mission_Legendanimal_") ||
+        contains_icase(mission_internal, "Mission_MiniGame_") ||
+        contains_icase(mission_internal, "GameplayVariable_") ||
+        contains_icase(parent_quest_internal, "Challenge")) {
+        return QuestCategory::Challenge;
+    }
+    if (contains_icase(parent_quest_internal, "Main") ||
+        contains_icase(mission_internal, "MainQuest") ||
+        contains_icase(mission_internal, "Quest_Intro") ||
+        contains_icase(mission_internal, "MeetAlustain") ||
+        contains_icase(parent_quest_internal, "MeetAlustain") ||
+        contains_icase(parent_quest_internal, "Intro") ||
+        mission_group_flag == 0u) {
+        return QuestCategory::Main;
+    }
+    if (contains_icase(parent_quest_internal, "Faction") ||
+        contains_icase(parent_quest_internal, "MerchantStory") ||
+        contains_icase(parent_quest_internal, "CitizenStory") ||
+        contains_icase(parent_quest_internal, "Operation") ||
+        contains_icase(parent_quest_internal, "Daily") ||
+        contains_icase(parent_quest_internal, "Node_") ||
+        contains_icase(mission_internal, "HernandCastle_") ||
+        contains_icase(mission_internal, "CalphadeCastle_") ||
+        contains_icase(mission_internal, "DemenissCastle_") ||
+        contains_icase(mission_internal, "DelesyiaCastle_") ||
+        contains_icase(mission_internal, "Varnia_") ||
+        contains_icase(mission_internal, "Pailune_")) {
+        return QuestCategory::Faction;
+    }
+    return QuestCategory::Side;
+}
+
+void resolve_best_objective(QuestEntry& entry, float player_x, float player_z) {
+    entry.best_coord = ObjectiveCoord{};
+    entry.best_coord_step_index = -1;
+    entry.best_coord_is_upcoming = false;
+    entry.distance_m = -1.0f;
+    entry.bearing_deg = 0.0f;
+    entry.compass_dir.clear();
+
+    // 1. Prefer the currently active step's coordinate if valid.
+    if (entry.active_step_index >= 0 &&
+        static_cast<size_t>(entry.active_step_index) < entry.steps.size()) {
+        const auto& active = entry.steps[static_cast<size_t>(entry.active_step_index)];
+        if (active.coord.valid) {
+            entry.best_coord = active.coord;
+            entry.best_coord_step_index = entry.active_step_index;
+            entry.best_coord_is_upcoming = false;
+        }
+    }
+
+    // 2. Otherwise pick the earliest non-completed step that has a coordinate (upcoming objective).
+    if (!entry.best_coord.valid) {
+        const size_t start_idx = (entry.active_step_index >= 0)
+            ? static_cast<size_t>(entry.active_step_index)
+            : 0u;
+        for (size_t i = start_idx; i < entry.steps.size(); ++i) {
+            if (entry.steps[i].status != StepStatus::Completed && entry.steps[i].coord.valid) {
+                entry.best_coord = entry.steps[i].coord;
+                entry.best_coord_step_index = static_cast<int32_t>(i);
+                entry.best_coord_is_upcoming = (static_cast<int32_t>(i) != entry.active_step_index);
+                break;
+            }
+        }
+    }
+
+    // 3. Last resort: any step in the chain with a coordinate (e.g. quest giver / return location).
+    if (!entry.best_coord.valid) {
+        for (size_t i = 0; i < entry.steps.size(); ++i) {
+            if (entry.steps[i].coord.valid) {
+                entry.best_coord = entry.steps[i].coord;
+                entry.best_coord_step_index = static_cast<int32_t>(i);
+                entry.best_coord_is_upcoming = true;
+                break;
+            }
+        }
+    }
+
+    if (entry.best_coord.valid && is_coord_nonzero(player_x, 0.0f, player_z)) {
+        entry.distance_m = horizontal_distance(player_x, player_z, entry.best_coord.x, entry.best_coord.z);
+        entry.bearing_deg = compute_bearing_deg(player_x, player_z, entry.best_coord.x, entry.best_coord.z);
+        entry.compass_dir = bearing_to_compass(entry.bearing_deg);
+    }
+}
+
+std::vector<size_t> filter_and_sort_quests(
+    const std::vector<QuestEntry>& quests,
+    QuestCategory category_filter,
+    bool show_world_encounters,
+    bool show_challenges,
+    std::string_view search_query) {
+
+    std::vector<size_t> out;
+    out.reserve(quests.size());
+
+    for (size_t i = 0; i < quests.size(); ++i) {
+        const auto& q = quests[i];
+        if (category_filter == QuestCategory::World) {
+            // World tab shows unaccepted world encounters (plus challenges only when show_challenges is enabled).
+            if (q.is_active_journal_quest) {
+                continue;
+            }
+            if (!show_challenges && q.category == QuestCategory::Challenge) {
+                continue;
+            }
+        } else if (category_filter == QuestCategory::Challenge) {
+            if (q.category != QuestCategory::Challenge) {
+                continue;
+            }
+        } else {
+            // Active/Main/Faction/Side tabs show ONLY accepted active journal quests unless show_world_encounters is on.
+            if (!show_world_encounters && !q.is_active_journal_quest) {
+                continue;
+            }
+            if (!show_challenges && q.category == QuestCategory::Challenge) {
+                continue;
+            }
+            if (category_filter != QuestCategory::All && q.category != category_filter) {
+                continue;
+            }
+        }
+        if (!search_query.empty()) {
+            bool matched = contains_icase(q.title, search_query) ||
+                           contains_icase(q.description, search_query) ||
+                           contains_icase(q.parent_quest_title, search_query) ||
+                           contains_icase(q.internal_name, search_query);
+            if (!matched) {
+                for (const auto& step : q.steps) {
+                    if (contains_icase(step.objective_text, search_query) ||
+                        contains_icase(step.coord.stage_name, search_query)) {
+                        matched = true;
+                        break;
+                    }
+                    for (const auto& req : step.required_items) {
+                        if (contains_icase(req.display_name, search_query) ||
+                            contains_icase(req.internal_name, search_query)) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched) break;
+                }
+            }
+            if (!matched) {
+                continue;
+            }
+        }
+        out.push_back(i);
+    }
+
+    const bool sort_by_distance_first = (category_filter == QuestCategory::World);
+
+    std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
+        const auto& a = quests[a_idx];
+        const auto& b = quests[b_idx];
+
+        // Accepted active journal quests ALWAYS rank strictly ahead of unaccepted world encounters.
+        if (a.is_active_journal_quest != b.is_active_journal_quest) {
+            return a.is_active_journal_quest;
+        }
+        if (!sort_by_distance_first && a.is_active_journal_quest && a.accept_timestamp != b.accept_timestamp) {
+            return a.accept_timestamp > b.accept_timestamp;
+        }
+        // Quests with resolved coordinates ahead of ones without.
+        if (a.best_coord.valid != b.best_coord.valid) {
+            return a.best_coord.valid;
+        }
+        // Closer objectives first using exact meter buckets to preserve strict weak ordering.
+        const bool a_has_dist = std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool b_has_dist = std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (a_has_dist != b_has_dist) {
+            return a_has_dist;
+        }
+        if (a_has_dist && b_has_dist) {
+            const int a_bucket = static_cast<int>(std::floor(a.distance_m));
+            const int b_bucket = static_cast<int>(std::floor(b.distance_m));
+            if (a_bucket != b_bucket) {
+                return a_bucket < b_bucket;
+            }
+        }
+        if (a.accept_timestamp != b.accept_timestamp) {
+            return a.accept_timestamp > b.accept_timestamp;
+        }
+        if (a.title != b.title) {
+            return a.title < b.title;
+        }
+        return a.mission_key < b.mission_key;
+    });
+
+    return out;
+}
+
+std::vector<std::string> tokenize_identifier(std::string_view name) {
+    std::vector<std::string> tokens;
+    std::string cur;
+    auto flush = [&]() {
+        if (cur.size() >= 3) {
+            // Skip generic structural prefixes/suffixes
+            if (cur != "item" && cur != "quest" && cur != "mission" && cur != "gimmick" &&
+                cur != "scenecollector" && cur != "static" && cur != "normal" && cur != "start" &&
+                cur != "node" && cur != "her" && cur != "npc" && cur != "unique" && cur != "shop") {
+                tokens.push_back(cur);
+            }
+        }
+        cur.clear();
+    };
+
+    for (size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (c == '_' || c == '-' || c == ' ' || c == '/' || c == '.' || std::isdigit(c)) {
+            flush();
+        } else if (std::isupper(c)) {
+            if (!cur.empty() && std::islower(static_cast<unsigned char>(name[i - 1]))) {
+                flush();
+            }
+            cur.push_back(static_cast<char>(std::tolower(c)));
+        } else if (std::isalpha(c)) {
+            cur.push_back(static_cast<char>(std::tolower(c)));
+        } else {
+            flush();
+        }
+    }
+    flush();
+    return tokens;
+}
+
+WorldRegion classify_region_from_identifier(std::string_view identifier) noexcept {
+    if (contains_icase(identifier, "_Alustin_Journal") ||
+        contains_icase(identifier, "Archive")) {
+        return WorldRegion::Archive;
+    }
+    if (contains_icase(identifier, "_Her_") ||
+        contains_icase(identifier, "Hernand")) {
+        return WorldRegion::Hernand;
+    }
+    if (contains_icase(identifier, "_Pai_") ||
+        contains_icase(identifier, "_Kwe_") ||
+        contains_icase(identifier, "Pailune") ||
+        contains_icase(identifier, "Kweiden")) {
+        return WorldRegion::Pailune;
+    }
+    if (contains_icase(identifier, "_Dem_") ||
+        contains_icase(identifier, "Demeniss")) {
+        return WorldRegion::Demeniss;
+    }
+    if (contains_icase(identifier, "_Del_") ||
+        contains_icase(identifier, "_Cal_") ||
+        contains_icase(identifier, "Delesyia") ||
+        contains_icase(identifier, "Calphade")) {
+        return WorldRegion::Delesyia;
+    }
+    if (contains_icase(identifier, "_Crim_") ||
+        contains_icase(identifier, "_CD_") ||
+        contains_icase(identifier, "Tashkalp") ||
+        contains_icase(identifier, "Tommaso") ||
+        contains_icase(identifier, "CrimsonDesert")) {
+        return WorldRegion::CrimsonDesert;
+    }
+    if (contains_icase(identifier, "_Abyss_") ||
+        contains_icase(identifier, "AbyssIsland") ||
+        contains_icase(identifier, "Abyss")) {
+        return WorldRegion::Abyss;
+    }
+    return WorldRegion::All;
+}
+
+const char* region_display_name(WorldRegion region, bool german) noexcept {
+    switch (region) {
+        case WorldRegion::All:           return german ? "Alle" : "All";
+        case WorldRegion::Hernand:       return "Hernand";
+        case WorldRegion::Pailune:       return "Pailune";
+        case WorldRegion::Demeniss:      return "Demeniss";
+        case WorldRegion::Delesyia:      return "Delesyia";
+        case WorldRegion::CrimsonDesert: return german ? "W\xC3\xBCste" : "Desert";
+        case WorldRegion::Abyss:         return "Abyss";
+        case WorldRegion::Archive:       return german ? "Archiv" : "Archive";
+    }
+    return german ? "Alle" : "All";
+}
+
+std::vector<size_t> filter_and_sort_memory_fragments(
+    const std::vector<MemoryFragmentEntry>& fragments,
+    WorldRegion region_filter,
+    bool show_learned,
+    std::string_view search_query) {
+
+    std::vector<size_t> out;
+    out.reserve(fragments.size());
+
+    for (size_t i = 0; i < fragments.size(); ++i) {
+        const auto& mf = fragments[i];
+        if (!show_learned && mf.is_learned) {
+            continue;
+        }
+        if (region_filter != WorldRegion::All && mf.region != region_filter) {
+            continue;
+        }
+        if (!search_query.empty()) {
+            const bool matched =
+                contains_icase(mf.title, search_query) ||
+                contains_icase(mf.description, search_query) ||
+                contains_icase(mf.group_label, search_query) ||
+                contains_icase(mf.internal_name, search_query) ||
+                contains_icase(region_display_name(mf.region, false), search_query);
+            if (!matched) {
+                continue;
+            }
+        }
+        out.push_back(i);
+    }
+
+    std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
+        const auto& a = fragments[a_idx];
+        const auto& b = fragments[b_idx];
+        // Unlearned fragments always rank ahead of already-learned ones when both are shown.
+        if (a.is_learned != b.is_learned) {
+            return !a.is_learned;
+        }
+        const bool a_has_dist = std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool b_has_dist = std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (a_has_dist != b_has_dist) {
+            return a_has_dist;
+        }
+        if (a_has_dist && b_has_dist) {
+            const int a_bucket = static_cast<int>(std::floor(a.distance_m));
+            const int b_bucket = static_cast<int>(std::floor(b.distance_m));
+            if (a_bucket != b_bucket) {
+                return a_bucket < b_bucket;
+            }
+        }
+        if (a.title != b.title) {
+            return a.title < b.title;
+        }
+        return a.knowledge_key < b.knowledge_key;
+    });
+
+    return out;
+}
+
+std::vector<size_t> filter_and_sort_bounties(
+    const std::vector<BountyEntry>& bounties,
+    WorldRegion region_filter,
+    bool show_completed,
+    std::string_view search_query) {
+
+    std::vector<size_t> out;
+    out.reserve(bounties.size());
+
+    for (size_t i = 0; i < bounties.size(); ++i) {
+        const auto& b = bounties[i];
+        if (!show_completed && b.status == BountyStatus::Completed) {
+            continue;
+        }
+        if (region_filter != WorldRegion::All && b.region != region_filter) {
+            continue;
+        }
+        if (!search_query.empty()) {
+            const bool matched =
+                contains_icase(b.title, search_query) ||
+                contains_icase(b.description, search_query) ||
+                contains_icase(b.region_title, search_query) ||
+                contains_icase(b.internal_name, search_query) ||
+                contains_icase(region_display_name(b.region, false), search_query);
+            if (!matched) {
+                continue;
+            }
+        }
+        out.push_back(i);
+    }
+
+    auto status_rank = [](BountyStatus s) noexcept -> int {
+        switch (s) {
+            case BountyStatus::Active:      return 0;
+            case BountyStatus::NotAccepted: return 1;
+            case BountyStatus::Completed:   return 2;
+        }
+        return 3;
+    };
+
+    std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
+        const auto& a = bounties[a_idx];
+        const auto& b = bounties[b_idx];
+        const int ra = status_rank(a.status);
+        const int rb = status_rank(b.status);
+        if (ra != rb) {
+            return ra < rb;
+        }
+        if (a.outlaw_coord.valid != b.outlaw_coord.valid) {
+            return a.outlaw_coord.valid;
+        }
+        const bool a_has_dist = std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool b_has_dist = std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (a_has_dist != b_has_dist) {
+            return a_has_dist;
+        }
+        if (a_has_dist && b_has_dist) {
+            const int a_bucket = static_cast<int>(std::floor(a.distance_m));
+            const int b_bucket = static_cast<int>(std::floor(b.distance_m));
+            if (a_bucket != b_bucket) {
+                return a_bucket < b_bucket;
+            }
+        }
+        if (a.title != b.title) {
+            return a.title < b.title;
+        }
+        return a.mission_key < b.mission_key;
+    });
+
+    return out;
+}
+
+const char* teleporter_kind_display_name(TeleporterKind kind, bool german) noexcept {
+    switch (kind) {
+        case TeleporterKind::Field:     return german ? "Feld-Nexus" : "Field Nexus";
+        case TeleporterKind::SkyIsland: return german ? "Himmelsinsel" : "Sky Island";
+        case TeleporterKind::Housing:   return german ? "Unterkunft" : "Housing";
+        case TeleporterKind::Quest:     return german ? "Quest-Insel" : "Quest Island";
+        case TeleporterKind::BossRush:  return "Boss Rush";
+    }
+    return german ? "Feld-Nexus" : "Field Nexus";
+}
+
+std::vector<size_t> filter_and_sort_teleporters(
+    const std::vector<TeleporterEntry>& teleporters,
+    WorldRegion region_filter,
+    bool show_unlocked,
+    std::string_view search_query) {
+
+    std::vector<size_t> out;
+    out.reserve(teleporters.size());
+
+    for (size_t i = 0; i < teleporters.size(); ++i) {
+        const auto& tp = teleporters[i];
+        if (!show_unlocked && tp.is_unlocked) {
+            continue;
+        }
+        if (region_filter != WorldRegion::All && tp.region != region_filter) {
+            continue;
+        }
+        if (!search_query.empty()) {
+            const bool matched =
+                contains_icase(tp.title, search_query) ||
+                contains_icase(tp.near_landmark, search_query) ||
+                contains_icase(tp.internal_name, search_query) ||
+                contains_icase(region_display_name(tp.region, false), search_query) ||
+                contains_icase(teleporter_kind_display_name(tp.kind, false), search_query);
+            if (!matched) {
+                continue;
+            }
+        }
+        out.push_back(i);
+    }
+
+    std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
+        const auto& a = teleporters[a_idx];
+        const auto& b = teleporters[b_idx];
+        // Missing teleporters rank ahead of already-acquired ones when both are shown.
+        if (a.is_unlocked != b.is_unlocked) {
+            return !a.is_unlocked;
+        }
+        const bool a_has_dist = std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool b_has_dist = std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (a_has_dist != b_has_dist) {
+            return a_has_dist;
+        }
+        if (a_has_dist && b_has_dist) {
+            const int a_bucket = static_cast<int>(std::floor(a.distance_m));
+            const int b_bucket = static_cast<int>(std::floor(b.distance_m));
+            if (a_bucket != b_bucket) {
+                return a_bucket < b_bucket;
+            }
+        }
+        if (a.title != b.title) {
+            return a.title < b.title;
+        }
+        return a.knowledge_key < b.knowledge_key;
+    });
+
+    return out;
+}
+
+TeleporterMapIconDecision decide_teleporter_map_icon(
+    uint16_t vanilla_texture_id,
+    bool is_unlocked,
+    bool reveal_missing_on_map) noexcept {
+
+    TeleporterMapIconDecision out{};
+    if (vanilla_texture_id != kTexAbyssRuinsEnabled && vanilla_texture_id != kTexAbyssRuinsSkyEnabled) {
+        out.should_show = true;
+        out.allow_fast_travel = true;
+        out.target_texture_id = vanilla_texture_id;
+        out.remove_opposite_texture_id = 0xFFFFu;
+        return out;
+    }
+
+    const uint16_t disabled_tex = (vanilla_texture_id == kTexAbyssRuinsSkyEnabled)
+        ? kTexAbyssRuinsSkyDisabled
+        : kTexAbyssRuinsDisabled;
+
+    if (is_unlocked) {
+        out.should_show = true;
+        out.allow_fast_travel = true;
+        out.target_texture_id = vanilla_texture_id;
+        out.remove_opposite_texture_id = disabled_tex;
+        return out;
+    }
+
+    if (reveal_missing_on_map) {
+        out.should_show = true;
+        out.allow_fast_travel = false;
+        out.target_texture_id = disabled_tex;
+        out.remove_opposite_texture_id = vanilla_texture_id;
+        out.target_template_name = (vanilla_texture_id == kTexAbyssRuinsSkyEnabled)
+            ? kMapIconTemplateMissingSky
+            : kMapIconTemplateMissingField;
+        return out;
+    }
+
+    out.should_show = false;
+    out.allow_fast_travel = false;
+    out.target_texture_id = 0xFFFFu;
+    out.remove_opposite_texture_id = disabled_tex;
+    return out;
+}
+
+bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept {
+    switch (texture_id) {
+        case kTexDeadBodyLootable:
+        case kTexDeadBodyLootableSub:
+        case kTexDropItem:
+        case kTexOceanDropBox:
+        case kTexSomethingItem00:
+        case kTexAbyssTreasureBox:
+        case kTexAbyssTreasureBoxOpened:
+        case kTexDialogInteraction:
+            return true;
+        default:
+            return false;
+    }
+}
+
+const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept {
+    switch (texture_id) {
+        case kTexDeadBodyLootable:
+        case kTexDeadBodyLootableSub:
+            return german ? "Pluenderbare Leiche" : "Lootable Corpse";
+        case kTexDropItem:
+            return german ? "Abgelegter Gegenstand" : "Dropped Item";
+        case kTexOceanDropBox:
+            return german ? "Treibgut-Kiste" : "Ocean Drop Crate";
+        case kTexSomethingItem00:
+            return german ? "Fundstueck" : "Ground Item";
+        case kTexAbyssTreasureBox:
+            return german ? "Abyss-Schatztruhe" : "Abyss Treasure Chest";
+        case kTexAbyssTreasureBoxOpened:
+            return german ? "Geoeffnete Abyss-Truhe" : "Opened Abyss Chest";
+        case kTexDialogInteraction:
+            return german ? "Interaktion / Gespraech" : "Interaction / Dialogue";
+        default:
+            return german ? "Minikarten-Markierung" : "Minimap Marker";
+    }
+}
+
+std::string build_minimap_tooltip_description(
+    uint16_t texture_id,
+    bool german,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z) {
+
+    std::string desc = minimap_icon_category_label(texture_id, german);
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const char* dir = bearing_to_compass(compute_bearing_deg(player_x, player_z, target_x, target_z));
+        const std::string elev = format_elevation_delta(player_y, target_y);
+        desc += "  |  ";
+        desc += format_distance(dist);
+        if (dir && dir[0] != '\0') {
+            desc += " ";
+            desc += dir;
+        }
+        desc += elev;
+    }
+    return desc;
+}
+
+namespace {
+
+char ascii_lower_ch(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+bool is_ascii_alnum_ch(char c) noexcept {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z');
+}
+
+bool is_ascii_lower_ch(char c) noexcept {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return u >= 'a' && u <= 'z';
+}
+
+bool is_ascii_upper_ch(char c) noexcept {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return u >= 'A' && u <= 'Z';
+}
+
+// Case-insensitive match anchored on word/underscore/camelCase boundaries so short tokens
+// like "ore", "crow", "stag", "shop", "stable", "pear", "hide", "fur", or "erz" never match
+// unrelated substrings ("Forest", "Crowd", "Stage", "Bishop", "Constable", "Spear", "Hideout",
+// "Furnace", "Kerze"). Tokens ending in '_' act as prefix tokens (left boundary only).
+bool contains_word_icase(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    const bool is_prefix_tok = (needle.back() == '_');
+    const size_t max_pos = haystack.size() - needle.size();
+    for (size_t pos = 0; pos <= max_pos; ++pos) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (ascii_lower_ch(haystack[pos + j]) != ascii_lower_ch(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) {
+            continue;
+        }
+        // Left boundary: start of string, non-alnum separator, or camelCase transition.
+        const bool left_ok = (pos == 0) ||
+            !is_ascii_alnum_ch(haystack[pos - 1]) ||
+            (is_ascii_lower_ch(haystack[pos - 1]) && is_ascii_upper_ch(haystack[pos]));
+        if (!left_ok) {
+            continue;
+        }
+        if (is_prefix_tok) {
+            return true;
+        }
+        // Right boundary: end of string, non-alnum separator, camelCase transition, or simple plural 's'.
+        const size_t end = pos + needle.size();
+        auto right_boundary = [&](size_t idx) noexcept -> bool {
+            return (idx >= haystack.size()) ||
+                !is_ascii_alnum_ch(haystack[idx]) ||
+                (idx > 0 && is_ascii_lower_ch(haystack[idx - 1]) && is_ascii_upper_ch(haystack[idx]));
+        };
+        if (right_boundary(end)) {
+            return true;
+        }
+        if (end < haystack.size() && ascii_lower_ch(haystack[end]) == 's' && right_boundary(end + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool is_decorative_clutter_prop(std::string_view internal_name) noexcept {
+    if (internal_name.empty()) {
+        return true;
+    }
+    // Never treat legitimate gatherable/lootable terms containing ambiguous substrings as clutter.
+    static constexpr std::string_view kProtectedGatherTokens[] = {
+        "collectable",
+        "harvestable",
+        "lootable",
+        "vegetable",
+        "herb_bed",
+        "ore_bed",
+        "treasure",
+        "chest",
+        "barley",
+        "wheat",
+        "crop",
+        "grain",
+        "farm",
+        "field",
+        "potato",
+        "carrot",
+        "corn",
+        "pumpkin",
+        "apple",
+        "grape",
+        "fruit",
+        "cotton",
+        "flax",
+        "olive",
+        "herb",
+        "flower",
+        "mushroom",
+        "berry",
+        "ore",
+        "vein",
+        "mine_",
+    };
+    for (const std::string_view keep : kProtectedGatherTokens) {
+        if (contains_word_icase(internal_name, keep)) {
+            return false;
+        }
+    }
+    static constexpr std::string_view kClutterTokens[] = {
+        "collection_prop",
+        "prop_bottle",
+        "prop_cup",
+        "prop_ceramic",
+        "prop_pot",
+        "prop_vase",
+        "prop_plate",
+        "prop_bowl",
+        "prop_jug",
+        "prop_barrel",
+        "prop_crate",
+        "prop_box",
+        "prop_jar",
+        "prop_mug",
+        "prop_bucket",
+        "prop_basket",
+        "_door",
+        "door_",
+        "_chair",
+        "chair_",
+        "_table",
+        "table_",
+        "_fence",
+        "fence_",
+        "_bridge",
+        "bridge_",
+        "_wall",
+        "wall_",
+        "_torch",
+        "torch_",
+        "_candle",
+        "candle_",
+        "_lamp",
+        "lamp_",
+        "_lantern",
+        "lantern_",
+        "_bed_",
+        "bed_prop",
+        "_bench",
+        "bench_",
+        "_shelf",
+        "shelf_",
+        "_window",
+        "window_",
+        "_curtain",
+        "curtain_",
+        "_carpet",
+        "carpet_",
+        "_rug_",
+        "painting",
+        "bookshelf",
+        "_stool",
+        "stool_",
+        "signpost",
+    };
+    for (const std::string_view tok : kClutterTokens) {
+        if (contains_icase(internal_name, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_wildlife_actor(std::string_view internal_name, std::string_view display_name) noexcept {
+    static constexpr std::string_view kWildlifeTokens[] = {
+        "boar", "deer", "stag", "elk", "wolf", "bear", "fox", "rabbit", "hare",
+        "goat", "sheep", "cow", "bull", "pig", "chicken", "rooster", "hen", "duck",
+        "goose", "turkey", "bird", "crow", "eagle", "hawk", "fish", "crab", "turtle",
+        "frog", "snake", "lizard", "gazelle", "antelope", "buffalo", "bison", "hyena",
+        "lion", "panther", "cougar", "animal", "wildlife", "beast", "ani_", "wild_",
+        "butterfly", "beetle", "insect", "squirrel", "badger", "otter", "beaver",
+        "wildschwein", "hirsch", "reh", "baer", "fuchs", "hase", "kaninchen",
+        "ziege", "schaf", "kuh", "schwein", "huhn", "vogel", "fisch",
+    };
+    for (const std::string_view tok : kWildlifeTokens) {
+        if (contains_word_icase(internal_name, tok) || contains_word_icase(display_name, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_crop_or_gather_resource(std::string_view internal_name, std::string_view display_name) noexcept {
+    static constexpr std::string_view kGatherTokens[] = {
+        "barley", "wheat", "crop", "grain", "corn", "maize", "oat", "rye", "rice",
+        "potato", "carrot", "cabbage", "turnip", "onion", "garlic", "pumpkin", "squash",
+        "tomato", "pepper", "bean", "apple", "pear", "grape", "olive", "orange", "lemon",
+        "peach", "plum", "fruit", "vegetable", "cotton", "flax", "hemp", "hay", "straw",
+        "ore", "iron", "copper", "tin", "silver", "gold", "coal", "crystal", "gem",
+        "herb", "flower", "mushroom", "berry", "berries", "tree_", "log_", "wood_",
+        "mine_", "vein", "gather", "collect_", "harvest", "plant", "bush",
+        "gerste", "weizen", "getreide", "kartoffel", "kraeuter", "pilz", "beere", "erz", "eisen",
+    };
+    for (const std::string_view tok : kGatherTokens) {
+        if (contains_word_icase(internal_name, tok) || contains_word_icase(display_name, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_merchant_npc(std::string_view internal_name, std::string_view display_name) noexcept {
+    static constexpr std::string_view kMerchantTokens[] = {
+        "merchant", "vendor", "shop", "shopkeeper", "trader", "blacksmith", "alchemist",
+        "grocer", "butcher", "baker", "innkeeper", "stable", "stablemaster",
+        "haendler", "schmied", "wirt",
+    };
+    for (const std::string_view tok : kMerchantTokens) {
+        if (contains_word_icase(internal_name, tok) || contains_word_icase(display_name, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void expand_search_synonyms(std::string_view text, std::vector<std::string>& out_tokens) {
+    auto add_unique = [&](const char* tok) {
+        for (const auto& existing : out_tokens) {
+            if (existing.size() == std::strlen(tok) && contains_icase(existing, tok)) {
+                return;
+            }
+        }
+        out_tokens.emplace_back(tok);
+    };
+    if (contains_word_icase(text, "wood") || contains_word_icase(text, "timber") ||
+        contains_word_icase(text, "lumber") || contains_word_icase(text, "holz")) {
+        add_unique("tree");
+        add_unique("lumber");
+        add_unique("wood");
+        add_unique("log");
+    }
+    if (contains_word_icase(text, "iron") || contains_word_icase(text, "ore") ||
+        contains_word_icase(text, "stone") || contains_word_icase(text, "copper") ||
+        contains_word_icase(text, "silver") || contains_word_icase(text, "gold") ||
+        contains_word_icase(text, "erz") || contains_word_icase(text, "eisen")) {
+        add_unique("ore");
+        add_unique("mine");
+        add_unique("rock");
+        add_unique("vein");
+    }
+    if (contains_word_icase(text, "herb") || contains_word_icase(text, "plant") ||
+        contains_word_icase(text, "flower") || contains_word_icase(text, "kraut") ||
+        contains_word_icase(text, "kraeuter") || contains_word_icase(text, "blume")) {
+        add_unique("herb");
+        add_unique("flower");
+        add_unique("plant");
+    }
+    if (contains_word_icase(text, "barley") || contains_word_icase(text, "wheat") ||
+        contains_word_icase(text, "grain") || contains_word_icase(text, "crop") ||
+        contains_word_icase(text, "gerste") || contains_word_icase(text, "weizen")) {
+        add_unique("barley");
+        add_unique("wheat");
+        add_unique("grain");
+        add_unique("crop");
+        add_unique("farm");
+        add_unique("field");
+        add_unique("harvest");
+    }
+    if (contains_word_icase(text, "meat") || contains_word_icase(text, "fleisch") ||
+        contains_word_icase(text, "hide") || contains_word_icase(text, "leather") ||
+        contains_word_icase(text, "pelt") || contains_word_icase(text, "fur") ||
+        contains_word_icase(text, "bone") || contains_word_icase(text, "tallow")) {
+        add_unique("boar");
+        add_unique("deer");
+        add_unique("stag");
+        add_unique("elk");
+        add_unique("wolf");
+        add_unique("bear");
+        add_unique("fox");
+        add_unique("rabbit");
+        add_unique("goat");
+        add_unique("sheep");
+        add_unique("cow");
+        add_unique("pig");
+        add_unique("animal");
+        add_unique("wildlife");
+    }
+}
+
+std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german) {
+    if (drop_names.empty()) {
+        return {};
+    }
+    std::string res = german ? "Beute: " : "Drops: ";
+    const size_t lim = (drop_names.size() < 2u) ? drop_names.size() : 2u;
+    for (size_t i = 0; i < lim; ++i) {
+        if (i > 0) {
+            res += ", ";
+        }
+        res += drop_names[i];
+    }
+    if (drop_names.size() > lim) {
+        res += " +";
+        res += std::to_string(drop_names.size() - lim);
+    }
+    return res;
+}
+
+NearbyAllResourcesDecision classify_nearby_all_resources(
+    bool is_gimmick,
+    bool has_direct_item,
+    bool is_housing_gimmick,
+    bool is_catchable_critter,
+    std::string_view internal_name,
+    std::string_view display_name,
+    const std::vector<std::string>& drop_display_names,
+    bool german) {
+    NearbyAllResourcesDecision out{};
+    if (has_direct_item) {
+        out.matched = true;
+        out.kind = NearbyTargetKind::Loot;
+        out.matched_for = german ? "Gegenstand (Boden)" : "Dropped Item";
+        return out;
+    }
+    const std::string drop_str = format_drop_summary(drop_display_names, german);
+    if (is_gimmick) {
+        if (is_housing_gimmick) {
+            return out;
+        }
+        if (contains_word_icase(internal_name, "treasure") ||
+            contains_word_icase(internal_name, "chest") ||
+            contains_word_icase(internal_name, "box_")) {
+            out.matched = true;
+            out.kind = NearbyTargetKind::Loot;
+            out.matched_for = drop_str.empty() ? (german ? "Truhe" : "Treasure") : drop_str;
+            return out;
+        }
+        if (!drop_display_names.empty()) {
+            out.matched = true;
+            out.kind = NearbyTargetKind::Gatherable;
+            out.matched_for = drop_str;
+            return out;
+        }
+        if (is_crop_or_gather_resource(internal_name, display_name)) {
+            out.matched = true;
+            out.kind = NearbyTargetKind::Gatherable;
+            out.matched_for = german ? "Ressource" : "Resource";
+            return out;
+        }
+        return out;
+    }
+
+    // Characters: wildlife/huntable animals, catchable critters, enemies with loot, Unique NPCs, and merchants.
+    const bool wildlife = is_catchable_critter || is_wildlife_actor(internal_name, display_name);
+    if (wildlife) {
+        out.matched = true;
+        out.kind = NearbyTargetKind::Wildlife;
+        out.matched_for = drop_str.empty() ? (german ? "Wildtier" : "Wildlife") : drop_str;
+        return out;
+    }
+    if (contains_icase(internal_name, "MON_") && !drop_display_names.empty()) {
+        out.matched = true;
+        out.kind = NearbyTargetKind::Enemy;
+        out.matched_for = drop_str;
+        return out;
+    }
+    if (contains_icase(internal_name, "Unique_")) {
+        out.matched = true;
+        out.kind = NearbyTargetKind::Npc;
+        out.matched_for = german ? "Einzigartiger NSC" : "Unique NPC";
+        return out;
+    }
+    if (is_merchant_npc(internal_name, display_name)) {
+        out.matched = true;
+        out.kind = NearbyTargetKind::Npc;
+        out.matched_for = german ? "Haendler" : "Merchant";
+        return out;
+    }
+    return out;
+}
+
+std::string format_friendly_gimmick_name(std::string_view internal_name) {
+    if (internal_name.empty()) {
+        return {};
+    }
+    // Split on '_' and strip technical prefixes and pure numeric/index suffixes.
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while (i < internal_name.size()) {
+        while (i < internal_name.size() && (internal_name[i] == '_' || internal_name[i] == ' ')) {
+            ++i;
+        }
+        const size_t start = i;
+        while (i < internal_name.size() && internal_name[i] != '_' && internal_name[i] != ' ') {
+            ++i;
+        }
+        if (i <= start) {
+            continue;
+        }
+        const std::string_view tok = internal_name.substr(start, i - start);
+        bool all_digits = true;
+        for (char c : tok) {
+            if (!std::isdigit(static_cast<unsigned char>(c))) {
+                all_digits = false;
+                break;
+            }
+        }
+        if (all_digits) {
+            continue;
+        }
+        // Skip common internal engine prefixes and region/asset tags.
+        if (contains_icase(tok, "gimmick") && tok.size() == 7) continue;
+        if (contains_icase(tok, "collect") && (tok.size() == 7 || tok.size() == 10)) continue;
+        if (contains_icase(tok, "prop") && tok.size() == 4) continue;
+        if (contains_icase(tok, "obj") && tok.size() == 3) continue;
+        if (contains_icase(tok, "lvl") && tok.size() == 3) continue;
+        if (contains_icase(tok, "field") && tok.size() == 5) continue;
+        if (tok.size() == 1 && std::isalpha(static_cast<unsigned char>(tok[0]))) continue;
+
+        std::string clean(tok);
+        for (size_t k = 0; k < clean.size(); ++k) {
+            const unsigned char ch = static_cast<unsigned char>(clean[k]);
+            clean[k] = static_cast<char>(k == 0 ? std::toupper(ch) : std::tolower(ch));
+        }
+        parts.push_back(std::move(clean));
+    }
+
+    if (parts.empty()) {
+        return std::string(internal_name);
+    }
+    std::string out;
+    for (size_t k = 0; k < parts.size(); ++k) {
+        if (k > 0) out += ' ';
+        out += parts[k];
+    }
+    return out;
+}
+
+} // namespace nax::qh
