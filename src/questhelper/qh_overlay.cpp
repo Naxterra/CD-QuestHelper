@@ -74,6 +74,7 @@ enum HitKind : int {
     kHitTeleporterToggleUnlocked = 29,
     kHitSelectTeleporter = 30,
     kHitPinTeleporter = 31,
+    kHitUiScalePreset = 32,
 };
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -122,6 +123,12 @@ int draw_text_wrapped(HDC hdc, HFONT font, const RECT& rc, const std::wstring& t
         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
     SelectObject(hdc, old_font);
     return h;
+}
+
+HRGN create_logical_clip_rgn(HDC hdc, const RECT& logical_rc) {
+    RECT dp = logical_rc;
+    LPtoDP(hdc, reinterpret_cast<POINT*>(&dp), 2);
+    return CreateRectRgn(dp.left, dp.top, dp.right, dp.bottom);
 }
 
 HWND find_game_window() {
@@ -455,12 +462,23 @@ void QuestOverlay::run_ui_loop() {
     font_small_ = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
+    uint8_t opacity = 242;
+    uint16_t scale_pct = kDefaultUiScalePercent;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        opacity = cfg_.overlay_opacity;
+        scale_pct = cfg_.ui_scale_percent;
+    }
+    compute_scaled_window_size(nullptr, scale_pct, current_win_w_, current_win_h_);
+    applied_scale_percent_ = scale_pct;
+    applied_opacity_ = opacity;
+
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
         kClassName,
         L"Nax-QuestHelper",
         WS_POPUP,
-        80, 80, kWinWidth, kWinHeight,
+        80, 80, current_win_w_, current_win_h_,
         nullptr, nullptr, hinst, this);
 
     if (!hwnd) {
@@ -468,11 +486,6 @@ void QuestOverlay::run_ui_loop() {
         return;
     }
 
-    uint8_t opacity = 242;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        opacity = cfg_.overlay_opacity;
-    }
     SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
     hwnd_.store(hwnd, std::memory_order_release);
 
@@ -517,6 +530,84 @@ bool QuestOverlay::is_current_position_on_screen() const noexcept {
     return mon != nullptr;
 }
 
+void QuestOverlay::compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept {
+    const uint16_t clamped_pct = std::clamp(scale_percent, kMinUiScalePercent, kMaxUiScalePercent);
+    const double req_scale = static_cast<double>(clamped_pct) / 100.0;
+    int w = static_cast<int>(std::lround(static_cast<double>(kWinWidth) * req_scale));
+    int h = static_cast<int>(std::lround(static_cast<double>(kWinHeight) * req_scale));
+
+    RECT mon_rc{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (mon) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            mon_rc = mi.rcMonitor;
+        }
+    }
+    const int max_w = std::max<int>(640, static_cast<int>(mon_rc.right - mon_rc.left) - 24);
+    const int max_h = std::max<int>(422, static_cast<int>(mon_rc.bottom - mon_rc.top) - 24);
+    if (w > max_w || h > max_h) {
+        const double fit = std::min(static_cast<double>(max_w) / static_cast<double>(kWinWidth),
+                                    static_cast<double>(max_h) / static_cast<double>(kWinHeight));
+        w = std::max<int>(640, static_cast<int>(std::lround(static_cast<double>(kWinWidth) * fit)));
+        h = std::max<int>(422, static_cast<int>(std::lround(static_cast<double>(kWinHeight) * fit)));
+    }
+    out_w = w;
+    out_h = h;
+}
+
+void QuestOverlay::apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept {
+    if (!hwnd) return;
+    if (cfg.overlay_opacity != applied_opacity_) {
+        applied_opacity_ = cfg.overlay_opacity;
+        SetLayeredWindowAttributes(hwnd, 0, applied_opacity_, LWA_ALPHA);
+    }
+
+    int new_w = current_win_w_;
+    int new_h = current_win_h_;
+    compute_scaled_window_size(hwnd, cfg.ui_scale_percent, new_w, new_h);
+    if (cfg.ui_scale_percent != applied_scale_percent_ || new_w != current_win_w_ || new_h != current_win_h_) {
+        applied_scale_percent_ = cfg.ui_scale_percent;
+        current_win_w_ = new_w;
+        current_win_h_ = new_h;
+
+        RECT old_rc{};
+        if (GetWindowRect(hwnd, &old_rc)) {
+            const int cx = (old_rc.left + old_rc.right) / 2;
+            const int cy = (old_rc.top + old_rc.bottom) / 2;
+            int new_x = cx - new_w / 2;
+            int new_y = cy - new_h / 2;
+
+            RECT mon_rc{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+            if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(mon, &mi)) {
+                    mon_rc = mi.rcMonitor;
+                }
+            }
+            const int max_x = std::max<int>(mon_rc.left + 8, mon_rc.right - new_w - 8);
+            const int max_y = std::max<int>(mon_rc.top + 8, mon_rc.bottom - new_h - 8);
+            new_x = std::clamp<int>(new_x, mon_rc.left + 8, max_x);
+            new_y = std::clamp<int>(new_y, mon_rc.top + 8, max_y);
+            SetWindowPos(hwnd, HWND_TOPMOST, new_x, new_y, new_w, new_h, SWP_NOACTIVATE);
+        } else {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, new_w, new_h, SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+POINT QuestOverlay::client_to_logical(int px, int py) const noexcept {
+    const int w = std::max(1, current_win_w_);
+    const int h = std::max(1, current_win_h_);
+    return POINT{
+        (px * kWinWidth) / w,
+        (py * kWinHeight) / h,
+    };
+}
+
 void QuestOverlay::position_near_game_window() {
     HWND h = hwnd_.load(std::memory_order_acquire);
     if (!h) return;
@@ -526,13 +617,15 @@ void QuestOverlay::position_near_game_window() {
     HWND game = find_game_window();
     RECT target{};
     if (game && GetWindowRect(game, &target)) {
-        const int x = static_cast<int>(target.left) + std::max<int>(24, static_cast<int>((target.right - target.left) - kWinWidth) / 2);
-        const int y = static_cast<int>(target.top) + std::max<int>(24, static_cast<int>((target.bottom - target.top) - kWinHeight) / 2);
-        SetWindowPos(h, HWND_TOPMOST, x, y, kWinWidth, kWinHeight, SWP_NOACTIVATE);
+        const int x = static_cast<int>(target.left) + std::max<int>(12, static_cast<int>((target.right - target.left) - current_win_w_) / 2);
+        const int y = static_cast<int>(target.top) + std::max<int>(12, static_cast<int>((target.bottom - target.top) - current_win_h_) / 2);
+        SetWindowPos(h, HWND_TOPMOST, x, y, current_win_w_, current_win_h_, SWP_NOACTIVATE);
     } else {
         const int sx = GetSystemMetrics(SM_CXSCREEN);
         const int sy = GetSystemMetrics(SM_CYSCREEN);
-        SetWindowPos(h, HWND_TOPMOST, (sx - kWinWidth) / 2, (sy - kWinHeight) / 2, kWinWidth, kWinHeight, SWP_NOACTIVATE);
+        const int x = std::max<int>(8, (sx - current_win_w_) / 2);
+        const int y = std::max<int>(8, (sy - current_win_h_) / 2);
+        SetWindowPos(h, HWND_TOPMOST, x, y, current_win_w_, current_win_h_, SWP_NOACTIVATE);
     }
 }
 
@@ -545,6 +638,12 @@ void QuestOverlay::set_visible_on_ui_thread(bool show) {
         if (fg && fg != h) {
             return_hwnd_ = fg;
         }
+        QuestHelperConfig cfg_copy{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cfg_copy = cfg_;
+        }
+        apply_visual_config_on_ui_thread(h, cfg_copy);
         position_near_game_window();
         ClipCursor(nullptr);
         visible_.store(true, std::memory_order_release);
@@ -662,7 +761,7 @@ void QuestOverlay::commit_config_change(const QuestHelperConfig& new_cfg, bool p
 
     HWND h = hwnd_.load(std::memory_order_acquire);
     if (h) {
-        SetLayeredWindowAttributes(h, 0, clamped.overlay_opacity, LWA_ALPHA);
+        apply_visual_config_on_ui_thread(h, clamped);
         InvalidateRect(h, nullptr, FALSE);
     }
 }
@@ -701,11 +800,18 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             set_visible_on_ui_thread(next);
             return 0;
         }
-        case kMsgRepaint:
+        case kMsgRepaint: {
+            QuestHelperConfig cfg_copy{};
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                cfg_copy = cfg_;
+            }
+            apply_visual_config_on_ui_thread(hwnd, cfg_copy);
             if (visible_.load(std::memory_order_acquire)) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        }
         case WM_TIMER:
             if (wp == kTimerRefreshId && visible_.load(std::memory_order_acquire)) {
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -717,27 +823,27 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             paint(hwnd);
             return 0;
         case WM_LBUTTONDOWN: {
-            const int x = static_cast<short>(LOWORD(lp));
-            const int y = static_cast<short>(HIWORD(lp));
+            const int raw_x = static_cast<short>(LOWORD(lp));
+            const int raw_y = static_cast<short>(HIWORD(lp));
             if (capturing_hotkey_idx_ >= 0) {
                 cancel_hotkey_capture(hwnd);
                 return 0;
             }
             // Hit-test interactive controls BEFORE starting header drag so header buttons (Clear Pin, Refresh, etc.)
-            // always remain clickable regardless of layout width.
-            POINT pt{x, y};
+            // always remain clickable regardless of layout width or UI scale.
+            const POINT pt = client_to_logical(raw_x, raw_y);
             for (auto it = hit_rects_.rbegin(); it != hit_rects_.rend(); ++it) {
                 if (PtInRect(&it->rc, pt)) {
-                    handle_click(hwnd, x, y);
+                    handle_click(hwnd, pt.x, pt.y);
                     return 0;
                 }
             }
             set_search_focused(false);
-            if (y < kHeaderHeight) {
+            if (pt.y < kHeaderHeight) {
                 dragging_window_ = true;
                 RECT rc{};
                 GetWindowRect(hwnd, &rc);
-                POINT spt{x, y};
+                POINT spt{raw_x, raw_y};
                 ClientToScreen(hwnd, &spt);
                 drag_offset_.x = spt.x - rc.left;
                 drag_offset_.y = spt.y - rc.top;
@@ -812,7 +918,8 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_MOUSEWHEEL: {
             POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
             ScreenToClient(hwnd, &pt);
-            handle_mouse_wheel(hwnd, pt.x, pt.y, GET_WHEEL_DELTA_WPARAM(wp));
+            const POINT lpt = client_to_logical(pt.x, pt.y);
+            handle_mouse_wheel(hwnd, lpt.x, lpt.y, GET_WHEEL_DELTA_WPARAM(wp));
             return 0;
         }
         case WM_KEYDOWN:
@@ -1199,6 +1306,14 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 }
                 return;
             }
+            case kHitUiScalePreset: {
+                static constexpr uint16_t kScalePresets[6] = {100, 115, 125, 150, 175, 200};
+                if (it->arg1 >= 0 && it->arg1 < 6) {
+                    cfg_copy.ui_scale_percent = kScalePresets[it->arg1];
+                    commit_config_change(cfg_copy, true);
+                }
+                return;
+            }
             case kHitHotkeyRow: {
                 capturing_hotkey_idx_ = it->arg1;
                 capturing_hotkey_.store(true, std::memory_order_release);
@@ -1335,9 +1450,23 @@ void QuestOverlay::paint(HWND hwnd) {
     PAINTSTRUCT ps{};
     HDC screen_dc = BeginPaint(hwnd, &ps);
 
+    RECT client_rc{};
+    int paint_w = current_win_w_;
+    int paint_h = current_win_h_;
+    if (GetClientRect(hwnd, &client_rc) && (client_rc.right > client_rc.left) && (client_rc.bottom > client_rc.top)) {
+        paint_w = static_cast<int>(client_rc.right - client_rc.left);
+        paint_h = static_cast<int>(client_rc.bottom - client_rc.top);
+    }
+
     HDC hdc = CreateCompatibleDC(screen_dc);
-    HBITMAP bmp = CreateCompatibleBitmap(screen_dc, kWinWidth, kWinHeight);
+    HBITMAP bmp = CreateCompatibleBitmap(screen_dc, paint_w, paint_h);
     HGDIOBJ old_bmp = SelectObject(hdc, bmp);
+
+    if (paint_w != kWinWidth || paint_h != kWinHeight) {
+        SetMapMode(hdc, MM_ANISOTROPIC);
+        SetWindowExtEx(hdc, kWinWidth, kWinHeight, nullptr);
+        SetViewportExtEx(hdc, paint_w, paint_h, nullptr);
+    }
 
     hit_rects_.clear();
     auto add_hit = [&](const RECT& rc, int kind, int arg1 = 0, uint32_t key1 = 0, uint32_t key2 = 0) {
@@ -1558,7 +1687,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 kColMuted, DT_CENTER);
         } else {
             RECT det_clip{det_panel.left + 2, det_panel.top + 2, det_panel.right - 2, det_panel.bottom - 2};
-            HRGN clip = CreateRectRgn(det_clip.left, det_clip.top, det_clip.right, det_clip.bottom);
+            HRGN clip = create_logical_clip_rgn(hdc, det_clip);
             SelectClipRgn(hdc, clip);
 
             int y = det_panel.top + 12 - detail_scroll_;
@@ -1847,7 +1976,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"Links ein Erinnerungsfragment auswaehlen, um Position und Pin anzuzeigen."),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
             SelectClipRgn(hdc, det_clip);
 
             int y = det_rc.top + 14;
@@ -2040,7 +2169,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"Links ein Kopfgeld auswaehlen, um den Aufenthaltsort des Banditen zu markieren."),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
             SelectClipRgn(hdc, det_clip);
 
             int y = det_rc.top + 14;
@@ -2269,7 +2398,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"Links einen Abyss-Nexus-Teleporter auswaehlen, um Status und Position anzuzeigen."),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = CreateRectRgn(det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2);
+            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
             SelectClipRgn(hdc, det_clip);
 
             int y = det_rc.top + 14;
@@ -2543,14 +2672,34 @@ void QuestOverlay::paint(HWND hwnd) {
             hy += 48;
         }
 
-        hy += 8;
-        draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 80},
+        hy += 6;
+        const std::wstring scale_hdr = tr(L"UI & Font Scale (", L"UI- & Schriftgroesse (") +
+                                       std::to_wstring(cfg_copy.ui_scale_percent) + L"%)";
+        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
+            scale_hdr, kColText);
+        hy += 26;
+
+        static constexpr uint16_t kScalePresets[6] = {100, 115, 125, 150, 175, 200};
+        static constexpr const wchar_t* kScaleLabels[6] = {L"100%", L"115%", L"125%", L"150%", L"175%", L"200%"};
+        int sx = right_card.left + 14;
+        for (int i = 0; i < 6; ++i) {
+            RECT src{sx, hy, sx + 66, hy + 28};
+            const bool sel = (cfg_copy.ui_scale_percent == kScalePresets[i]);
+            draw_round_box(hdc, src, sel ? kColBtnAccent : kColCard, sel ? kColGold : kColBorder, 5);
+            draw_text_line(hdc, font_small_, src, kScaleLabels[i], sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(src, kHitUiScalePreset, i);
+            sx += 73;
+        }
+        hy += 38;
+
+        draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 86},
             tr(L"Tip: Press Escape to cancel rebinding. Press Delete or Backspace to unbind optional hotkeys. Mouse 3, 4, and 5 are supported. Settings save atomically to NaxQuestHelper.ini.",
                L"Tipp: Escape bricht das Belegen ab. Entf oder Ruecktaste loescht optionale Tasten. Maus 3, 4 und 5 werden unterstuetzt. Aenderungen werden atomar in NaxQuestHelper.ini gespeichert."),
             kColMuted);
     }
 
-    BitBlt(screen_dc, 0, 0, kWinWidth, kWinHeight, hdc, 0, 0, SRCCOPY);
+    SetMapMode(hdc, MM_TEXT);
+    BitBlt(screen_dc, 0, 0, paint_w, paint_h, hdc, 0, 0, SRCCOPY);
     SelectObject(hdc, old_bmp);
     DeleteObject(bmp);
     DeleteDC(hdc);

@@ -13,7 +13,7 @@
 [*][b]One-Click Native Map Pins & Compass Waypoints:[/b] Places real in-game compass trace waypoints or standard map pins in a single click. [b]Nax-QuestHelper[/b] manages only its own pins and never deletes or overwrites the pins you placed yourself.
 [*][b]Clean Nearby Loot, Resource, Wildlife & NPC Finder (Nearby tab):[/b] Scans your surroundings (100 m to 1000 m, default 300 m) for dropped items and treasure chests ([b][LOOT][/b]), crops and gatherable resources (barley, wheat, ore veins, trees, herbs), huntable wildlife ([b][WILD][/b]), merchants, unique NPCs, and enemies. Matches actors directly against their real in-game drop tables (so searching "barley" or "meat" finds the actual crops and animals that drop them), displays localized names and drop summaries, filters out decorative clutter and housing props, shows an active filter banner, and lets you pin any result in one click.
 [*][b]Safe & Compatible:[/b] Works seamlessly with DX12, DLSS Frame Generation, HDR, and ultrawide monitors. Leaves your game files and save files completely untouched, and coexists cleanly with other ASI mods.
-[*][b]Custom Hotkeys & Live Settings:[/b] Rebind any hotkey (single keys, Ctrl/Alt/Shift combos, or Mouse 3/4/5) directly inside the [b]Settings & Hotkeys[/b] tab or by editing [font=Courier New]NaxQuestHelper.ini[/font]. Settings save automatically and apply live while playing.
+[*][b]Custom Hotkeys, UI & Font Scale & Live Settings:[/b] Scale the entire overlay and all fonts cleanly from [b]100%[/b] to [b]200%[/b] (or [font=Courier New]80[/font] to [font=Courier New]200[/font] via [font=Courier New]UiScalePercent[/font] in [font=Courier New]NaxQuestHelper.ini[/font]), and rebind any hotkey (single keys, Ctrl/Alt/Shift combos, or Mouse 3/4/5) directly inside the [b]Settings[/b] tab. Settings save automatically and apply live while playing.
 [/list]
 
 [size=4][b]Installation[/b][/size]
@@ -47,6 +47,7 @@
 [*][font=Courier New]ReplacePreviousModPin[/font]: [font=Courier New]1[/font] (default, replace previous mod pin automatically) or [font=Courier New]0[/font].
 [*][font=Courier New]AudioFeedback[/font]: [font=Courier New]1[/font] (default) or [font=Courier New]0[/font].
 [*][font=Courier New]OverlayOpacity[/font]: [font=Courier New]160[/font] to [font=Courier New]255[/font] (default [font=Courier New]242[/font]).
+[*][font=Courier New]UiScalePercent[/font]: [font=Courier New]80[/font] to [font=Courier New]200[/font] (default [font=Courier New]100[/font], also selectable live in Settings from [font=Courier New]100%[/font] to [font=Courier New]200%[/font]).
 [/list]
 
 [size=4][b]Uninstall[/b][/size]
@@ -72,7 +73,7 @@ Licensed under the [b]Nax Source-Available License 1.0[/b]. See [font=Courier Ne
 [*][b]Native Karten-Pins & Kompass-Wegpunkte per Klick:[/b] Setzt echte spielinterne Kompass-Wegpunkte oder normale Karten-Pins mit einem Klick. [b]Nax-QuestHelper[/b] verwaltet nur eigene Pins und löscht oder überschreibt niemals deine selbst gesetzten Markierungen.
 [*][b]Aufgeräumter Finder für Beute, Ressourcen, Wildtiere & NPCs (Nähe-Tab):[/b] Scannt deine Umgebung (100 m bis 1000 m, Standard 300 m) nach abgelegten Gegenständen und Truhen ([b][LOOT][/b]), Feldfrüchten und Sammelressourcen (Gerste, Weizen, Erzadern, Bäume, Kräuter), jagdbaren Wildtieren ([b][WILD][/b]), Händlern, einzigartigen NPCs und Gegnern. Gleicht Akteure direkt mit ihren echten Drop-Tabellen ab (sodass Suchen nach „Gerste“ oder „Fleisch“ die passenden Felder und Tiere findet), zeigt lokalisierte Namen samt Beutevorschau, filtert Deko- und Unterkunfts-Objekte heraus, zeigt ein aktives Filterbanner und setzt per Klick einen Pin.
 [*][b]Sicher & kompatibel:[/b] Funktioniert reibungslos mit DX12, DLSS Frame Generation, HDR und Ultrawide-Monitoren. Lässt Spieldateien und Spielstände unberührt und läuft problemlos parallel zu anderen ASI-Mods.
-[*][b]Eigene Tastenkürzel & Live-Einstellungen:[/b] Belege jede Taste (Einzeltasten, Strg/Alt/Umschalt-Kombinationen oder Maus 3/4/5) direkt im Tab [b]Einstellungen & Tasten[/b] oder in [font=Courier New]NaxQuestHelper.ini[/font]. Alle Änderungen werden automatisch gespeichert und sofort im Spiel übernommen.
+[*][b]Eigene Tastenkürzel, UI- & Schriftgröße & Live-Einstellungen:[/b] Skaliere das gesamte Overlay samt allen Schriften sauber von [b]100 %[/b] bis [b]200 %[/b] (oder [font=Courier New]80[/font] bis [font=Courier New]200[/font] über [font=Courier New]UiScalePercent[/font] in [font=Courier New]NaxQuestHelper.ini[/font]) und belege jede Taste (Einzeltasten, Strg/Alt/Umschalt-Kombinationen oder Maus 3/4/5) direkt im Tab [b]Einstellungen[/b]. Alle Änderungen werden automatisch gespeichert und sofort im Spiel übernommen.
 [/list]
 
 [size=4][b]Installation (Deutsch)[/b][/size]
@@ -106,6 +107,7 @@ Licensed under the [b]Nax Source-Available License 1.0[/b]. See [font=Courier Ne
 [*][font=Courier New]ReplacePreviousModPin[/font]: [font=Courier New]1[/font] (Standard, vorherigen Mod-Pin automatisch ersetzen) oder [font=Courier New]0[/font].
 [*][font=Courier New]AudioFeedback[/font]: [font=Courier New]1[/font] (Standard) oder [font=Courier New]0[/font].
 [*][font=Courier New]OverlayOpacity[/font]: [font=Courier New]160[/font] bis [font=Courier New]255[/font] (Standard [font=Courier New]242[/font]).
+[*][font=Courier New]UiScalePercent[/font]: [font=Courier New]80[/font] bis [font=Courier New]200[/font] (Standard [font=Courier New]100[/font], auch live in den Einstellungen von [font=Courier New]100 %[/font] bis [font=Courier New]200 %[/font] wählbar).
 [/list]
 
 [size=4][b]Deinstallation[/b][/size]

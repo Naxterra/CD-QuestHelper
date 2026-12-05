@@ -887,6 +887,37 @@ void nearby_word_boundaries_reject_substring_false_positives_and_housing_chests(
     CHECK(world_chest.kind == nax::qh::NearbyTargetKind::Loot);
 }
 
+void config_ui_scale_percent_defaults_clamps_and_round_trips() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.ui_scale_percent == nax::qh::kDefaultUiScalePercent);
+    CHECK(cfg.ui_scale_percent == 100);
+
+    // Out-of-range values clamp cleanly to [80, 200].
+    nax::qh::parse_config_string("[General]\nUiScalePercent=20\n", cfg);
+    CHECK(cfg.ui_scale_percent == nax::qh::kMinUiScalePercent);
+
+    nax::qh::parse_config_string("[General]\nUiScalePercent=999\n", cfg);
+    CHECK(cfg.ui_scale_percent == nax::qh::kMaxUiScalePercent);
+
+    // Negative and malformed values are rejected without altering the current value.
+    cfg.ui_scale_percent = 125;
+    nax::qh::parse_config_string("[General]\nUiScalePercent=-50\n", cfg);
+    CHECK(cfg.ui_scale_percent == 125);
+    nax::qh::parse_config_string("[General]\nUiScalePercent=abc\n", cfg);
+    CHECK(cfg.ui_scale_percent == 125);
+
+    // Alias FontScalePercent also parses cleanly.
+    nax::qh::parse_config_string("[General]\nFontScalePercent=150\n", cfg);
+    CHECK(cfg.ui_scale_percent == 150);
+
+    // Serialization and re-parse round-trip.
+    const std::string serialized = nax::qh::serialize_config(cfg);
+    CHECK(serialized.find("UiScalePercent=150") != std::string::npos);
+    auto reparsed = nax::qh::default_config();
+    nax::qh::parse_config_string(serialized, reparsed);
+    CHECK(reparsed.ui_scale_percent == 150);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -931,6 +962,7 @@ int main(int argc, char** argv) {
     run_test("nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers", nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers);
     run_test("nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife", nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife);
     run_test("nearby_word_boundaries_reject_substring_false_positives_and_housing_chests", nearby_word_boundaries_reject_substring_false_positives_and_housing_chests);
+    run_test("config_ui_scale_percent_defaults_clamps_and_round_trips", config_ui_scale_percent_defaults_clamps_and_round_trips);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

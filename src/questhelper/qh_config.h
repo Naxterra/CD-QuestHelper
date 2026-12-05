@@ -32,6 +32,9 @@ constexpr float kMinScanRadiusMeters = 25.0f;
 constexpr float kMaxScanRadiusMeters = 1000.0f;
 constexpr uint8_t kMinOverlayOpacity = 160;
 constexpr uint8_t kMaxOverlayOpacity = 255;
+constexpr uint16_t kMinUiScalePercent = 80;
+constexpr uint16_t kMaxUiScalePercent = 200;
+constexpr uint16_t kDefaultUiScalePercent = 100;
 
 struct QuestHelperConfig {
     UiLanguage language = UiLanguage::English;
@@ -48,6 +51,7 @@ struct QuestHelperConfig {
     float resource_scan_radius_meters = 300.0f;
     bool audio_feedback = true;
     uint8_t overlay_opacity = 242;
+    uint16_t ui_scale_percent = kDefaultUiScalePercent;
 
     uint32_t hotkey_menu = kDefaultHotkeyMenu;
     uint32_t hotkey_refresh = kDefaultHotkeyRefresh;

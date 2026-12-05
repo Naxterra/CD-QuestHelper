@@ -330,6 +330,7 @@ void clamp_config(QuestHelperConfig& cfg) noexcept {
     cfg.resource_scan_radius_meters = std::clamp(
         cfg.resource_scan_radius_meters, kMinScanRadiusMeters, kMaxScanRadiusMeters);
     cfg.overlay_opacity = std::clamp(cfg.overlay_opacity, kMinOverlayOpacity, kMaxOverlayOpacity);
+    cfg.ui_scale_percent = std::clamp(cfg.ui_scale_percent, kMinUiScalePercent, kMaxUiScalePercent);
 
     if (cfg.hotkey_menu == 0 || !is_safe_hotkey_vk(cfg.hotkey_menu)) {
         cfg.hotkey_menu = kDefaultHotkeyMenu;
@@ -427,6 +428,11 @@ void parse_config_string(std::string_view content, QuestHelperConfig& cfg) {
                 if (parse_u32(val, v)) {
                     cfg.overlay_opacity = static_cast<uint8_t>(std::clamp<uint32_t>(v, kMinOverlayOpacity, kMaxOverlayOpacity));
                 }
+            } else if (key == "uiscalepercent" || key == "fontscalepercent") {
+                uint32_t v = 0;
+                if (parse_u32(val, v)) {
+                    cfg.ui_scale_percent = static_cast<uint16_t>(std::clamp<uint32_t>(v, kMinUiScalePercent, kMaxUiScalePercent));
+                }
             }
         } else if (section == "mappin") {
             if (key == "pinusetracewaypoint") {
@@ -479,7 +485,8 @@ std::string serialize_config(const QuestHelperConfig& in_cfg) {
         << "ShowMinimapIconsOnWorldMap=" << (cfg.show_minimap_icons_on_world_map ? 1 : 0) << "\n"
         << "ResourceScanRadiusMeters=" << format_float_clocale(cfg.resource_scan_radius_meters) << "\n"
         << "AudioFeedback=" << (cfg.audio_feedback ? 1 : 0) << "\n"
-        << "OverlayOpacity=" << static_cast<unsigned>(cfg.overlay_opacity) << "\n\n"
+        << "OverlayOpacity=" << static_cast<unsigned>(cfg.overlay_opacity) << "\n"
+        << "UiScalePercent=" << static_cast<unsigned>(cfg.ui_scale_percent) << "\n\n"
         << "[MapPin]\n"
         << "PinUseTraceWaypoint=" << (cfg.pin_use_trace_waypoint ? 1 : 0) << "\n"
         << "PinIconType=" << static_cast<unsigned>(cfg.pin_icon_type) << "\n"

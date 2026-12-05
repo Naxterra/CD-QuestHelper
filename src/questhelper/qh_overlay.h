@@ -71,6 +71,9 @@ private:
     void commit_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk);
     void queue_pin_command_from_ui(const PinCommand& cmd);
     void set_visible_on_ui_thread(bool show);
+    void compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept;
+    void apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept;
+    POINT client_to_logical(int px, int py) const noexcept;
     void position_near_game_window();
     bool is_current_position_on_screen() const noexcept;
     void refresh_filtered_indices(const QuestHelperConfig& cfg_copy, const QuestWorldSnapshot& snap_copy);
@@ -137,6 +140,10 @@ private:
     HFONT font_body_ = nullptr;
     HFONT font_bold_ = nullptr;
     HFONT font_small_ = nullptr;
+    int current_win_w_ = 940;
+    int current_win_h_ = 620;
+    uint16_t applied_scale_percent_ = kDefaultUiScalePercent;
+    uint8_t applied_opacity_ = 242;
 };
 
 } // namespace nax::qh
