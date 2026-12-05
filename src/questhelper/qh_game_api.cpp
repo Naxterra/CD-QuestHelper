@@ -55,6 +55,9 @@ constexpr size_t kUiMapIconOffsetPos = 0xE0;
 constexpr size_t kUiMapIconOffsetUid = 0x1B0;
 constexpr size_t kWorldMapIconOffsetIsTeleportable = 0x2A6;
 constexpr size_t kWorldMapIconOffsetIsLevelGimmick = 0x2A7;
+constexpr size_t kWorldMapIconOffsetIsWorldMapVisible = 0x2A8; // Copied from UIMapTextureInfo+0x38 at 0x140FC944D
+constexpr size_t kUiMapRootOffsetActorIconCount = 0x1BC;       // Live actor-icon node count in UIMapManager+0x1D0
+constexpr size_t kUiMapRootOffsetActorIconNodes = 0x1D0;       // Live actor-icon node array in UIMapManager
 constexpr size_t kWorldMapOffsetHoveredIcon = 0x5D0;
 constexpr size_t kWorldMapOffsetCharTooltip = 0x5E8;
 constexpr size_t kWorldMapOffsetIsOpen = 0xB39;
@@ -197,6 +200,8 @@ std::atomic<bool> g_reveal_teleporters_atomic{true};
 std::atomic<bool> g_mirror_minimap_icons_atomic{true};
 std::atomic<bool> g_ui_language_german_atomic{false};
 std::atomic<bool> g_world_ready_atomic{false};
+std::atomic<bool> g_mirror_sync_requested{false};
+std::atomic<bool> g_mirror_disable_requested{false};
 std::atomic<bool> g_tooltip_reset_requested{false};
 std::atomic<bool> g_ui_map_hooks_active{false};
 std::atomic<bool> g_ui_map_world_hook_active{false};
@@ -205,14 +210,16 @@ std::atomic<bool> g_logged_reveal_deferred{false};
 std::mutex g_mirrored_icons_mutex;
 std::vector<MirroredMinimapIcon> g_mirrored_icons;
 thread_local bool g_in_minimap_mirror_call = false;
-// UI-update-thread-only tooltip cache (accessed exclusively inside nax_qh_world_map_update_hook).
+// UI-update-thread-only tooltip & mirror reconciliation cache (accessed exclusively inside nax_qh_world_map_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
 uint16_t g_last_hovered_mirrored_tex = 0xFFFFu;
 UiMapIconKey g_last_hovered_mirrored_key{};
 uint32_t g_last_hovered_mirrored_uid = 0u;
 bool g_custom_tooltip_active = false;
+bool g_world_map_was_open = false;
 uint64_t g_last_tooltip_refresh_ms = 0;
 uint64_t g_last_mirror_pos_sync_ms = 0;
+uint64_t g_last_mirror_reconcile_ms = 0;
 
 // Mission state values verified in ClientQuestManager tbl_68 (+0x34)
 constexpr uint16_t kMissionStateActive = 0x0102;
@@ -1296,6 +1303,143 @@ bool seh_clear_world_map_icon_teleportable(
     }
 }
 
+bool seh_verify_and_enable_mirrored_world_map_icon(
+    FnUiMapFindIcon find_fn,
+    void* ui_map,
+    uint16_t tex_id,
+    const UiMapIconKey* key,
+    uint32_t uid_val) noexcept {
+    if (!find_fn || !ui_map || !key) {
+        return false;
+    }
+    __try {
+        void* icon_ptr = find_fn(ui_map, &tex_id, key, &uid_val);
+        if (!icon_ptr) {
+            return false;
+        }
+        auto* icon = reinterpret_cast<uint8_t*>(icon_ptr);
+        const uint32_t lg = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
+        const uint32_t sc = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
+        const uint8_t ty = icon[kUiMapIconOffsetKey + 0x08];
+        const uint16_t tx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
+        if (lg != key->lg_idx || sc != key->scene_idx || ty != key->type || tx != tex_id) {
+            return false;
+        }
+        // Enable World Map scaling and visibility for mirrored Minimap-only icons whose
+        // UIMapTextureInfo+0x38 is 0 (engine copies +0x38 -> WorldMapIcon+0x2A8 at 0x140FC944D
+        // and skips scale/visibility at 0x140FD1AE2, 0x140FD7E0C, and 0x140FF23FB when 0).
+        icon[kWorldMapIconOffsetIsWorldMapVisible] = 1u;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool seh_resolve_minimap_icon_template_name(
+    const ResolvedQuestSymbols& syms,
+    uint16_t tex_id,
+    char* out_buf,
+    size_t out_cap) noexcept {
+    if (!out_buf || out_cap < 2) {
+        return false;
+    }
+    out_buf[0] = '\0';
+    InfoMgrView tex_mgr{};
+    InfoMgrView str_tbl{};
+    if (!seh_get_info_mgr_view(syms.g_ui_map_tex_info_mgr, tex_mgr) ||
+        !seh_get_info_mgr_view(syms.g_ui_string_table, str_tbl) ||
+        tex_id >= tex_mgr.count) {
+        return false;
+    }
+    __try {
+        uint32_t tkey = 0;
+        const uint8_t* tname = nullptr;
+        const uint8_t* tinfo = nullptr;
+        if (!seh_read_info_entry(tex_mgr, tex_id, tkey, tname, tinfo) || !tinfo) {
+            return false;
+        }
+        const uint16_t str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3A);
+        if (str_idx == 0xFFFFu || str_idx >= str_tbl.count) {
+            return false;
+        }
+        uint32_t skey = 0;
+        const uint8_t* sname = nullptr;
+        const uint8_t* sinfo = nullptr;
+        if (!seh_read_info_entry(str_tbl, str_idx, skey, sname, sinfo) || !sinfo) {
+            return false;
+        }
+        const auto* pa_str = *reinterpret_cast<const uint8_t* const*>(sinfo + 0x10);
+        if (!pa_str) {
+            return false;
+        }
+        size_t len = 0;
+        return seh_read_pa_string(pa_str, out_buf, out_cap, len) && len > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_buf[0] = '\0';
+        return false;
+    }
+}
+
+struct SeededMinimapIcon {
+    UiMapIconKey key{};
+    uint32_t uid = 0;
+    uint16_t texture_id = 0xFFFFu;
+    float pos[3] = {};
+    char template_name[128] = {};
+};
+
+bool seh_seed_live_minimap_actor_icons(
+    const ResolvedQuestSymbols& syms,
+    void* mm_obj,
+    SeededMinimapIcon* out_arr,
+    size_t max_out,
+    size_t& out_count) noexcept {
+    out_count = 0;
+    if (!mm_obj || !out_arr || max_out == 0) {
+        return false;
+    }
+    __try {
+        const auto* mm = reinterpret_cast<const uint8_t*>(mm_obj);
+        const uint32_t node_cnt = *reinterpret_cast<const uint32_t*>(mm + kUiMapRootOffsetActorIconCount);
+        const auto* const* nodes = *reinterpret_cast<const uint8_t* const* const*>(mm + kUiMapRootOffsetActorIconNodes);
+        if (!nodes || node_cnt == 0 || node_cnt > 256u) {
+            return false;
+        }
+        for (uint32_t i = 0; i < node_cnt && out_count < max_out; ++i) {
+            const uint8_t* node = nodes[i];
+            if (!node) continue;
+            const auto* const* icon_vec = *reinterpret_cast<const uint8_t* const* const*>(node + 0x08);
+            const uint32_t icon_cnt = *reinterpret_cast<const uint32_t*>(node + 0x10);
+            if (!icon_vec || icon_cnt == 0 || icon_cnt > 16u) continue;
+            for (uint32_t j = 0; j < icon_cnt && out_count < max_out; ++j) {
+                const uint8_t* icon = icon_vec[j];
+                if (!icon) continue;
+                const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
+                if (!is_mirrorable_minimap_texture(tex_id)) {
+                    continue;
+                }
+                SeededMinimapIcon item{};
+                item.texture_id = tex_id;
+                item.key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
+                item.key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
+                item.key.type = icon[kUiMapIconOffsetKey + 0x08];
+                item.uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
+                item.pos[0] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
+                item.pos[1] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
+                item.pos[2] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
+                if (!seh_resolve_minimap_icon_template_name(syms, tex_id, item.template_name, sizeof(item.template_name))) {
+                    continue;
+                }
+                out_arr[out_count++] = item;
+            }
+        }
+        return out_count > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_count = 0;
+        return false;
+    }
+}
+
 struct MirrorCallGuard {
     bool prev = false;
     MirrorCallGuard() noexcept : prev(g_in_minimap_mirror_call) { g_in_minimap_mirror_call = true; }
@@ -1357,8 +1501,85 @@ bool find_live_world_map_hook(LiveWorldMapHookRef& out) noexcept {
     return false;
 }
 
+bool find_live_minimap_hook(void*& out_mm_obj) noexcept {
+    out_mm_obj = nullptr;
+    void* live_roots[kMaxUiMapHooks]{};
+    size_t live_root_count = 0;
+    if (!seh_enumerate_ui_map_roots(g_server_syms, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
+        return false;
+    }
+    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
+        if (g_ui_map_slots[s].is_world_map.load(std::memory_order_acquire)) {
+            continue;
+        }
+        void* obj = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
+        uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
+        if (!obj || !our_vt) {
+            continue;
+        }
+        bool still_registered = false;
+        for (size_t r = 0; r < live_root_count; ++r) {
+            if (live_roots[r] == obj) {
+                still_registered = true;
+                break;
+            }
+        }
+        if (!still_registered || seh_read_obj_vtable(obj) != our_vt) {
+            continue;
+        }
+        out_mm_obj = obj;
+        return true;
+    }
+    return false;
+}
+
 bool ui_map_keys_equal(const UiMapIconKey& a, const UiMapIconKey& b) noexcept {
     return a.lg_idx == b.lg_idx && a.scene_idx == b.scene_idx && a.type == b.type;
+}
+
+void seed_existing_minimap_icons_into_tracker(uint64_t now_ms) {
+    void* mm_obj = nullptr;
+    if (!find_live_minimap_hook(mm_obj)) {
+        return;
+    }
+    std::vector<SeededMinimapIcon> seeded(64);
+    size_t seeded_count = 0;
+    if (!seh_seed_live_minimap_actor_icons(g_server_syms, mm_obj, seeded.data(), seeded.size(), seeded_count) ||
+        seeded_count == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+    for (size_t i = 0; i < seeded_count; ++i) {
+        const auto& s = seeded[i];
+        bool exists = false;
+        for (auto& e : g_mirrored_icons) {
+            if (e.texture_id == s.texture_id && ui_map_keys_equal(e.key, s.key) && e.uid == s.uid) {
+                e.pos[0] = s.pos[0];
+                e.pos[1] = s.pos[1];
+                e.pos[2] = s.pos[2];
+                if (e.template_name.empty()) {
+                    e.template_name = s.template_name;
+                }
+                e.last_seen_ms = now_ms;
+                exists = true;
+                break;
+            }
+        }
+        if (!exists && g_mirrored_icons.size() < kMaxMirroredMinimapIcons) {
+            MirroredMinimapIcon rec{};
+            rec.texture_id = s.texture_id;
+            rec.key = s.key;
+            rec.uid = s.uid;
+            rec.scale_arg5 = 0.0f;
+            rec.pos[0] = s.pos[0];
+            rec.pos[1] = s.pos[1];
+            rec.pos[2] = s.pos[2];
+            rec.template_name = s.template_name;
+            rec.mirrored_on_wm = false;
+            rec.last_seen_ms = now_ms;
+            g_mirrored_icons.push_back(std::move(rec));
+        }
+    }
 }
 
 bool seh_copy_add_icon_args(
@@ -1625,6 +1846,36 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         }
     }
 
+    // Handle live disable cleanup on the UI thread (even while the World Map is closed)
+    // so wm_root icon containers are never mutated concurrently from the simulation thread.
+    if (g_mirror_disable_requested.exchange(false, std::memory_order_acq_rel) &&
+        !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
+        const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+        std::vector<MirroredMinimapIcon> to_remove;
+        {
+            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+            to_remove = g_mirrored_icons;
+            for (auto& cur : g_mirrored_icons) {
+                cur.mirrored_on_wm = false;
+            }
+        }
+        if (orig_rem && !to_remove.empty()) {
+            uint32_t removed_count = 0;
+            MirrorCallGuard mguard;
+            for (const auto& e : to_remove) {
+                if (e.mirrored_on_wm &&
+                    seh_call_remove_map_icon_ex(orig_rem, self, e.texture_id, &e.key, e.uid)) {
+                    ++removed_count;
+                }
+            }
+            if (removed_count > 0) {
+                nax::Logger::instance().info(
+                    "Synchronized mirrored Minimap icons on World Map (enabled=0, added=0, removed=%u).",
+                    removed_count);
+            }
+        }
+    }
+
     bool is_open = false;
     void* hovered = nullptr;
     uint16_t hov_tex = 0xFFFFu;
@@ -1632,9 +1883,12 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     uint32_t hov_uid = 0u;
     float hov_pos[3] = {};
     if (!seh_read_world_map_hover_state(self, is_open, hovered, hov_tex, hov_key, hov_uid, hov_pos) || !is_open) {
+        g_world_map_was_open = false;
         clear_ui_tooltip_cache_on_ui_thread();
         return;
     }
+    const bool just_opened = !g_world_map_was_open;
+    g_world_map_was_open = true;
 
     const bool mirror_enabled = g_mirror_minimap_icons_atomic.load(std::memory_order_acquire);
     if (!mirror_enabled) {
@@ -1646,6 +1900,88 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     }
 
     const uint64_t now_ms = GetTickCount64();
+
+    // Reconcile mirrored Minimap icons directly on the UI thread when the World Map opens,
+    // after post-load world readiness settles, or periodically while open. This seeds any icons
+    // that were already on the Minimap before hooking and ensures WorldMapIcon+0x2A8 is enabled.
+    const bool sync_requested = g_mirror_sync_requested.exchange(false, std::memory_order_acq_rel);
+    if (g_world_ready_atomic.load(std::memory_order_acquire) &&
+        (just_opened || sync_requested ||
+         (now_ms >= g_last_mirror_reconcile_ms && (now_ms - g_last_mirror_reconcile_ms) >= 500u))) {
+        g_last_mirror_reconcile_ms = now_ms;
+        seed_existing_minimap_icons_into_tracker(now_ms);
+        const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
+        const FnUiMapAddIcon orig_add = slot->orig_add_icon.load(std::memory_order_acquire);
+        const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+        if (orig_find && orig_add) {
+            std::vector<MirroredMinimapIcon> snapshot;
+            {
+                std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+                snapshot = g_mirrored_icons;
+            }
+            if (!snapshot.empty()) {
+                UiMapAddParamList empty_params{};
+                MirrorCallGuard mguard;
+                for (auto& e : snapshot) {
+                    if (!g_world_ready_atomic.load(std::memory_order_acquire) ||
+                        !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    bool verified = false;
+                    bool added_now = false;
+                    if (!e.mirrored_on_wm) {
+                        // Never hijack or modify an engine-placed World Map icon that already exists.
+                        if (seh_call_find_map_icon(orig_find, self, e.texture_id, &e.key, e.uid) != nullptr) {
+                            continue;
+                        }
+                        if (!e.template_name.empty() &&
+                            seh_call_add_map_icon(
+                                orig_add, self, e.texture_id, &e.key, e.uid,
+                                &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
+                                e.flag9, &empty_params, e.flag11)) {
+                            added_now = true;
+                            verified = seh_verify_and_enable_mirrored_world_map_icon(
+                                orig_find, self, e.texture_id, &e.key, e.uid);
+                        }
+                    } else {
+                        verified = seh_verify_and_enable_mirrored_world_map_icon(
+                            orig_find, self, e.texture_id, &e.key, e.uid);
+                        if (!verified && !e.template_name.empty() &&
+                            seh_call_add_map_icon(
+                                orig_add, self, e.texture_id, &e.key, e.uid,
+                                &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
+                                e.flag9, &empty_params, e.flag11)) {
+                            added_now = true;
+                            verified = seh_verify_and_enable_mirrored_world_map_icon(
+                                orig_find, self, e.texture_id, &e.key, e.uid);
+                        }
+                    }
+                    if (added_now || verified != e.mirrored_on_wm) {
+                        bool need_rollback = false;
+                        {
+                            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+                            bool found_entry = false;
+                            if (g_world_ready_atomic.load(std::memory_order_acquire) &&
+                                g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
+                                for (auto& cur : g_mirrored_icons) {
+                                    if (cur.texture_id == e.texture_id && ui_map_keys_equal(cur.key, e.key) &&
+                                        cur.uid == e.uid) {
+                                        cur.mirrored_on_wm = verified;
+                                        found_entry = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            need_rollback = added_now && !found_entry;
+                        }
+                        if (need_rollback && orig_rem) {
+                            seh_call_remove_map_icon_ex(orig_rem, self, e.texture_id, &e.key, e.uid);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Periodically synchronize live world positions of mirrored actor icons in a single O(N) pass.
     if (now_ms >= g_last_mirror_pos_sync_ms && (now_ms - g_last_mirror_pos_sync_ms) >= 250u) {
@@ -1935,7 +2271,8 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
                     if (seh_call_find_map_icon(wm.orig_find, wm.obj, m_tex, key, uid_val) == nullptr) {
                         if (seh_call_add_map_icon(wm.orig_add, wm.obj, m_tex, key, uid_val,
-                                a5, a6, a7, template_name, a9, a10, a11)) {
+                                a5, a6, a7, template_name, a9, a10, a11) &&
+                            seh_verify_and_enable_mirrored_world_map_icon(wm.orig_find, wm.obj, m_tex, key, uid_val)) {
                             bool need_rollback = false;
                             {
                                 std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
@@ -3671,7 +4008,10 @@ bool QuestGameBridge::update_world_readiness(uint64_t now_ms, bool& out_world_re
         world_ready_since_ms_ = now_ms;
     }
     out_world_ready = ((now_ms - world_ready_since_ms_) >= kPostLoadSettleMs);
-    g_world_ready_atomic.store(out_world_ready, std::memory_order_release);
+    const bool prev_ready = g_world_ready_atomic.exchange(out_world_ready, std::memory_order_acq_rel);
+    if (!prev_ready && out_world_ready) {
+        g_mirror_sync_requested.store(true, std::memory_order_release);
+    }
     return true;
 }
 
@@ -4198,90 +4538,15 @@ void QuestGameBridge::sync_mirrored_minimap_icons(bool enable_mirror) {
     }
 
     ensure_ui_map_vtable_hooks();
-    LiveWorldMapHookRef wm{};
-    if (!find_live_world_map_hook(wm)) {
-        return;
-    }
-
-    std::vector<MirroredMinimapIcon> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-        snapshot = g_mirrored_icons;
-    }
-    if (snapshot.empty()) {
-        if (!enable_mirror) {
-            g_tooltip_reset_requested.store(true, std::memory_order_release);
-        }
-        return;
-    }
-
-    uint32_t added_count = 0;
-    uint32_t removed_count = 0;
-    MirrorCallGuard mguard;
-
-    if (!enable_mirror) {
-        for (const auto& e : snapshot) {
-            if (!e.mirrored_on_wm) {
-                continue;
-            }
-            if (seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, e.texture_id, &e.key, e.uid)) {
-                ++removed_count;
-            }
-        }
-        {
-            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-            for (auto& e : g_mirrored_icons) {
-                e.mirrored_on_wm = false;
-            }
-        }
+    // Delegate all WorldMap/MiniMap container seeding, addIcon, removeIcon, and +0x2A8 writes
+    // exclusively to the UI thread inside nax_qh_world_map_update_hook to avoid cross-thread races.
+    if (enable_mirror) {
+        g_mirror_disable_requested.store(false, std::memory_order_release);
+        g_mirror_sync_requested.store(true, std::memory_order_release);
+    } else {
+        g_mirror_sync_requested.store(false, std::memory_order_release);
+        g_mirror_disable_requested.store(true, std::memory_order_release);
         g_tooltip_reset_requested.store(true, std::memory_order_release);
-    } else if (g_world_ready_atomic.load(std::memory_order_acquire)) {
-        UiMapAddParamList empty_params{};
-        for (auto& e : snapshot) {
-            if (e.mirrored_on_wm || e.template_name.empty()) {
-                continue;
-            }
-            if (!g_world_ready_atomic.load(std::memory_order_acquire) ||
-                !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                break;
-            }
-            if (seh_call_find_map_icon(wm.orig_find, wm.obj, e.texture_id, &e.key, e.uid) != nullptr) {
-                continue;
-            }
-            if (seh_call_add_map_icon(
-                    wm.orig_add, wm.obj, e.texture_id, &e.key, e.uid,
-                    &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
-                    e.flag9, &empty_params, e.flag11)) {
-                bool need_rollback = false;
-                {
-                    std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-                    bool found_entry = false;
-                    if (g_world_ready_atomic.load(std::memory_order_acquire) &&
-                        g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                        for (auto& cur : g_mirrored_icons) {
-                            if (cur.texture_id == e.texture_id && ui_map_keys_equal(cur.key, e.key) && cur.uid == e.uid) {
-                                cur.mirrored_on_wm = true;
-                                found_entry = true;
-                                ++added_count;
-                                break;
-                            }
-                        }
-                    }
-                    need_rollback = !found_entry;
-                }
-                if (need_rollback) {
-                    seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, e.texture_id, &e.key, e.uid);
-                }
-            }
-        }
-    }
-
-    if (added_count > 0 || removed_count > 0) {
-        nax::Logger::instance().info(
-            "Synchronized mirrored Minimap icons on World Map (enabled=%d, added=%u, removed=%u).",
-            enable_mirror ? 1 : 0,
-            added_count,
-            removed_count);
     }
 }
 

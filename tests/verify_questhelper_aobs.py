@@ -199,6 +199,13 @@ def run_all(exe_path: str) -> int:
         assert_writable(rip_rel(code, cva, o_tex_str + 0x0C, 3, 7), "g_ui_map_tex_info_mgr")
         assert_writable(rip_rel(code, cva, o_tex_str + 0x30, 3, 7), "g_ui_string_table")
 
+        # Verify WorldMapIcon+0x2A8 receives UIMapTextureInfo+0x38 (showOnWorldMap) during icon init.
+        o_wm_vis = find_unique(
+            code, cva,
+            "0F B6 41 38 88 87 A8 02 00 00 0F B7 97 DE 00 00 00"
+        )
+        assert_in_code(cva + o_wm_vis, "worldmap_icon_is_worldmap_visible_offset_0x2A8")
+
     def test_native_pin_marker_create_and_remove_aobs_and_abi_verified():
         o_cr = find_unique(
             code, cva,

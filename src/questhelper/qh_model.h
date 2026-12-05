@@ -309,12 +309,26 @@ TeleporterMapIconDecision decide_teleporter_map_icon(
 // that can be mirrored onto the World Map with dynamic localized hover tooltips.
 inline constexpr uint16_t kTexDeadBodyLootable = 0x0022u;       // Actor_DeadBody_Lootable
 inline constexpr uint16_t kTexDeadBodyLootableSub = 0x0023u;    // Actor_DeadBody_Lootable_Sub
-inline constexpr uint16_t kTexDropItem = 0x0025u;               // DropItem
+inline constexpr uint16_t kTexTreasureBox = 0x0024u;            // TreasureBox
+inline constexpr uint16_t kTexDropItem = 0x0025u;               // DropItem (dropped loot, notes, books)
 inline constexpr uint16_t kTexOceanDropBox = 0x0026u;           // OceanDropBox
 inline constexpr uint16_t kTexSomethingItem00 = 0x0027u;        // SomethingItem00
 inline constexpr uint16_t kTexAbyssTreasureBox = 0x0029u;       // AbyssTreasureBox
 inline constexpr uint16_t kTexAbyssTreasureBoxOpened = 0x002Au; // AbyssTreasureBoxOpened
+inline constexpr uint16_t kTexPositionFishingSpot = 0x00C5u;    // PositionFishingSpot
+inline constexpr uint16_t kTexDialogIcon = 0x00C6u;             // Dialog_Icon
 inline constexpr uint16_t kTexDialogInteraction = 0x00C7u;      // Dialog_Icon_Interaction
+inline constexpr uint16_t kTexGimmickItemBackPack = 0x014Au;    // GimmickItemBackPack
+inline constexpr uint16_t kTexMapSignUnknown = 0x014Bu;         // MapSignUnknown
+inline constexpr uint16_t kTexMapSignExclamation = 0x014Cu;     // MapSignExclamation
+inline constexpr uint16_t kTexGimmickMapEgg = 0x015Bu;          // Gimmick_Map_Egg
+inline constexpr uint16_t kTexRequestBoard = 0x019Fu;           // RequestBoard
+inline constexpr uint16_t kTexNpcPatrigio = 0x01A7u;            // Actor_Npc_Patrigio
+inline constexpr uint16_t kTexNpcWanderingMerchant = 0x01A8u;   // Actor_Npc_WanderingMerchant
+inline constexpr uint16_t kTexNpcSmuggler = 0x01B6u;            // Actor_Npc_Smuggler
+inline constexpr uint16_t kTexNpcLegendary = 0x01D1u;           // Actor_Npc_Legendary
+inline constexpr uint16_t kTexNpcSecret = 0x01D2u;              // Actor_Npc_Secret
+inline constexpr uint16_t kTexNpcRare = 0x01D9u;                // Actor_Npc_Rare
 
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
 const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept;

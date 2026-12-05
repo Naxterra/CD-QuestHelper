@@ -651,12 +651,26 @@ bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept {
     switch (texture_id) {
         case kTexDeadBodyLootable:
         case kTexDeadBodyLootableSub:
+        case kTexTreasureBox:
         case kTexDropItem:
         case kTexOceanDropBox:
         case kTexSomethingItem00:
         case kTexAbyssTreasureBox:
         case kTexAbyssTreasureBoxOpened:
+        case kTexPositionFishingSpot:
+        case kTexDialogIcon:
         case kTexDialogInteraction:
+        case kTexGimmickItemBackPack:
+        case kTexMapSignUnknown:
+        case kTexMapSignExclamation:
+        case kTexGimmickMapEgg:
+        case kTexRequestBoard:
+        case kTexNpcPatrigio:
+        case kTexNpcWanderingMerchant:
+        case kTexNpcSmuggler:
+        case kTexNpcLegendary:
+        case kTexNpcSecret:
+        case kTexNpcRare:
             return true;
         default:
             return false;
@@ -668,6 +682,8 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
         case kTexDeadBodyLootable:
         case kTexDeadBodyLootableSub:
             return german ? "Pluenderbare Leiche" : "Lootable Corpse";
+        case kTexTreasureBox:
+            return german ? "Schatztruhe" : "Treasure Chest";
         case kTexDropItem:
             return german ? "Abgelegter Gegenstand" : "Dropped Item";
         case kTexOceanDropBox:
@@ -678,8 +694,34 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
             return german ? "Abyss-Schatztruhe" : "Abyss Treasure Chest";
         case kTexAbyssTreasureBoxOpened:
             return german ? "Geoeffnete Abyss-Truhe" : "Opened Abyss Chest";
+        case kTexPositionFishingSpot:
+            return german ? "Angelplatz" : "Fishing Spot";
+        case kTexDialogIcon:
+            return german ? "Gespraech" : "NPC Dialogue";
         case kTexDialogInteraction:
             return german ? "Interaktion / Gespraech" : "Interaction / Dialogue";
+        case kTexGimmickItemBackPack:
+            return german ? "Beutel / Vorrat" : "Item Stash";
+        case kTexMapSignUnknown:
+            return german ? "Unbekannter Ort" : "Unknown Point of Interest";
+        case kTexMapSignExclamation:
+            return german ? "Wichtiger Hinweis" : "Point of Interest";
+        case kTexGimmickMapEgg:
+            return german ? "Sammel-Ei" : "Collectible Egg";
+        case kTexRequestBoard:
+            return german ? "Auftragsbrett" : "Request Board";
+        case kTexNpcPatrigio:
+            return german ? "Patrigio (Geheimhaendler)" : "Patrigio (Night Vendor)";
+        case kTexNpcWanderingMerchant:
+            return german ? "Wanderhaendler" : "Wandering Merchant";
+        case kTexNpcSmuggler:
+            return german ? "Schmuggler" : "Smuggler";
+        case kTexNpcLegendary:
+            return german ? "Legendaerer Haendler" : "Legendary Merchant";
+        case kTexNpcSecret:
+            return german ? "Geheimhaendler" : "Secret Merchant";
+        case kTexNpcRare:
+            return german ? "Seltener Haendler" : "Rare Merchant";
         default:
             return german ? "Minikarten-Markierung" : "Minimap Marker";
     }

@@ -734,6 +734,8 @@ void config_show_minimap_icons_on_world_map_defaults_true_and_round_trips() {
 
 void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicates() {
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDropItem));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexTreasureBox));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDialogIcon));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDialogInteraction));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDeadBodyLootable));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexDeadBodyLootableSub));
@@ -741,12 +743,29 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexSomethingItem00));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssTreasureBox));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssTreasureBoxOpened));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexPositionFishingSpot));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickItemBackPack));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexMapSignUnknown));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexMapSignExclamation));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickMapEgg));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexRequestBoard));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcPatrigio));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcWanderingMerchant));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcSmuggler));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcLegendary));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcSecret));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcRare));
 
-    // Native World Map icons (teleporters, chests, campfires, generic dots) must never be mirrored.
+    // Native World Map icons (teleporters, chests, campfires, generic dots, standard town shops, native-tooltip icons) must never be mirrored.
     CHECK(!nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssRuinsEnabled));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexAbyssRuinsDisabled));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x0000u));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x002Du));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0x00F8u));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0x0122u));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x019Du));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x01A0u));
+    CHECK(!nax::qh::is_mirrorable_minimap_texture(0x07E9u));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0xFFFFu));
 }
 
@@ -760,6 +779,11 @@ void minimap_tooltip_description_includes_localized_category_distance_and_elevat
     const std::string de = nax::qh::build_minimap_tooltip_description(
         nax::qh::kTexDialogInteraction, true, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     CHECK(de == "Interaktion / Gespraech");
+
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, false)) == "Treasure Chest");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, true)) == "Schatztruhe");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexNpcWanderingMerchant, false)) == "Wandering Merchant");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexRequestBoard, true)) == "Auftragsbrett");
 }
 
 void nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_ids() {
