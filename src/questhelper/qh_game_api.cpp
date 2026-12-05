@@ -1653,6 +1653,42 @@ bool seh_call_add_map_icon(FnUiMapAddIcon fn, void* ui_map, uint16_t tex_id,
     }
 }
 
+bool try_add_mirrored_world_map_icon_with_fallback(
+    FnUiMapFindIcon find_fn,
+    FnUiMapAddIcon add_fn,
+    void* wm_obj,
+    uint16_t tex_id,
+    const UiMapIconKey* key,
+    uint32_t uid_val,
+    void* a5,
+    void* a6,
+    void* a7,
+    const char* native_template_name,
+    uint8_t a9,
+    void* a10,
+    uint8_t a11,
+    bool& out_used_fallback) noexcept {
+    out_used_fallback = false;
+    if (native_template_name && native_template_name[0] != '\0') {
+        if (seh_call_add_map_icon(
+                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, native_template_name, a9, a10, a11) &&
+            seh_verify_and_enable_mirrored_world_map_icon(find_fn, wm_obj, tex_id, key, uid_val)) {
+            return true;
+        }
+    }
+    const char* fallback_tpl = world_map_fallback_template_for_minimap_texture(tex_id);
+    if (fallback_tpl && fallback_tpl[0] != '\0' &&
+        (!native_template_name || std::strcmp(native_template_name, fallback_tpl) != 0)) {
+        if (seh_call_add_map_icon(
+                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, fallback_tpl, a9, a10, a11) &&
+            seh_verify_and_enable_mirrored_world_map_icon(find_fn, wm_obj, tex_id, key, uid_val)) {
+            out_used_fallback = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool seh_call_remove_map_icon_ex(FnUiMapRemoveIcon fn, void* ui_map, uint16_t tex_id,
     const UiMapIconKey* key, uint32_t uid_val) noexcept {
     if (!fn || !ui_map || !key || !has_valid_engine_tls()) {
@@ -1922,6 +1958,8 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
             if (!snapshot.empty()) {
                 UiMapAddParamList empty_params{};
                 MirrorCallGuard mguard;
+                uint32_t added_this_pass = 0;
+                uint32_t fallback_this_pass = 0;
                 for (auto& e : snapshot) {
                     if (!g_world_ready_atomic.load(std::memory_order_acquire) ||
                         !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
@@ -1929,31 +1967,26 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                     }
                     bool verified = false;
                     bool added_now = false;
+                    bool used_fallback = false;
                     if (!e.mirrored_on_wm) {
                         // Never hijack or modify an engine-placed World Map icon that already exists.
                         if (seh_call_find_map_icon(orig_find, self, e.texture_id, &e.key, e.uid) != nullptr) {
                             continue;
                         }
-                        if (!e.template_name.empty() &&
-                            seh_call_add_map_icon(
-                                orig_add, self, e.texture_id, &e.key, e.uid,
-                                &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
-                                e.flag9, &empty_params, e.flag11)) {
-                            added_now = true;
-                            verified = seh_verify_and_enable_mirrored_world_map_icon(
-                                orig_find, self, e.texture_id, &e.key, e.uid);
-                        }
+                        verified = try_add_mirrored_world_map_icon_with_fallback(
+                            orig_find, orig_add, self, e.texture_id, &e.key, e.uid,
+                            &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
+                            e.flag9, &empty_params, e.flag11, used_fallback);
+                        added_now = verified;
                     } else {
                         verified = seh_verify_and_enable_mirrored_world_map_icon(
                             orig_find, self, e.texture_id, &e.key, e.uid);
-                        if (!verified && !e.template_name.empty() &&
-                            seh_call_add_map_icon(
-                                orig_add, self, e.texture_id, &e.key, e.uid,
+                        if (!verified) {
+                            verified = try_add_mirrored_world_map_icon_with_fallback(
+                                orig_find, orig_add, self, e.texture_id, &e.key, e.uid,
                                 &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
-                                e.flag9, &empty_params, e.flag11)) {
-                            added_now = true;
-                            verified = seh_verify_and_enable_mirrored_world_map_icon(
-                                orig_find, self, e.texture_id, &e.key, e.uid);
+                                e.flag9, &empty_params, e.flag11, used_fallback);
+                            added_now = verified;
                         }
                     }
                     if (added_now || verified != e.mirrored_on_wm) {
@@ -1968,6 +2001,12 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                                         cur.uid == e.uid) {
                                         cur.mirrored_on_wm = verified;
                                         found_entry = true;
+                                        if (added_now) {
+                                            ++added_this_pass;
+                                            if (used_fallback) {
+                                                ++fallback_this_pass;
+                                            }
+                                        }
                                         break;
                                     }
                                 }
@@ -1978,6 +2017,12 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                             seh_call_remove_map_icon_ex(orig_rem, self, e.texture_id, &e.key, e.uid);
                         }
                     }
+                }
+                if (added_this_pass > 0) {
+                    nax::Logger::instance().info(
+                        "Mirrored %u Minimap icon(s) onto World Map on UI thread (fallbackTemplate=%u).",
+                        added_this_pass,
+                        fallback_this_pass);
                 }
             }
         }
@@ -2270,9 +2315,10 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     g_world_ready_atomic.load(std::memory_order_acquire) &&
                     g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
                     if (seh_call_find_map_icon(wm.orig_find, wm.obj, m_tex, key, uid_val) == nullptr) {
-                        if (seh_call_add_map_icon(wm.orig_add, wm.obj, m_tex, key, uid_val,
-                                a5, a6, a7, template_name, a9, a10, a11) &&
-                            seh_verify_and_enable_mirrored_world_map_icon(wm.orig_find, wm.obj, m_tex, key, uid_val)) {
+                        bool used_fallback = false;
+                        if (try_add_mirrored_world_map_icon_with_fallback(
+                                wm.orig_find, wm.orig_add, wm.obj, m_tex, key, uid_val,
+                                a5, a6, a7, template_name, a9, a10, a11, used_fallback)) {
                             bool need_rollback = false;
                             {
                                 std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);

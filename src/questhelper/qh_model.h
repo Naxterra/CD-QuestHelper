@@ -331,6 +331,7 @@ inline constexpr uint16_t kTexNpcSecret = 0x01D2u;              // Actor_Npc_Sec
 inline constexpr uint16_t kTexNpcRare = 0x01D9u;                // Actor_Npc_Rare
 
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
+const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id) noexcept;
 const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept;
 std::string build_minimap_tooltip_description(
     uint16_t texture_id,

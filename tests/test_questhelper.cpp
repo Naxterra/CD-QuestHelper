@@ -767,6 +767,17 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0x01A0u));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0x07E9u));
     CHECK(!nax::qh::is_mirrorable_minimap_texture(0xFFFFu));
+
+    // Every whitelisted Minimap-only texture must have a verified WorldmapIcon fallback template.
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexDropItem)) ==
+          "MapIcon_Gimmick_Facility(LevelTreasureBox)");
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexAbyssTreasureBoxOpened)) ==
+          "MapIcon_Gimmick_Facility(LevelTreasureBoxOpened)");
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexDialogInteraction)) ==
+          "MapIcon_UnknownShopIcon");
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexNpcWanderingMerchant)) ==
+          "MapIcon_QuestShopIcon");
+    CHECK(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexAbyssRuinsEnabled) == nullptr);
 }
 
 void minimap_tooltip_description_includes_localized_category_distance_and_elevation() {

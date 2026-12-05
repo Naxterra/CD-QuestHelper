@@ -677,6 +677,42 @@ bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept {
     }
 }
 
+// Verified templates present in Pearl Abyss's "WorldmapIcon" UI sheet (via live UIStringTable + wm_root+0x158),
+// used as fallback when a Minimap-only template (such as "MapIcon_DropItem" or "MapIcon_DialogIcon_Interaction")
+// only exists in "MiniMapIcon" and causes WorldMap::addIcon -> createWorldMapIcon to return nullptr.
+const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id) noexcept {
+    switch (texture_id) {
+        case kTexDeadBodyLootable:
+        case kTexDeadBodyLootableSub:
+        case kTexTreasureBox:
+        case kTexDropItem:
+        case kTexOceanDropBox:
+        case kTexSomethingItem00:
+        case kTexAbyssTreasureBox:
+        case kTexGimmickItemBackPack:
+        case kTexGimmickMapEgg:
+            return "MapIcon_Gimmick_Facility(LevelTreasureBox)";
+        case kTexAbyssTreasureBoxOpened:
+            return "MapIcon_Gimmick_Facility(LevelTreasureBoxOpened)";
+        case kTexNpcPatrigio:
+        case kTexNpcWanderingMerchant:
+        case kTexNpcSmuggler:
+        case kTexNpcLegendary:
+        case kTexNpcSecret:
+        case kTexNpcRare:
+            return "MapIcon_QuestShopIcon";
+        case kTexPositionFishingSpot:
+        case kTexDialogIcon:
+        case kTexDialogInteraction:
+        case kTexMapSignUnknown:
+        case kTexMapSignExclamation:
+        case kTexRequestBoard:
+            return "MapIcon_UnknownShopIcon";
+        default:
+            return nullptr;
+    }
+}
+
 const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept {
     switch (texture_id) {
         case kTexDeadBodyLootable:
