@@ -1239,6 +1239,31 @@ HookedUiMapSlot* find_hooked_ui_map_slot(void* self) noexcept {
     return nullptr;
 }
 
+// Forward through the live .rdata vtable slot so sibling ASI mods that patch UIMapManager
+// .rdata vtables either before or after QuestHelper (e.g. Glint Spotter, Crimson Route)
+// always stay chained cleanly in both load orders and never leave stale pointers on unload.
+template <typename FnT>
+FnT resolve_live_ui_map_slot_fn(const HookedUiMapSlot* slot, size_t vtable_slot,
+    FnT fallback_fn, const void* self_hook_fn) noexcept {
+    if (!slot) return fallback_fn;
+    const uintptr_t* orig_vt = slot->orig_vt.load(std::memory_order_acquire);
+    if (orig_vt) {
+        const uintptr_t live = *reinterpret_cast<const volatile uintptr_t*>(orig_vt + vtable_slot);
+        if (live != 0 && live != reinterpret_cast<uintptr_t>(self_hook_fn)) {
+            return reinterpret_cast<FnT>(live);
+        }
+    }
+    return fallback_fn;
+}
+
+void __fastcall nax_qh_world_map_update_hook(void* self, float dt);
+void __fastcall nax_qh_mini_map_update_hook(void* self, float dt);
+void __fastcall nax_qh_ui_map_add_icon_hook(
+    void* self, const uint16_t* texture_id, const UiMapIconKey* key, const uint32_t* uid,
+    void* a5, void* a6, void* a7, const char* template_name, uint8_t a9, void* a10, uint8_t a11);
+void __fastcall nax_qh_ui_map_remove_icon_hook(
+    void* self, uint16_t texture_id, const UiMapIconKey* key, uint32_t uid);
+
 bool find_tp_kn_row_lockfree(uint32_t lg_idx, uint32_t scene_idx, TpKnLookupRow& out_row, size_t& out_index) noexcept {
     const TpKnLookupTable* tbl = g_tp_kn_table_ptr.load(std::memory_order_acquire);
     if (!tbl || tbl->rows.empty()) {
@@ -1473,8 +1498,14 @@ bool find_live_world_map_hook(LiveWorldMapHookRef& out) noexcept {
         void* obj = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
         uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
         const FnUiMapFindIcon fn_find = g_ui_map_slots[s].orig_find_icon.load(std::memory_order_acquire);
-        const FnUiMapAddIcon fn_add = g_ui_map_slots[s].orig_add_icon.load(std::memory_order_acquire);
-        const FnUiMapRemoveIcon fn_rem = g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire);
+        const FnUiMapAddIcon fn_add = resolve_live_ui_map_slot_fn(
+            &g_ui_map_slots[s], kUiMapVtableSlotAddIcon,
+            g_ui_map_slots[s].orig_add_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
+        const FnUiMapRemoveIcon fn_rem = resolve_live_ui_map_slot_fn(
+            &g_ui_map_slots[s], kUiMapVtableSlotRemoveIcon,
+            g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
         if (!obj || !our_vt || !fn_find || !fn_add || !fn_rem) {
             continue;
         }
@@ -1858,12 +1889,29 @@ void clear_ui_tooltip_cache_on_ui_thread() noexcept {
     g_custom_tooltip_active = false;
 }
 
+void __fastcall nax_qh_mini_map_update_hook(void* self, float dt) {
+    HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
+    if (!slot) {
+        return;
+    }
+    const FnUiMapUpdate orig_upd = resolve_live_ui_map_slot_fn(
+        slot, kUiMapVtableSlotUpdate,
+        slot->orig_update.load(std::memory_order_acquire),
+        reinterpret_cast<const void*>(&nax_qh_mini_map_update_hook));
+    if (orig_upd) {
+        orig_upd(self, dt);
+    }
+}
+
 void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
     if (!slot) {
         return;
     }
-    const FnUiMapUpdate orig_upd = slot->orig_update.load(std::memory_order_acquire);
+    const FnUiMapUpdate orig_upd = resolve_live_ui_map_slot_fn(
+        slot, kUiMapVtableSlotUpdate,
+        slot->orig_update.load(std::memory_order_acquire),
+        reinterpret_cast<const void*>(&nax_qh_world_map_update_hook));
     if (!orig_upd) {
         return;
     }
@@ -1886,7 +1934,10 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     // so wm_root icon containers are never mutated concurrently from the simulation thread.
     if (g_mirror_disable_requested.exchange(false, std::memory_order_acq_rel) &&
         !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-        const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+            slot, kUiMapVtableSlotRemoveIcon,
+            slot->orig_remove_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
         std::vector<MirroredMinimapIcon> to_remove;
         {
             std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
@@ -1947,8 +1998,14 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         g_last_mirror_reconcile_ms = now_ms;
         seed_existing_minimap_icons_into_tracker(now_ms);
         const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-        const FnUiMapAddIcon orig_add = slot->orig_add_icon.load(std::memory_order_acquire);
-        const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+        const FnUiMapAddIcon orig_add = resolve_live_ui_map_slot_fn(
+            slot, kUiMapVtableSlotAddIcon,
+            slot->orig_add_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
+        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+            slot, kUiMapVtableSlotRemoveIcon,
+            slot->orig_remove_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
         if (orig_find && orig_add) {
             std::vector<MirroredMinimapIcon> snapshot;
             {
@@ -2131,8 +2188,14 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
         return;
     }
     const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-    const FnUiMapAddIcon orig_add = slot->orig_add_icon.load(std::memory_order_acquire);
-    const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+    const FnUiMapAddIcon orig_add = resolve_live_ui_map_slot_fn(
+        slot, kUiMapVtableSlotAddIcon,
+        slot->orig_add_icon.load(std::memory_order_acquire),
+        reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
+    const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+        slot, kUiMapVtableSlotRemoveIcon,
+        slot->orig_remove_icon.load(std::memory_order_acquire),
+        reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
     if (!orig_add) {
         return;
     }
@@ -2356,7 +2419,10 @@ void __fastcall nax_qh_ui_map_remove_icon_hook(
     if (!slot) {
         return;
     }
-    const FnUiMapRemoveIcon orig_rem = slot->orig_remove_icon.load(std::memory_order_acquire);
+    const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+        slot, kUiMapVtableSlotRemoveIcon,
+        slot->orig_remove_icon.load(std::memory_order_acquire),
+        reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
     if (!orig_rem) {
         return;
     }
@@ -2466,10 +2532,17 @@ bool seh_probe_ui_map_root(const ResolvedQuestSymbols& syms, void* root, UiMapRo
         const uintptr_t fn_find = vt[kUiMapVtableSlotFindIcon];
         const uintptr_t fn_add = vt[kUiMapVtableSlotAddIcon];
         const uintptr_t fn_rem = vt[kUiMapVtableSlotRemoveIcon];
-        if (!is_in_range(fn_upd, syms.code_base, syms.code_size) ||
+        const auto is_valid_hookable_fn = [&](uintptr_t fn_va) noexcept -> bool {
+            return is_in_range(fn_va, syms.code_base, syms.code_size) || is_executable_code_ptr(fn_va);
+        };
+        if (!is_valid_hookable_fn(fn_upd) ||
+            fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_world_map_update_hook) ||
+            fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_mini_map_update_hook) ||
             !is_in_range(fn_find, syms.code_base, syms.code_size) ||
-            !is_in_range(fn_add, syms.code_base, syms.code_size) ||
-            !is_in_range(fn_rem, syms.code_base, syms.code_size)) {
+            !is_valid_hookable_fn(fn_add) ||
+            fn_add == reinterpret_cast<uintptr_t>(&nax_qh_ui_map_add_icon_hook) ||
+            !is_valid_hookable_fn(fn_rem) ||
+            fn_rem == reinterpret_cast<uintptr_t>(&nax_qh_ui_map_remove_icon_hook)) {
             return false;
         }
         // Distinguish UIGamePlayControlRootWorldMap from MiniMap by checking WorldMap::findIcon's
@@ -2489,6 +2562,15 @@ bool seh_probe_ui_map_root(const ResolvedQuestSymbols& syms, void* root, UiMapRo
         while (count < kMaxVtableSlots) {
             const uintptr_t entry = vt[count];
             if (!is_in_range(entry, syms.code_base, syms.code_size)) {
+                // Allow sibling ASI hooks (e.g., Glint Spotter, Crimson Route) already patched into
+                // .rdata vtable slots 36/174/175 so slot counting reaches the full 189-slot table.
+                if ((count == kUiMapVtableSlotUpdate ||
+                     count == kUiMapVtableSlotAddIcon ||
+                     count == kUiMapVtableSlotRemoveIcon) &&
+                    is_executable_code_ptr(entry)) {
+                    ++count;
+                    continue;
+                }
                 break;
             }
             ++count;
@@ -2516,9 +2598,9 @@ bool seh_install_ui_map_vtable(const UiMapRootProbe& probe, uintptr_t* dest_stor
     __try {
         dest_storage[0] = probe.orig_rtti_col;
         std::memcpy(dest_storage + 1, probe.orig_vt, probe.slot_count * sizeof(uintptr_t));
-        if (probe.is_world_map) {
-            dest_storage[1 + kUiMapVtableSlotUpdate] = reinterpret_cast<uintptr_t>(&nax_qh_world_map_update_hook);
-        }
+        dest_storage[1 + kUiMapVtableSlotUpdate] = probe.is_world_map
+            ? reinterpret_cast<uintptr_t>(&nax_qh_world_map_update_hook)
+            : reinterpret_cast<uintptr_t>(&nax_qh_mini_map_update_hook);
         dest_storage[1 + kUiMapVtableSlotAddIcon] = reinterpret_cast<uintptr_t>(&nax_qh_ui_map_add_icon_hook);
         dest_storage[1 + kUiMapVtableSlotRemoveIcon] = reinterpret_cast<uintptr_t>(&nax_qh_ui_map_remove_icon_hook);
         dest_storage[1 + probe.slot_count] = 0;
@@ -4501,7 +4583,10 @@ void QuestGameBridge::sync_live_teleporter_map_icons(bool reveal_teleporters) {
 
     for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
         void* root = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-        const FnUiMapRemoveIcon orig_rem = g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire);
+        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+            &g_ui_map_slots[s], kUiMapVtableSlotRemoveIcon,
+            g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire),
+            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
         uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
         if (!root || !orig_rem || !our_vt) {
             continue;

@@ -19,8 +19,8 @@
 [size=4][b]Installation[/b][/size]
 [list=1]
 [*]Extract the archive into your Crimson Desert root folder so that [font=Courier New]NaxQuestHelper.asi[/font] and [font=Courier New]NaxQuestHelper.ini[/font] are placed inside [font=Courier New]bin64\[/font] next to [font=Courier New]CrimsonDesert.exe[/font].
-[*]If you do not already have an ASI loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font], download the [b]Main File[/b] ([font=Courier New]Nax-QuestHelper-v1.3.1.zip[/font]).
-[*]If you already have [font=Courier New]winmm.dll[/font] installed from another mod, download the [b]ASI Only[/b] file ([font=Courier New]Nax-QuestHelper-v1.3.1-ASI-Only.zip[/font]) and keep your existing [font=Courier New]winmm.dll[/font].
+[*]If you do not already have an ASI loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font], download the [b]Main File[/b] ([font=Courier New]Nax-QuestHelper-v1.3.2.zip[/font]).
+[*]If you already have [font=Courier New]winmm.dll[/font] installed from another mod, download the [b]ASI Only[/b] file ([font=Courier New]Nax-QuestHelper-v1.3.2-ASI-Only.zip[/font]) and keep your existing [font=Courier New]winmm.dll[/font].
 [*]Launch Crimson Desert normally through Steam and press [b]F6[/b] once you are in the world.
 [/list]
 
@@ -79,8 +79,8 @@ Licensed under the [b]Nax Source-Available License 1.0[/b]. See [font=Courier Ne
 [size=4][b]Installation (Deutsch)[/b][/size]
 [list=1]
 [*]Entpacke das Archiv in deinen Crimson-Desert-Hauptordner, sodass [font=Courier New]NaxQuestHelper.asi[/font] und [font=Courier New]NaxQuestHelper.ini[/font] im Ordner [font=Courier New]bin64\[/font] neben [font=Courier New]CrimsonDesert.exe[/font] liegen.
-[*]Falls du noch keinen ASI-Loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font] installiert hast, lade die [b]Hauptdatei[/b] ([font=Courier New]Nax-QuestHelper-v1.3.1.zip[/font]) herunter.
-[*]Falls du bereits [font=Courier New]winmm.dll[/font] durch eine andere Mod installiert hast, lade die Datei [b]ASI Only[/b] ([font=Courier New]Nax-QuestHelper-v1.3.1-ASI-Only.zip[/font]) herunter und behalte deine vorhandene [font=Courier New]winmm.dll[/font].
+[*]Falls du noch keinen ASI-Loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font] installiert hast, lade die [b]Hauptdatei[/b] ([font=Courier New]Nax-QuestHelper-v1.3.2.zip[/font]) herunter.
+[*]Falls du bereits [font=Courier New]winmm.dll[/font] durch eine andere Mod installiert hast, lade die Datei [b]ASI Only[/b] ([font=Courier New]Nax-QuestHelper-v1.3.2-ASI-Only.zip[/font]) herunter und behalte deine vorhandene [font=Courier New]winmm.dll[/font].
 [*]Starte Crimson Desert wie gewohnt über Steam und drücke im Spiel [b]F6[/b].
 [/list]
 
