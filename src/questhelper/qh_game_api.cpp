@@ -212,8 +212,17 @@ std::atomic<bool> g_ui_map_hooks_active{false};
 std::atomic<bool> g_ui_map_world_hook_active{false};
 std::atomic<bool> g_logged_reveal_deferred{false};
 
+struct PendingMirrorRemoval {
+    uint16_t texture_id = 0xFFFFu;
+    UiMapIconKey key{};
+    uint32_t uid = 0u;
+};
+
+constexpr size_t kMaxPendingMirrorRemovals = 512;
+
 std::mutex g_mirrored_icons_mutex;
 std::vector<MirroredMinimapIcon> g_mirrored_icons;
+std::vector<PendingMirrorRemoval> g_pending_wm_mirror_removals;
 thread_local bool g_in_minimap_mirror_call = false;
 // UI-update-thread-only tooltip & mirror reconciliation cache (accessed exclusively inside nax_qh_world_map_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
@@ -1972,9 +1981,34 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         }
     }
 
+    // Drain queued World Map mirror removals exclusively on the UI thread while the world is ready,
+    // so wm_root icon containers are never mutated from the simulation thread or mid-teleport teardown.
+    if (g_world_ready_atomic.load(std::memory_order_acquire)) {
+        std::vector<PendingMirrorRemoval> pending_removals;
+        {
+            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+            if (!g_pending_wm_mirror_removals.empty()) {
+                pending_removals.swap(g_pending_wm_mirror_removals);
+            }
+        }
+        if (!pending_removals.empty()) {
+            const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+                slot, kUiMapVtableSlotRemoveIcon,
+                slot->orig_remove_icon.load(std::memory_order_acquire),
+                reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
+            if (orig_rem) {
+                MirrorCallGuard mguard;
+                for (const auto& rem : pending_removals) {
+                    seh_call_remove_map_icon_ex(orig_rem, self, rem.texture_id, &rem.key, rem.uid);
+                }
+            }
+        }
+    }
+
     // Handle live disable cleanup on the UI thread (even while the World Map is closed)
     // so wm_root icon containers are never mutated concurrently from the simulation thread.
-    if (g_mirror_disable_requested.exchange(false, std::memory_order_acq_rel) &&
+    if (g_world_ready_atomic.load(std::memory_order_acquire) &&
+        g_mirror_disable_requested.exchange(false, std::memory_order_acq_rel) &&
         !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
         const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
             slot, kUiMapVtableSlotRemoveIcon,
@@ -2364,8 +2398,6 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
         char tpl_buf[128] = {};
         if (seh_copy_add_icon_args(a5, a6, a7, template_name, arg5_val, pos_val, arg7_val, tpl_buf)) {
             const uint64_t now_ms = GetTickCount64();
-            bool need_evict_remove = false;
-            MirroredMinimapIcon evicted{};
             bool already_mirrored = false;
             {
                 std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
@@ -2398,9 +2430,10 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                                 oldest_idx = i;
                             }
                         }
-                        if (g_mirrored_icons[oldest_idx].mirrored_on_wm) {
-                            evicted = g_mirrored_icons[oldest_idx];
-                            need_evict_remove = true;
+                        if (g_mirrored_icons[oldest_idx].mirrored_on_wm &&
+                            g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
+                            const auto& ev = g_mirrored_icons[oldest_idx];
+                            g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{ev.texture_id, ev.key, ev.uid});
                         }
                         g_mirrored_icons.erase(g_mirrored_icons.begin() + static_cast<ptrdiff_t>(oldest_idx));
                     }
@@ -2425,47 +2458,12 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                 }
             }
 
-            const bool allow_live_mirror =
-                !already_mirrored &&
+            // Defer World Map addIcon/removeIcon strictly to nax_qh_world_map_update_hook on the UI thread
+            // so MiniMap actor/gimmick updates never race with WorldMap teardown during fast travel.
+            if (!already_mirrored &&
                 g_world_ready_atomic.load(std::memory_order_acquire) &&
-                g_mirror_minimap_icons_atomic.load(std::memory_order_acquire);
-            LiveWorldMapHookRef wm{};
-            if ((need_evict_remove || allow_live_mirror) &&
-                find_live_world_map_hook(wm)) {
-                MirrorCallGuard mguard;
-                if (need_evict_remove) {
-                    seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, evicted.texture_id, &evicted.key, evicted.uid);
-                }
-                if (allow_live_mirror &&
-                    g_world_ready_atomic.load(std::memory_order_acquire) &&
-                    g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                    if (seh_call_find_map_icon(wm.orig_find, wm.obj, m_tex, key, uid_val) == nullptr) {
-                        bool used_fallback = false;
-                        if (try_add_mirrored_world_map_icon_with_fallback(
-                                wm.orig_find, wm.orig_add, wm.obj, m_tex, key, uid_val,
-                                a5, a6, a7, template_name, a9, a10, a11, used_fallback)) {
-                            bool need_rollback = false;
-                            {
-                                std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-                                bool found_entry = false;
-                                if (g_world_ready_atomic.load(std::memory_order_acquire) &&
-                                    g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                                    for (auto& e : g_mirrored_icons) {
-                                        if (e.texture_id == m_tex && ui_map_keys_equal(e.key, *key) && e.uid == uid_val) {
-                                            e.mirrored_on_wm = true;
-                                            found_entry = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                need_rollback = !found_entry;
-                            }
-                            if (need_rollback) {
-                                seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, m_tex, key, uid_val);
-                            }
-                        }
-                    }
-                }
+                g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
+                g_mirror_sync_requested.store(true, std::memory_order_release);
             }
         }
     }
@@ -2510,22 +2508,14 @@ void __fastcall nax_qh_ui_map_remove_icon_hook(
     if (!slot->is_world_map.load(std::memory_order_acquire) &&
         !g_in_minimap_mirror_call &&
         key != nullptr && is_mirrorable_minimap_texture(texture_id)) {
-        bool was_mirrored = false;
-        {
-            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-            for (auto it = g_mirrored_icons.begin(); it != g_mirrored_icons.end(); ++it) {
-                if (it->texture_id == texture_id && ui_map_keys_equal(it->key, *key) && it->uid == uid) {
-                    was_mirrored = it->mirrored_on_wm;
-                    g_mirrored_icons.erase(it);
-                    break;
+        std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+        for (auto it = g_mirrored_icons.begin(); it != g_mirrored_icons.end(); ++it) {
+            if (it->texture_id == texture_id && ui_map_keys_equal(it->key, *key) && it->uid == uid) {
+                if (it->mirrored_on_wm && g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
+                    g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{texture_id, *key, uid});
                 }
-            }
-        }
-        if (was_mirrored && !g_server_shutdown.load(std::memory_order_acquire)) {
-            LiveWorldMapHookRef wm{};
-            if (find_live_world_map_hook(wm)) {
-                MirrorCallGuard mguard;
-                seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, texture_id, key, uid);
+                g_mirrored_icons.erase(it);
+                break;
             }
         }
     }
@@ -4157,21 +4147,16 @@ void QuestGameBridge::reset_active_pin_on_reload() noexcept {
         item_name_cache_.clear();
         gimmick_drop_cache_.clear();
         char_drop_cache_.clear();
-        // Remove any previously mirrored icons from a live WorldMap before clearing our tracking list
-        // so icons never leak across a reload/fast-travel transition.
-        std::vector<MirroredMinimapIcon> to_clear;
+        // Queue mirrored icon removals for the UI thread (nax_qh_world_map_update_hook) instead of
+        // calling WorldMap::removeIcon from the simulation thread during teleport/reload teardown.
         {
             std::lock_guard<std::mutex> mlock(g_mirrored_icons_mutex);
-            to_clear.swap(g_mirrored_icons);
-        }
-        LiveWorldMapHookRef wm{};
-        if (!to_clear.empty() && find_live_world_map_hook(wm)) {
-            MirrorCallGuard mguard;
-            for (const auto& e : to_clear) {
-                if (e.mirrored_on_wm) {
-                    seh_call_remove_map_icon_ex(wm.orig_rem, wm.obj, e.texture_id, &e.key, e.uid);
+            for (const auto& e : g_mirrored_icons) {
+                if (e.mirrored_on_wm && g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
+                    g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{e.texture_id, e.key, e.uid});
                 }
             }
+            g_mirrored_icons.clear();
         }
     }
     std::unique_lock<std::mutex> lock(pin_mutex_, std::try_to_lock);
