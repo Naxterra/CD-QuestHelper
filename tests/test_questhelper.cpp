@@ -748,6 +748,10 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexMapSignUnknown));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexMapSignExclamation));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickMapEgg));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexKnowledgeBoardpaper));
+    CHECK(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexKnowledgeBoardpaper) != nullptr);
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, false)) == "Knowledge / Book");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, true)) == "Wissen / Buch");
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexRequestBoard));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcPatrigio));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcWanderingMerchant));

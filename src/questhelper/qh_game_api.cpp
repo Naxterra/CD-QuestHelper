@@ -1354,7 +1354,7 @@ void seh_ensure_mirrored_texture_world_map_scale_bounds(
             return;
         }
         auto* tinfo = const_cast<uint8_t*>(tinfo_const);
-        if (tinfo[kUiMapTexInfoOffsetWorldMapVisible] != 0u) {
+        if (tinfo[kUiMapTexInfoOffsetWorldMapVisible] != 0u && tex_id != kTexKnowledgeBoardpaper) {
             return;
         }
         float* min_scale = reinterpret_cast<float*>(tinfo + kUiMapTexInfoOffsetMinScale);
@@ -2296,6 +2296,26 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
     }
 
     orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, forward_template_name, a9, a10, a11);
+
+    // Gimmick_Knowledge_Boardpaper (0x015E) has wm_vis=1 but +0x3E=0xFFFF (missing from "WorldmapIcon"),
+    // so native WorldMap::addIcon silently drops it. Retry with its fallback template and clamp scale bounds.
+    if (!g_server_shutdown.load(std::memory_order_acquire) &&
+        !g_in_minimap_mirror_call &&
+        slot->is_world_map.load(std::memory_order_acquire) &&
+        g_mirror_minimap_icons_atomic.load(std::memory_order_acquire) &&
+        forward_tex_ptr != nullptr && *forward_tex_ptr == kTexKnowledgeBoardpaper &&
+        key != nullptr && orig_find != nullptr) {
+        if (seh_call_find_map_icon(orig_find, self, kTexKnowledgeBoardpaper, key, uid_val) == nullptr) {
+            const char* fallback_tpl = world_map_fallback_template_for_minimap_texture(kTexKnowledgeBoardpaper);
+            if (fallback_tpl && fallback_tpl[0] != '\0') {
+                MirrorCallGuard mguard;
+                orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, fallback_tpl, a9, a10, a11);
+                seh_verify_and_enable_mirrored_world_map_icon(orig_find, self, kTexKnowledgeBoardpaper, key, uid_val);
+            }
+        } else {
+            seh_ensure_mirrored_texture_world_map_scale_bounds(g_server_syms, kTexKnowledgeBoardpaper);
+        }
+    }
 
     // For unenabled Abyss Nexus pads on the World Map, explicitly clear WorldMapIcon+0x2A6
     // (isTeleportable = 0) so players can see and track missing pads without fast-traveling to them.

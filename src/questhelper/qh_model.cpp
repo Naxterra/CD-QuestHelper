@@ -664,6 +664,7 @@ bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept {
         case kTexMapSignUnknown:
         case kTexMapSignExclamation:
         case kTexGimmickMapEgg:
+        case kTexKnowledgeBoardpaper:
         case kTexRequestBoard:
         case kTexNpcPatrigio:
         case kTexNpcWanderingMerchant:
@@ -706,6 +707,7 @@ const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id)
         case kTexDialogInteraction:
         case kTexMapSignUnknown:
         case kTexMapSignExclamation:
+        case kTexKnowledgeBoardpaper:
         case kTexRequestBoard:
             return "MapIcon_UnknownShopIcon";
         default:
@@ -744,6 +746,8 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
             return german ? "Wichtiger Hinweis" : "Point of Interest";
         case kTexGimmickMapEgg:
             return german ? "Sammel-Ei" : "Collectible Egg";
+        case kTexKnowledgeBoardpaper:
+            return german ? "Wissen / Buch" : "Knowledge / Book";
         case kTexRequestBoard:
             return german ? "Auftragsbrett" : "Request Board";
         case kTexNpcPatrigio:

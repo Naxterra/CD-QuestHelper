@@ -322,6 +322,7 @@ inline constexpr uint16_t kTexGimmickItemBackPack = 0x014Au;    // GimmickItemBa
 inline constexpr uint16_t kTexMapSignUnknown = 0x014Bu;         // MapSignUnknown
 inline constexpr uint16_t kTexMapSignExclamation = 0x014Cu;     // MapSignExclamation
 inline constexpr uint16_t kTexGimmickMapEgg = 0x015Bu;          // Gimmick_Map_Egg
+inline constexpr uint16_t kTexKnowledgeBoardpaper = 0x015Eu;    // Gimmick_Knowledge_Boardpaper (readable books/lore; +0x3E=0xFFFF)
 inline constexpr uint16_t kTexRequestBoard = 0x019Fu;           // RequestBoard
 inline constexpr uint16_t kTexNpcPatrigio = 0x01A7u;            // Actor_Npc_Patrigio
 inline constexpr uint16_t kTexNpcWanderingMerchant = 0x01A8u;   // Actor_Npc_WanderingMerchant
