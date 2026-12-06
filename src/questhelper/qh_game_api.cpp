@@ -2332,19 +2332,84 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
     orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, forward_template_name, a9, a10, a11);
 
     // Gimmick_Knowledge_Boardpaper (0x015E) has wm_vis=1 but +0x3E=0xFFFF (missing from "WorldmapIcon"),
-    // so native WorldMap::addIcon silently drops it. Retry with its fallback template and clamp scale bounds.
+    // so native WorldMap::addIcon silently drops it. Queue it into g_mirrored_icons so nax_qh_world_map_update_hook
+    // inserts it on the UI thread after post-load settle, with scale bounds, hover tooltips, and disable cleanup.
     if (!g_server_shutdown.load(std::memory_order_acquire) &&
         !g_in_minimap_mirror_call &&
         slot->is_world_map.load(std::memory_order_acquire) &&
-        g_mirror_minimap_icons_atomic.load(std::memory_order_acquire) &&
         forward_tex_ptr != nullptr && *forward_tex_ptr == kTexKnowledgeBoardpaper &&
         key != nullptr && orig_find != nullptr) {
         if (seh_call_find_map_icon(orig_find, self, kTexKnowledgeBoardpaper, key, uid_val) == nullptr) {
-            const char* fallback_tpl = world_map_fallback_template_for_minimap_texture(kTexKnowledgeBoardpaper);
-            if (fallback_tpl && fallback_tpl[0] != '\0') {
-                MirrorCallGuard mguard;
-                orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, fallback_tpl, a9, a10, a11);
-                seh_verify_and_enable_mirrored_world_map_icon(orig_find, self, kTexKnowledgeBoardpaper, key, uid_val);
+            float arg5_val = 0.0f;
+            float pos_val[3] = {};
+            float arg7_val[4] = {};
+            char tpl_buf[128] = {};
+            if (seh_copy_add_icon_args(a5, a6, a7, forward_template_name, arg5_val, pos_val, arg7_val, tpl_buf)) {
+                const uint64_t now_ms = GetTickCount64();
+                bool already_mirrored = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+                    MirroredMinimapIcon* found = nullptr;
+                    for (auto& e : g_mirrored_icons) {
+                        if (e.texture_id == kTexKnowledgeBoardpaper && ui_map_keys_equal(e.key, *key) && e.uid == uid_val) {
+                            found = &e;
+                            break;
+                        }
+                    }
+                    if (found) {
+                        found->scale_arg5 = arg5_val;
+                        found->pos[0] = pos_val[0];
+                        found->pos[1] = pos_val[1];
+                        found->pos[2] = pos_val[2];
+                        found->extra_arg7[0] = arg7_val[0];
+                        found->extra_arg7[1] = arg7_val[1];
+                        found->extra_arg7[2] = arg7_val[2];
+                        found->extra_arg7[3] = arg7_val[3];
+                        found->flag9 = a9;
+                        found->flag11 = a11;
+                        found->template_name = tpl_buf;
+                        found->last_seen_ms = now_ms;
+                        already_mirrored = found->mirrored_on_wm;
+                    } else {
+                        if (g_mirrored_icons.size() >= kMaxMirroredMinimapIcons) {
+                            size_t oldest_idx = 0;
+                            for (size_t i = 1; i < g_mirrored_icons.size(); ++i) {
+                                if (g_mirrored_icons[i].last_seen_ms < g_mirrored_icons[oldest_idx].last_seen_ms) {
+                                    oldest_idx = i;
+                                }
+                            }
+                            if (g_mirrored_icons[oldest_idx].mirrored_on_wm &&
+                                g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
+                                const auto& ev = g_mirrored_icons[oldest_idx];
+                                g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{ev.texture_id, ev.key, ev.uid});
+                            }
+                            g_mirrored_icons.erase(g_mirrored_icons.begin() + static_cast<ptrdiff_t>(oldest_idx));
+                        }
+                        MirroredMinimapIcon rec{};
+                        rec.texture_id = kTexKnowledgeBoardpaper;
+                        rec.key = *key;
+                        rec.uid = uid_val;
+                        rec.scale_arg5 = arg5_val;
+                        rec.pos[0] = pos_val[0];
+                        rec.pos[1] = pos_val[1];
+                        rec.pos[2] = pos_val[2];
+                        rec.extra_arg7[0] = arg7_val[0];
+                        rec.extra_arg7[1] = arg7_val[1];
+                        rec.extra_arg7[2] = arg7_val[2];
+                        rec.extra_arg7[3] = arg7_val[3];
+                        rec.flag9 = a9;
+                        rec.flag11 = a11;
+                        rec.template_name = tpl_buf;
+                        rec.mirrored_on_wm = false;
+                        rec.last_seen_ms = now_ms;
+                        g_mirrored_icons.push_back(std::move(rec));
+                    }
+                }
+                if (!already_mirrored &&
+                    g_world_ready_atomic.load(std::memory_order_acquire) &&
+                    g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
+                    g_mirror_sync_requested.store(true, std::memory_order_release);
+                }
             }
         } else {
             seh_ensure_mirrored_texture_world_map_scale_bounds(g_server_syms, kTexKnowledgeBoardpaper);
