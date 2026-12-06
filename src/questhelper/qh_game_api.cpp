@@ -56,6 +56,11 @@ constexpr size_t kUiMapIconOffsetUid = 0x1B0;
 constexpr size_t kWorldMapIconOffsetIsTeleportable = 0x2A6;
 constexpr size_t kWorldMapIconOffsetIsLevelGimmick = 0x2A7;
 constexpr size_t kWorldMapIconOffsetIsWorldMapVisible = 0x2A8; // Copied from UIMapTextureInfo+0x38 at 0x140FC944D
+constexpr size_t kUiMapTexInfoOffsetWorldMapVisible = 0x38;
+constexpr size_t kUiMapTexInfoOffsetMinScale = 0x74;
+constexpr size_t kUiMapTexInfoOffsetMaxScale = 0x78;
+constexpr float kMirroredIconWorldMapMinScale = 0.65f;
+constexpr float kMirroredIconWorldMapMaxScale = 1.0f;
 constexpr size_t kUiMapRootOffsetActorIconCount = 0x1BC;       // Live actor-icon node count in UIMapManager+0x1D0
 constexpr size_t kUiMapRootOffsetActorIconNodes = 0x1D0;       // Live actor-icon node array in UIMapManager
 constexpr size_t kWorldMapOffsetHoveredIcon = 0x5D0;
@@ -1328,6 +1333,42 @@ bool seh_clear_world_map_icon_teleportable(
     }
 }
 
+// Minimap-only UIMapTextureInfo rows leave WorldMap minScale (+0x74) and maxScale (+0x78)
+// at 0.0f, causing WorldMap scale/hover/layout (0x140FD1AE2, 0x140FD7E0C, 0x140FF1E56) to
+// multiply by raw unclamped WorldMap zoom (4x..6x when zoomed in). Only WorldMap reads
+// +0x74/+0x78; setting safe defaults strictly on +0x38==0 rows with 0.0f bounds keeps
+// mirrored icons at normal World Map size without affecting Minimap or native World Map icons.
+void seh_ensure_mirrored_texture_world_map_scale_bounds(
+    const ResolvedQuestSymbols& syms,
+    uint16_t tex_id) noexcept {
+    InfoMgrView tex_mgr{};
+    if (!seh_get_info_mgr_view(syms.g_ui_map_tex_info_mgr, tex_mgr) ||
+        tex_id >= tex_mgr.count) {
+        return;
+    }
+    __try {
+        uint32_t tkey = 0;
+        const uint8_t* tname = nullptr;
+        const uint8_t* tinfo_const = nullptr;
+        if (!seh_read_info_entry(tex_mgr, tex_id, tkey, tname, tinfo_const) || !tinfo_const) {
+            return;
+        }
+        auto* tinfo = const_cast<uint8_t*>(tinfo_const);
+        if (tinfo[kUiMapTexInfoOffsetWorldMapVisible] != 0u) {
+            return;
+        }
+        float* min_scale = reinterpret_cast<float*>(tinfo + kUiMapTexInfoOffsetMinScale);
+        float* max_scale = reinterpret_cast<float*>(tinfo + kUiMapTexInfoOffsetMaxScale);
+        if (*min_scale == 0.0f) {
+            *min_scale = kMirroredIconWorldMapMinScale;
+        }
+        if (*max_scale == 0.0f) {
+            *max_scale = kMirroredIconWorldMapMaxScale;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 bool seh_verify_and_enable_mirrored_world_map_icon(
     FnUiMapFindIcon find_fn,
     void* ui_map,
@@ -1353,6 +1394,7 @@ bool seh_verify_and_enable_mirrored_world_map_icon(
         // Enable World Map scaling and visibility for mirrored Minimap-only icons whose
         // UIMapTextureInfo+0x38 is 0 (engine copies +0x38 -> WorldMapIcon+0x2A8 at 0x140FC944D
         // and skips scale/visibility at 0x140FD1AE2, 0x140FD7E0C, and 0x140FF23FB when 0).
+        seh_ensure_mirrored_texture_world_map_scale_bounds(g_server_syms, tex_id);
         icon[kWorldMapIconOffsetIsWorldMapVisible] = 1u;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
