@@ -3590,10 +3590,16 @@ bool seh_init_pin_server_handler(const ResolvedQuestSymbols& syms) noexcept {
 
         const auto* real_vt = *reinterpret_cast<const uintptr_t* const*>(real_handler);
         const uintptr_t real_vt_va = reinterpret_cast<uintptr_t>(real_vt);
+        // Allow sibling ASI hooks (e.g. Glint Spotter's pickup listener) already patched into
+        // real_vt[2] in .rdata; we overwrite slot 2 on our private clone with nax_server_pin_callback.
+        const bool slot2_valid =
+            is_in_range(real_vt[2], syms.code_base, syms.code_size) ||
+            is_executable_code_ptr(real_vt[2]);
         if (!real_vt || real_vt_va < sizeof(uintptr_t) ||
             !is_in_module(real_vt_va - sizeof(uintptr_t), syms.module_base, syms.image_size) ||
             !is_in_module(real_vt_va + kServerHandlerVtableSlots * sizeof(uintptr_t) - 1, syms.module_base, syms.image_size) ||
-            !is_in_range(real_vt[2], syms.code_base, syms.code_size)) {
+            !is_in_range(real_vt[0], syms.code_base, syms.code_size) ||
+            !slot2_valid) {
             return false;
         }
 
