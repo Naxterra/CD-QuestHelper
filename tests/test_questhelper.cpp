@@ -782,6 +782,40 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexNpcWanderingMerchant)) ==
           "MapIcon_QuestShopIcon");
     CHECK(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexAbyssRuinsEnabled) == nullptr);
+
+    // Puzzle / power-source Minimap-only icons (e.g. GimmickKuKuBattery 0x0149) must be whitelisted with fallback templates and labels.
+    CHECK(nax::qh::is_puzzle_gimmick_minimap_texture(nax::qh::kTexGimmickKuKuBattery));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickKuKuBattery));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickBattery00));
+    CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickTokamakBattery));
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexGimmickKuKuBattery)) ==
+          "MapIcon_Mission_StandStone");
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(0x00E6u)) ==
+          "MapIcon_Gimmick_Object(Bell_00)");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, false)) ==
+          "Power Source / Battery");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, true)) ==
+          "Energiequelle / Batterie");
+
+    // Puzzle gimmick classification and synonym expansion for repair/kiln/power/fuel quests.
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("Gimmick_KuKu_Battery_01", "KuKu Battery"));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("GimmickAbyssBattery00", ""));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("GimmickStoneGate00", ""));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("GimmickAbyssArtifactCube01", ""));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("Gimmick_kusunsla_lamp_core", ""));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("Gimmick_kusunsla_lamp_parts", ""));
+    CHECK(nax::qh::is_puzzle_or_quest_gimmick("Gimmick_Tesla_Coil_Fusion", ""));
+    CHECK(!nax::qh::is_decorative_clutter_prop("Gimmick_kusunsla_lamp_core"));
+    CHECK(!nax::qh::is_puzzle_or_quest_gimmick("Collection_Prop_Bottle_0037", "Bottle"));
+    std::vector<std::string> kiln_toks;
+    nax::qh::expand_search_synonyms("Repair the broken kiln", kiln_toks);
+    CHECK(std::find(kiln_toks.begin(), kiln_toks.end(), "battery") != kiln_toks.end());
+    CHECK(std::find(kiln_toks.begin(), kiln_toks.end(), "kuku") != kiln_toks.end());
+    CHECK(std::find(kiln_toks.begin(), kiln_toks.end(), "part") == kiln_toks.end());
+    const auto puzzle_dec = nax::qh::classify_nearby_all_resources(
+        true, false, false, false, "GimmickKuKuBattery_01", "KuKu Battery", {}, false);
+    CHECK(puzzle_dec.matched);
+    CHECK(puzzle_dec.kind == nax::qh::NearbyTargetKind::Gatherable);
 }
 
 void minimap_tooltip_description_includes_localized_category_distance_and_elevation() {

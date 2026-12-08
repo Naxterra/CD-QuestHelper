@@ -251,6 +251,7 @@ std::vector<size_t> filter_and_sort_quests(
 
 // Case-insensitive UTF-8/ASCII substring match
 bool contains_icase(std::string_view haystack, std::string_view needle) noexcept;
+bool contains_word_icase(std::string_view haystack, std::string_view needle) noexcept;
 
 // Extract meaningful search tokens from an internal item/mission/gimmick name (e.g. "Fine_Wood" -> ["fine", "wood"]).
 std::vector<std::string> tokenize_identifier(std::string_view name);
@@ -330,7 +331,14 @@ inline constexpr uint16_t kTexNpcSmuggler = 0x01B6u;            // Actor_Npc_Smu
 inline constexpr uint16_t kTexNpcLegendary = 0x01D1u;           // Actor_Npc_Legendary
 inline constexpr uint16_t kTexNpcSecret = 0x01D2u;              // Actor_Npc_Secret
 inline constexpr uint16_t kTexNpcRare = 0x01D9u;                // Actor_Npc_Rare
+// Puzzle / quest-object Minimap-only icons (+0x38=0, +0x39=1, +0x3E=0xFFFF).
+inline constexpr uint16_t kTexGimmickBattery00 = 0x00E7u;       // Gimmick_Battery_00
+inline constexpr uint16_t kTexGimmickBattery01 = 0x00EAu;       // Gimmick_Battery_01
+inline constexpr uint16_t kTexGimmickAbyssBattery00 = 0x013Eu;  // GimmickAbyssBattery00
+inline constexpr uint16_t kTexGimmickKuKuBattery = 0x0149u;     // GimmickKuKuBattery (Kilnden Workshop power sources)
+inline constexpr uint16_t kTexGimmickTokamakBattery = 0x0154u;  // Gimmick_Antumbra_Tokamak_Battery
 
+bool is_puzzle_gimmick_minimap_texture(uint16_t texture_id) noexcept;
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
 const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id) noexcept;
 const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept;
@@ -348,6 +356,7 @@ std::string build_minimap_tooltip_description(
 bool is_decorative_clutter_prop(std::string_view internal_name) noexcept;
 bool is_wildlife_actor(std::string_view internal_name, std::string_view display_name) noexcept;
 bool is_crop_or_gather_resource(std::string_view internal_name, std::string_view display_name) noexcept;
+bool is_puzzle_or_quest_gimmick(std::string_view internal_name, std::string_view display_name) noexcept;
 bool is_merchant_npc(std::string_view internal_name, std::string_view display_name) noexcept;
 void expand_search_synonyms(std::string_view text, std::vector<std::string>& out_tokens);
 std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german);

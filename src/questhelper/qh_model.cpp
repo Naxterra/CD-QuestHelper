@@ -647,7 +647,72 @@ TeleporterMapIconDecision decide_teleporter_map_icon(
     return out;
 }
 
+bool is_puzzle_gimmick_minimap_texture(uint16_t texture_id) noexcept {
+    switch (texture_id) {
+        case 0x00C8u: // Gimmick_GreyManeTemple
+        case 0x00CAu: // Gimmick_SeniaVillage_statue
+        case 0x00DAu: // Gimmick_Tesla_Coil_Pillar
+        case 0x00DBu: // Gimmick_Tesla_Coil_Holder
+        case 0x00DCu: // Gimmick_Tesla_Coil_Fusion
+        case 0x00DDu: // Gimmick_Tesla_Coil_Fusion_On
+        case 0x00DEu: // Gimmick_Tesla_Coil_Operator
+        case 0x00DFu: // Gimmick_Tesla_Coil_Operator_On
+        case 0x00E0u: // Gimmick_kusunsla_lamp_parts
+        case 0x00E1u: // Gimmick_kusunsla_lamp_parts_on
+        case 0x00E2u: // Gimmick_kusunsla_lamp_core
+        case 0x00E3u: // Gimmick_Transmitter_00
+        case 0x00E4u: // Gimmick_Power_Button_00
+        case 0x00E5u: // Gimmick_Controller_Platform_00
+        case 0x00E6u: // Gimmick_Push_Switch_00
+        case 0x00E7u: // Gimmick_Battery_00
+        case 0x00E8u: // Gimmick_Battery_Slot_00
+        case 0x00E9u: // Gimmick_Battery_Slot_On_00
+        case 0x00EAu: // Gimmick_Battery_01
+        case 0x00EBu: // Gimmick_Battery_Slot_01
+        case 0x00ECu: // Gimmick_Battery_Slot_On_01
+        case 0x00F0u: // Gimmick_Buddha_Hand
+        case 0x00F1u: // Gimmick_Buddha_Base
+        case 0x00F2u: // Gimmick_Buddha_Body
+        case 0x00F3u: // Gimmick_Buddha_Fusion
+        case 0x012Cu: // Gimmick_Terraformer
+        case 0x012Du: // Gimmick_Switch
+        case 0x012Eu: // Gimmick_Cpu_core
+        case 0x0134u: // GimmickFlag
+        case 0x0135u: // GimmickFlagFusion
+        case 0x0136u: // GimmickStoneGate00
+        case 0x0137u: // GimmickLinkBand
+        case 0x0139u: // GimmickBox00
+        case 0x013Au: // GimmickPillar
+        case 0x013Bu: // GimmickTransmissionTower
+        case 0x013Cu: // GimmickFlagHolder
+        case 0x013Du: // GimmickHexeTowerProtect
+        case 0x013Eu: // GimmickAbyssBattery00
+        case 0x013Fu: // GimmickAbyssGate00
+        case 0x0140u: // GimmickAbyssArtifactCube01
+        case 0x0141u: // GimmickProtectiveStone01
+        case 0x0144u: // GimmickjailMetal01
+        case 0x0145u: // GimmickjailMetal00
+        case 0x0149u: // GimmickKuKuBattery
+        case 0x014Eu: // Gimmick_Installation_Bomb
+        case 0x014Fu: // Gimmick_ATAG_Tunnel
+        case 0x0151u: // Gimmick_Abyssmark_Part
+        case 0x0152u: // Gimmick_Antumbra_Tokamak_00
+        case 0x0153u: // Gimmick_Antumbra_Tokamak_01
+        case 0x0154u: // Gimmick_Antumbra_Tokamak_Battery
+        case 0x0155u: // Gimmick_Antumbra_Tokamak_Pillar_Part
+        case 0x0156u: // Gimmick_Antumbra_Tokamak_Pillar_Base
+        case 0x0157u: // Gimmick_Antumbra_Tokamak_Pillar
+        case 0x0164u: // Gimmick_Leviakan_Core
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept {
+    if (is_puzzle_gimmick_minimap_texture(texture_id)) {
+        return true;
+    }
     switch (texture_id) {
         case kTexDeadBodyLootable:
         case kTexDeadBodyLootableSub:
@@ -711,8 +776,23 @@ const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id)
         case kTexRequestBoard:
             return "MapIcon_UnknownShopIcon";
         default:
-            return nullptr;
+            break;
     }
+    if (is_puzzle_gimmick_minimap_texture(texture_id)) {
+        switch (texture_id) {
+            case 0x00E4u: // Gimmick_Power_Button_00
+            case 0x00E6u: // Gimmick_Push_Switch_00
+            case 0x00E8u: // Gimmick_Battery_Slot_00
+            case 0x00E9u: // Gimmick_Battery_Slot_On_00
+            case 0x00EBu: // Gimmick_Battery_Slot_01
+            case 0x00ECu: // Gimmick_Battery_Slot_On_01
+            case 0x012Du: // Gimmick_Switch
+                return "MapIcon_Gimmick_Object(Bell_00)";
+            default:
+                return "MapIcon_Mission_StandStone";
+        }
+    }
+    return nullptr;
 }
 
 const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept {
@@ -762,7 +842,45 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
             return german ? "Geheimhaendler" : "Secret Merchant";
         case kTexNpcRare:
             return german ? "Seltener Haendler" : "Rare Merchant";
+        case 0x00E7u:
+        case 0x00EAu:
+        case 0x013Eu:
+        case 0x0149u:
+        case 0x0154u:
+            return german ? "Energiequelle / Batterie" : "Power Source / Battery";
+        case 0x00E8u:
+        case 0x00E9u:
+        case 0x00EBu:
+        case 0x00ECu:
+            return german ? "Batterie-Steckplatz" : "Battery Slot";
+        case 0x00E3u:
+        case 0x00E4u:
+        case 0x00E5u:
+        case 0x00E6u:
+        case 0x012Cu:
+        case 0x012Du:
+        case 0x013Bu:
+            return german ? "Raetsel-Schalter / Steuerung" : "Puzzle Switch / Control";
+        case 0x00DAu:
+        case 0x00DBu:
+        case 0x00DCu:
+        case 0x00DDu:
+        case 0x00DEu:
+        case 0x00DFu:
+            return german ? "Tesla-Spule" : "Tesla Coil";
+        case 0x00E0u:
+        case 0x00E1u:
+        case 0x00E2u:
+        case 0x012Eu:
+        case 0x0140u:
+        case 0x0151u:
+        case 0x0155u:
+        case 0x0164u:
+            return german ? "Raetsel-Kern / Bauteil" : "Puzzle Core / Part";
         default:
+            if (is_puzzle_gimmick_minimap_texture(texture_id)) {
+                return german ? "Quest- / Raetselobjekt" : "Quest / Puzzle Object";
+            }
             return german ? "Minikarten-Markierung" : "Minimap Marker";
     }
 }
@@ -814,7 +932,14 @@ bool is_ascii_upper_ch(char c) noexcept {
     return u >= 'A' && u <= 'Z';
 }
 
-// Case-insensitive match anchored on word/underscore/camelCase boundaries so short tokens
+bool is_ascii_digit_ch(char c) noexcept {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return u >= '0' && u <= '9';
+}
+
+}  // namespace
+
+// Case-insensitive match anchored on word/underscore/camelCase/letter-to-digit boundaries so short tokens
 // like "ore", "crow", "stag", "shop", "stable", "pear", "hide", "fur", or "erz" never match
 // unrelated substrings ("Forest", "Crowd", "Stage", "Bishop", "Constable", "Spear", "Hideout",
 // "Furnace", "Kerze"). Tokens ending in '_' act as prefix tokens (left boundary only).
@@ -845,12 +970,13 @@ bool contains_word_icase(std::string_view haystack, std::string_view needle) noe
         if (is_prefix_tok) {
             return true;
         }
-        // Right boundary: end of string, non-alnum separator, camelCase transition, or simple plural 's'.
+        // Right boundary: end of string, non-alnum separator, camelCase transition, letter-to-digit transition, or simple plural 's'.
         const size_t end = pos + needle.size();
         auto right_boundary = [&](size_t idx) noexcept -> bool {
             return (idx >= haystack.size()) ||
                 !is_ascii_alnum_ch(haystack[idx]) ||
-                (idx > 0 && is_ascii_lower_ch(haystack[idx - 1]) && is_ascii_upper_ch(haystack[idx]));
+                (idx > 0 && is_ascii_lower_ch(haystack[idx - 1]) && is_ascii_upper_ch(haystack[idx])) ||
+                (idx > 0 && !is_ascii_digit_ch(haystack[idx - 1]) && is_ascii_digit_ch(haystack[idx]));
         };
         if (right_boundary(end)) {
             return true;
@@ -861,8 +987,6 @@ bool contains_word_icase(std::string_view haystack, std::string_view needle) noe
     }
     return false;
 }
-
-}  // namespace
 
 bool is_decorative_clutter_prop(std::string_view internal_name) noexcept {
     if (internal_name.empty()) {
@@ -901,6 +1025,9 @@ bool is_decorative_clutter_prop(std::string_view internal_name) noexcept {
         "ore",
         "vein",
         "mine_",
+        "kusunsla",
+        "lamp_core",
+        "lamp_parts",
     };
     for (const std::string_view keep : kProtectedGatherTokens) {
         if (contains_word_icase(internal_name, keep)) {
@@ -1009,6 +1136,28 @@ bool is_crop_or_gather_resource(std::string_view internal_name, std::string_view
     return false;
 }
 
+bool is_puzzle_or_quest_gimmick(std::string_view internal_name, std::string_view display_name) noexcept {
+    if (is_decorative_clutter_prop(internal_name)) {
+        return false;
+    }
+    static constexpr std::string_view kPuzzleTokens[] = {
+        "battery", "kuku", "kiln", "generator", "tokamak", "tesla", "kusunsla",
+        "abyssmark", "artifactcube", "artifact_cube", "cpu_core", "lamp_core",
+        "lamp_parts", "power_button", "push_switch", "transmitter", "terraformer",
+        "leviakan_core", "protectivestone", "protective_stone", "hexe_tower",
+        "hexetower", "linkband", "stonegate", "installation_bomb", "flagholder",
+        "buddha_hand", "buddha_base", "buddha_body", "buddha_fusion",
+        "greymanetemple", "seniavillage_statue",
+        "batterie", "energiequelle", "ofen", "schalter",
+    };
+    for (const std::string_view tok : kPuzzleTokens) {
+        if (contains_word_icase(internal_name, tok) || contains_word_icase(display_name, tok)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool is_merchant_npc(std::string_view internal_name, std::string_view display_name) noexcept {
     static constexpr std::string_view kMerchantTokens[] = {
         "merchant", "vendor", "shop", "shopkeeper", "trader", "blacksmith", "alchemist",
@@ -1085,6 +1234,29 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
         add_unique("animal");
         add_unique("wildlife");
     }
+    if (contains_word_icase(text, "power") || contains_word_icase(text, "fuel") ||
+        contains_word_icase(text, "battery") || contains_word_icase(text, "kiln") ||
+        contains_word_icase(text, "generator") || contains_word_icase(text, "repair") ||
+        contains_word_icase(text, "ignite") || contains_word_icase(text, "energy") ||
+        contains_word_icase(text, "core") || contains_word_icase(text, "coil") ||
+        contains_word_icase(text, "tokamak") || contains_word_icase(text, "switch") ||
+        contains_word_icase(text, "mechanism") || contains_word_icase(text, "energie") ||
+        contains_word_icase(text, "batterie") || contains_word_icase(text, "brennstoff") ||
+        contains_word_icase(text, "reparatur") || contains_word_icase(text, "ofen")) {
+        add_unique("battery");
+        add_unique("kuku");
+        add_unique("power");
+        add_unique("fuel");
+        add_unique("kiln");
+        add_unique("generator");
+        add_unique("core");
+        add_unique("coil");
+        add_unique("tokamak");
+        add_unique("switch");
+        add_unique("lamp");
+        add_unique("cube");
+        add_unique("transmitter");
+    }
 }
 
 std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german) {
@@ -1139,6 +1311,12 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
             out.matched = true;
             out.kind = NearbyTargetKind::Gatherable;
             out.matched_for = drop_str;
+            return out;
+        }
+        if (is_puzzle_or_quest_gimmick(internal_name, display_name)) {
+            out.matched = true;
+            out.kind = NearbyTargetKind::Gatherable;
+            out.matched_for = german ? "Raetsel / Energiequelle" : "Puzzle / Power Source";
             return out;
         }
         if (is_crop_or_gather_resource(internal_name, display_name)) {

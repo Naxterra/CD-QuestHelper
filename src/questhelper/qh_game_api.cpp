@@ -2102,8 +2102,14 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                     bool added_now = false;
                     bool used_fallback = false;
                     if (!e.mirrored_on_wm) {
-                        // Never hijack or modify an engine-placed World Map icon that already exists.
+                        // Never hijack ownership of an engine-placed World Map icon that already exists.
+                        // For puzzle/power gimmicks (+0x38=0, +0x3E=0xFFFF, e.g. GimmickKuKuBattery 0x0149),
+                        // still enable WorldMapIcon+0x2A8 so the engine's icon renders visibly on the World Map.
                         if (seh_call_find_map_icon(orig_find, self, e.texture_id, &e.key, e.uid) != nullptr) {
+                            if (is_puzzle_gimmick_minimap_texture(e.texture_id)) {
+                                seh_verify_and_enable_mirrored_world_map_icon(
+                                    orig_find, self, e.texture_id, &e.key, e.uid);
+                            }
                             continue;
                         }
                         verified = try_add_mirrored_world_map_icon_with_fallback(
@@ -2204,14 +2210,21 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     bool is_mirrored_hover = false;
     uint32_t matched_uid = 0u;
     if (is_mirrorable_minimap_texture(hov_tex)) {
-        std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-        for (const auto& e : g_mirrored_icons) {
-            if (e.mirrored_on_wm && e.texture_id == hov_tex &&
-                ui_map_keys_equal(e.key, hov_key) && e.uid == hov_uid) {
-                is_mirrored_hover = true;
-                matched_uid = e.uid;
-                break;
+        {
+            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+            for (const auto& e : g_mirrored_icons) {
+                if (e.mirrored_on_wm && e.texture_id == hov_tex &&
+                    ui_map_keys_equal(e.key, hov_key) && e.uid == hov_uid) {
+                    is_mirrored_hover = true;
+                    matched_uid = e.uid;
+                    break;
+                }
             }
+        }
+        // Puzzle gimmicks (+0x38=0, +0x3E=0xFFFF) have no native World Map tooltip even when engine-placed.
+        if (!is_mirrored_hover && is_puzzle_gimmick_minimap_texture(hov_tex)) {
+            is_mirrored_hover = true;
+            matched_uid = hov_uid;
         }
     }
 
@@ -5610,6 +5623,29 @@ bool QuestGameBridge::capture_quest_snapshot(
                 std::vector<std::string> tokens;
                 std::vector<uint16_t> req_item_idxs;
                 std::string label;
+                bool whole_word_only = false;
+            };
+            auto filter_prose_stopwords = [](std::vector<std::string>& toks) {
+                static constexpr std::string_view kStop[] = {
+                    "the", "and", "for", "with", "from", "into", "that", "this", "have", "has",
+                    "are", "was", "were", "can", "will", "not", "but", "out", "all", "one",
+                    "two", "three", "use", "get", "man", "old", "new", "find", "talk", "help",
+                    "locate", "check", "investigate", "speak", "return", "complete", "broken",
+                    "scattered", "load", "near", "around", "about", "there", "their", "your",
+                    "you", "him", "her", "them", "they", "who", "what", "where", "when",
+                    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem",
+                    "mit", "aus", "und", "fuer", "von", "zum", "zur", "bei", "nach", "ueber",
+                    "finde", "sprich", "rede", "hilf", "untersuche", "kehre",
+                };
+                toks.erase(std::remove_if(toks.begin(), toks.end(), [&](const std::string& t) {
+                    if (t.size() < 4u) return true;
+                    for (std::string_view sw : kStop) {
+                        if (t.size() == sw.size() && contains_icase(t, sw)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }), toks.end());
             };
             std::vector<SearchCriterion> criteria;
             const bool manual_query = !nearby_search_query.empty();
@@ -5660,18 +5696,41 @@ bool QuestGameBridge::capture_quest_snapshot(
                     if (!step.coord.stage_name.empty() && seen_labels.insert(step.coord.stage_name).second) {
                         SearchCriterion c{};
                         c.tokens = tokenize_identifier(step.coord.stage_name);
+                        expand_search_synonyms(step.coord.stage_name, c.tokens);
                         c.label = step.coord.stage_name;
                         if (!c.tokens.empty()) {
                             criteria.push_back(std::move(c));
                         }
                     }
+                    if (step.status != StepStatus::Completed && !step.objective_text.empty() &&
+                        seen_labels.insert(step.objective_text).second) {
+                        SearchCriterion c{};
+                        c.tokens = tokenize_identifier(step.objective_text);
+                        filter_prose_stopwords(c.tokens);
+                        expand_search_synonyms(step.objective_text, c.tokens);
+                        c.label = step.objective_text;
+                        c.whole_word_only = true;
+                        if (!c.tokens.empty()) {
+                            criteria.push_back(std::move(c));
+                        }
+                    }
                 }
-                auto mtoks = tokenize_identifier(focus_entry_ptr->internal_name);
-                if (!mtoks.empty()) {
+                {
                     SearchCriterion c{};
-                    c.tokens = std::move(mtoks);
+                    c.tokens = tokenize_identifier(focus_entry_ptr->internal_name);
+                    auto title_toks = tokenize_identifier(focus_entry_ptr->title);
+                    filter_prose_stopwords(title_toks);
+                    for (auto& t : title_toks) c.tokens.push_back(std::move(t));
+                    auto desc_toks = tokenize_identifier(focus_entry_ptr->description);
+                    filter_prose_stopwords(desc_toks);
+                    for (auto& t : desc_toks) c.tokens.push_back(std::move(t));
+                    expand_search_synonyms(focus_entry_ptr->title, c.tokens);
+                    expand_search_synonyms(focus_entry_ptr->description, c.tokens);
                     c.label = focus_entry_ptr->title;
-                    criteria.push_back(std::move(c));
+                    c.whole_word_only = true;
+                    if (!c.tokens.empty()) {
+                        criteria.push_back(std::move(c));
+                    }
                 }
             } else {
                 out_snapshot.nearby_filter_label.clear();
@@ -5849,7 +5908,10 @@ bool QuestGameBridge::capture_quest_snapshot(
                             if (tok.size() < min_tok_len) continue;
                             for (uint16_t didx : eff_drop_idxs) {
                                 const auto& iname = get_cached_item_name(didx);
-                                if (contains_icase(iname.display_name, tok) || contains_icase(iname.internal_name, tok)) {
+                                const bool hit = crit.whole_word_only
+                                    ? (contains_word_icase(iname.display_name, tok) || contains_word_icase(iname.internal_name, tok))
+                                    : (contains_icase(iname.display_name, tok) || contains_icase(iname.internal_name, tok));
+                                if (hit) {
                                     const std::string& lbl = iname.display_name.empty() ? crit.label : iname.display_name;
                                     matched_for = (de ? "Beute: " : "Drops: ") + lbl;
                                     break;
@@ -5861,8 +5923,10 @@ bool QuestGameBridge::capture_quest_snapshot(
 
                         // 3. Token match against actor display & internal names (including expanded synonyms).
                         for (const auto& tok : crit.tokens) {
-                            if (tok.size() >= min_tok_len &&
-                                (contains_icase(display_name, tok) || contains_icase(internal_name, tok))) {
+                            const bool hit = (tok.size() >= min_tok_len) && (crit.whole_word_only
+                                ? (contains_word_icase(display_name, tok) || contains_word_icase(internal_name, tok))
+                                : (contains_icase(display_name, tok) || contains_icase(internal_name, tok)));
+                            if (hit) {
                                 matched_for = crit.label;
                                 if (!drop_display_names.empty()) {
                                     matched_for += "  (" + format_drop_summary(drop_display_names, de) + ")";
@@ -5871,6 +5935,28 @@ bool QuestGameBridge::capture_quest_snapshot(
                             }
                         }
                         if (!matched_for.empty()) break;
+                    }
+                    // When focused on a quest, also surface nearby active puzzle/power gimmicks
+                    // (e.g. GimmickKuKuBattery, Tesla coils, lamp cores, switches) within 250 m of
+                    // the player or any active step coordinate so puzzle objectives are never missed.
+                    if (matched_for.empty() && focus_entry_ptr != nullptr && !manual_query &&
+                        is_gimmick && !drops.is_housing &&
+                        is_puzzle_or_quest_gimmick(internal_name, display_name)) {
+                        bool near_quest_area = (dist <= 250.0f);
+                        if (!near_quest_area) {
+                            for (const auto& step : focus_entry_ptr->steps) {
+                                if (step.status != StepStatus::Completed && step.coord.valid &&
+                                    horizontal_distance(step.coord.x, step.coord.z, a.x, a.z) <= 250.0f) {
+                                    near_quest_area = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (near_quest_area) {
+                            matched_for = de ? "Quest-Raetselobjekt" : "Quest Puzzle Object";
+                            resolved_kind = NearbyTargetKind::Gatherable;
+                            have_resolved_kind = true;
+                        }
                     }
                 }
 
