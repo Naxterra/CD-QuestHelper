@@ -6,8 +6,8 @@
 
 namespace nax::qh {
 
-inline constexpr const char* kQuestHelperVersionA = "v1.3.7";
-inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.3.7";
+inline constexpr const char* kQuestHelperVersionA = "v1.3.8";
+inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.3.8";
 
 enum class UiLanguage : uint8_t {
     English = 0,
