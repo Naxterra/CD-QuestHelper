@@ -1455,35 +1455,75 @@ bool match_dynamic_quest_landmark(
         matched = find_best_in_text(quest_desc);
     }
     if (!matched && !stage_name.empty()) {
-        // Fallback: match the trailing location token of Node_<Region>_<Name> against the dynamic stage identifier.
-        const std::vector<std::string> stage_toks = tokenize_identifier(stage_name);
+        // Fallback: match underscore-delimited stage segments (preserving CamelCase like
+        // "ScholastoneInstitute" or "LioncrestManor") against both Node_<Region>_<Tail>
+        // and space-stripped localized landmark names.
+        std::vector<std::string_view> stage_segs;
+        size_t pos = 0;
+        while (pos < stage_name.size()) {
+            const size_t us = stage_name.find('_', pos);
+            const size_t end = (us == std::string_view::npos) ? stage_name.size() : us;
+            if (end > pos) {
+                stage_segs.push_back(stage_name.substr(pos, end - pos));
+            }
+            if (us == std::string_view::npos) {
+                break;
+            }
+            pos = us + 1u;
+        }
+
+        auto strip_spaces_lower = [](std::string_view s) -> std::string {
+            std::string out;
+            out.reserve(s.size());
+            for (char ch : s) {
+                const unsigned char uch = static_cast<unsigned char>(ch);
+                if (std::isalnum(uch)) {
+                    out.push_back(static_cast<char>(std::tolower(uch)));
+                }
+            }
+            return out;
+        };
+
         const NamedLandmarkEntry* best = nullptr;
         size_t best_len = 0;
         for (const auto& lm : landmarks) {
-            if (!is_coord_nonzero(lm.x, lm.y, lm.z) || lm.internal_id.empty()) {
+            if (!is_coord_nonzero(lm.x, lm.y, lm.z)) {
                 continue;
             }
-            // Strip leading "Node_" and optional 3-letter region prefix like "Her_".
-            std::string_view tail = lm.internal_id;
-            if (tail.size() > 5u && tail.substr(0, 5) == "Node_") {
-                tail.remove_prefix(5);
-                const size_t us = tail.find('_');
-                if (us != std::string_view::npos && us <= 4u && us + 1u < tail.size()) {
-                    tail.remove_prefix(us + 1u);
-                }
-            }
-            if (tail.size() < 5u) {
-                continue;
-            }
-            for (const auto& st : stage_toks) {
-                if (st.size() >= 5u && contains_word_icase(tail, st) && st.size() == tail.size()) {
-                    if (tail.size() > best_len) {
-                        best = &lm;
-                        best_len = tail.size();
+            std::string cand_tail;
+            if (!lm.internal_id.empty()) {
+                std::string_view tail = lm.internal_id;
+                if (tail.size() > 5u && tail.substr(0, 5) == "Node_") {
+                    tail.remove_prefix(5);
+                    const size_t us = tail.find('_');
+                    if (us != std::string_view::npos && us <= 4u && us + 1u < tail.size()) {
+                        tail.remove_prefix(us + 1u);
                     }
-                    break;
                 }
+                cand_tail = strip_spaces_lower(tail);
             }
+            const std::string cand_name = strip_spaces_lower(lm.name);
+
+            auto try_candidate = [&](const std::string& cand) {
+                if (cand.size() < 6u) {
+                    return;
+                }
+                for (const std::string_view seg : stage_segs) {
+                    if (seg.size() < cand.size()) {
+                        continue;
+                    }
+                    const std::string seg_low = strip_spaces_lower(seg);
+                    if (seg_low == cand || (cand.size() >= 7u && seg_low.rfind(cand, 0) == 0)) {
+                        if (cand.size() > best_len) {
+                            best = &lm;
+                            best_len = cand.size();
+                        }
+                        break;
+                    }
+                }
+            };
+            try_candidate(cand_tail);
+            try_candidate(cand_name);
         }
         matched = best;
     }

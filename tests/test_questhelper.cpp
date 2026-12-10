@@ -1000,6 +1000,8 @@ void dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely() 
     landmarks.push_back(NamedLandmarkEntry{-9800.0f, 590.0f, -3900.0f, "Hills", "Node_Her_Hills", WorldRegion::Hernand});
     landmarks.push_back(NamedLandmarkEntry{-9500.0f, 650.0f, -3500.0f, "Hills of No Return", "Node_Her_HillsOfNoReturn", WorldRegion::Hernand});
     landmarks.push_back(NamedLandmarkEntry{-11200.0f, 520.0f, -4900.0f, "Hellwood", "Node_Her_Hellwood", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-10600.0f, 580.0f, -4200.0f, "Scholastone Institute", "Node_Her_ScholastoneInstitute", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-10900.0f, 540.0f, -4500.0f, "Lioncrest Manor", "Node_Her_LioncrestManor", WorldRegion::Hernand});
     landmarks.push_back(NamedLandmarkEntry{-10000.0f, 600.0f, -4000.0f, "Art", "Node_Her_Art", WorldRegion::Hernand});
 
     // Tier 1: step title match ("Go to the Axiom Archive" -> Axiom Archive)
@@ -1015,11 +1017,21 @@ void dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely() 
     CHECK(match_dynamic_quest_landmark(landmarks, "Look into the rumor", "A Rumor at Hills of No Return", "", "", c2.stage_name, c2));
     CHECK(c2.valid && std::fabs(c2.x - (-9500.0f)) < 0.1f && c2.stage_name == "Landmark: Hills of No Return");
 
-    // Tier 4: dynamic stage token match ("HellwoodSlaveCamp_Block_CapturedSlave" -> Node_Her_Hellwood)
+    // Tier 4: dynamic stage CamelCase segment matches (HellwoodSlaveCamp, ScholastoneInstitute, LioncrestManor)
     ObjectiveCoord c3{};
     c3.stage_name = "HellwoodSlaveCamp_Block_CapturedSlave";
     CHECK(match_dynamic_quest_landmark(landmarks, "Rescue the captured slaves", "Remaining Chains", "", "", c3.stage_name, c3));
     CHECK(c3.valid && std::fabs(c3.x - (-11200.0f)) < 0.1f && c3.stage_name == "Landmark: Hellwood");
+
+    ObjectiveCoord c3b{};
+    c3b.stage_name = "ScholastoneInstitute_WeightOfKnowledge_Normal_Find_I";
+    CHECK(match_dynamic_quest_landmark(landmarks, "Talk to Amaris", "The Missing Forbidden Book", "", "", c3b.stage_name, c3b));
+    CHECK(c3b.valid && std::fabs(c3b.x - (-10600.0f)) < 0.1f && c3b.stage_name == "Landmark: Scholastone Institute");
+
+    ObjectiveCoord c3c{};
+    c3c.stage_name = "LioncrestManor_Alfonso_Normal_BindedGraham";
+    CHECK(match_dynamic_quest_landmark(landmarks, "Find Graham Alfonso", "Graham Alfonso", "", "", c3c.stage_name, c3c));
+    CHECK(c3c.valid && std::fabs(c3c.x - (-10900.0f)) < 0.1f && c3c.stage_name == "Landmark: Lioncrest Manor");
 
     // Short (<5 chars) or unrelated names must not false-positive
     ObjectiveCoord c4{};

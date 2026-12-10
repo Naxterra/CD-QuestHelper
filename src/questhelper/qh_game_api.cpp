@@ -1312,6 +1312,18 @@ void reset_all_ui_map_drawn_states() noexcept {
     }
 }
 
+struct PendingTpLock {
+    uint16_t texture_id = 0xFFFFu;
+    UiMapIconKey key{};
+    uint32_t uid = 0;
+    uint64_t queued_ms = 0;
+};
+constexpr size_t kMaxPendingTpLocks = 512;
+constexpr uint64_t kPendingTpLockTimeoutMs = 10000;
+std::mutex g_pending_tp_locks_mutex;
+std::vector<PendingTpLock> g_pending_tp_locks;
+std::atomic<uint32_t> g_async_tp_locks_succeeded{0};
+
 struct ClearTeleportableDiag {
     const char* reason = "ok";
     uint32_t lg = 0;
@@ -1992,6 +2004,63 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         return;
     }
 
+    // Lock any asynchronously created unenabled Abyss Nexus WorldMap icons BEFORE orig_upd
+    // processes hover or click input on this frame. Never hold g_pending_tp_locks_mutex across engine calls.
+    if (!g_server_shutdown.load(std::memory_order_acquire) &&
+        g_world_ready_atomic.load(std::memory_order_acquire)) {
+        std::vector<PendingTpLock> pending_locks;
+        {
+            std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+            if (!g_pending_tp_locks.empty()) {
+                pending_locks.swap(g_pending_tp_locks);
+            }
+        }
+        if (!pending_locks.empty()) {
+            const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
+            const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
+                slot, kUiMapVtableSlotRemoveIcon,
+                slot->orig_remove_icon.load(std::memory_order_acquire),
+                reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
+            const uint64_t now_ms = GetTickCount64();
+            std::vector<PendingTpLock> still_pending;
+            for (const auto& item : pending_locks) {
+                ClearTeleportableDiag diag{};
+                if (orig_find &&
+                    seh_clear_world_map_icon_teleportable(orig_find, self, item.texture_id, &item.key, item.uid, &diag)) {
+                    const uint32_t n = g_async_tp_locks_succeeded.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                    g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
+                    if (n == 1u) {
+                        nax::Logger::instance().info(
+                            "Locked asynchronously materialized unenabled WorldMap Abyss Nexus icon (lg=%u scene=%u tex=0x%04X isTeleportable=0).",
+                            item.key.lg_idx, item.key.scene_idx, static_cast<unsigned>(item.texture_id));
+                    }
+                } else if (std::strcmp(diag.reason, "find_null") == 0 &&
+                           now_ms >= item.queued_ms &&
+                           (now_ms - item.queued_ms) < kPendingTpLockTimeoutMs) {
+                    still_pending.push_back(item);
+                } else {
+                    if (orig_rem) {
+                        orig_rem(self, item.texture_id, &item.key, item.uid);
+                    }
+                    const uint32_t fails = g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                    if (fails <= 3u || (fails & 63u) == 0u) {
+                        nax::Logger::instance().warn(
+                            "Failed closed on deferred WorldMap Abyss Nexus icon (lg=%u scene=%u tex=0x%04X fails=%u reason=%s): removed to prevent fast travel.",
+                            item.key.lg_idx, item.key.scene_idx, static_cast<unsigned>(item.texture_id), fails, diag.reason);
+                    }
+                }
+            }
+            if (!still_pending.empty()) {
+                std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+                for (const auto& it : still_pending) {
+                    if (g_pending_tp_locks.size() < kMaxPendingTpLocks) {
+                        g_pending_tp_locks.push_back(it);
+                    }
+                }
+            }
+        }
+    }
+
     orig_upd(self, dt);
 
     if (g_server_shutdown.load(std::memory_order_acquire)) {
@@ -2490,6 +2559,13 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
         }
         if (locked) {
             g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
+        } else if (std::strcmp(diag.reason, "find_null") == 0 && key != nullptr) {
+            // WorldMap::addIcon may enqueue icon creation asynchronously (0x1013A50);
+            // defer the isTeleportable=0 lock to the UI-thread WorldMap::update hook (which still fails closed).
+            std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+            if (g_pending_tp_locks.size() < kMaxPendingTpLocks) {
+                g_pending_tp_locks.push_back(PendingTpLock{effective_tex, *key, uid_val, GetTickCount64()});
+            }
         } else {
             if (orig_rem && key != nullptr) {
                 orig_rem(self, effective_tex, key, uid_val);
@@ -5070,16 +5146,29 @@ void QuestGameBridge::build_landmark_cache_once() {
         }
         const std::string nname = read_pa_str(nnp);
         const auto it = node_loc_by_id.find(nname);
-        if (it == node_loc_by_id.end()) {
-            continue;
-        }
         NamedLandmarkEntry lm{};
         lm.x = nx;
         lm.y = ny;
         lm.z = nz;
-        lm.name = it->second;
         lm.internal_id = nname;
         lm.region = classify_region_from_identifier(nname);
+        if (it != node_loc_by_id.end()) {
+            lm.name = it->second;
+        } else {
+            // Keep NodeInfo rows that lack a Knowledge_Node_* entry by formatting their internal ID.
+            std::string_view tail = nname;
+            if (tail.size() > 5u && tail.substr(0, 5) == "Node_") {
+                tail.remove_prefix(5);
+                const size_t us = tail.find('_');
+                if (us != std::string_view::npos && us <= 4u && us + 1u < tail.size()) {
+                    tail.remove_prefix(us + 1u);
+                }
+            }
+            lm.name = format_friendly_gimmick_name(tail);
+            if (lm.name.empty()) {
+                continue;
+            }
+        }
         built.push_back(std::move(lm));
     }
 
