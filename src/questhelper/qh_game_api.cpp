@@ -2462,11 +2462,32 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
 
     // For unenabled Abyss Nexus pads on the World Map, explicitly clear WorldMapIcon+0x2A6
     // (isTeleportable = 0) so players can see and track missing pads without fast-traveling to them.
-    // Fail closed if clearing fails: immediately remove the icon so an unenabled pad is never left teleportable.
+    // If the disabled template name fails lookup in "WorldmapIcon" (find_null, as in v1.0.0.3999 where
+    // UIMapTextureInfo+0x3A became "MapIcon_Abyss_Ruins(Disabled)"), retry orig_add with the caller's
+    // native template_name ("MapIcon_Abyss_Ruins") while keeping effective_tex (0x0103/0x0104) and
+    // immediately locking WorldMapIcon+0x2A6 = 0. Fail closed if clearing still fails.
     if (lock_fast_travel && slot->is_world_map.load(std::memory_order_acquire)) {
         ClearTeleportableDiag diag{};
-        const bool locked = orig_find != nullptr &&
-                            seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val, &diag);
+        bool locked = orig_find != nullptr &&
+                      seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val, &diag);
+        if (!locked &&
+            orig_find != nullptr &&
+            std::strcmp(diag.reason, "find_null") == 0 &&
+            template_name != nullptr &&
+            forward_template_name != template_name) {
+            orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, template_name, a9, a10, a11);
+            diag = ClearTeleportableDiag{};
+            locked = seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val, &diag);
+            if (locked) {
+                static std::atomic<bool> s_logged_tpl_fallback{false};
+                if (!s_logged_tpl_fallback.exchange(true, std::memory_order_relaxed)) {
+                    nax::Logger::instance().info(
+                        "Unenabled WorldMap Abyss Nexus icons fell back to native template '%s' (tex=0x%04X, isTeleportable=0 locked).",
+                        template_name,
+                        static_cast<unsigned>(effective_tex));
+                }
+            }
+        }
         if (locked) {
             g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
         } else {
