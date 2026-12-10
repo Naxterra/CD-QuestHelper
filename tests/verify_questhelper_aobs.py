@@ -255,9 +255,11 @@ def run_all(exe_path: str) -> int:
         o_gim = find_unique(code, cva, "0F B7 53 48 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 E8 ?? ?? ?? ?? 48 8B 18 8B 40 08 48 8D 3C C3")
         assert_writable(rip_rel(code, cva, o_gim + 4, 3, 7), "g_gimmick_info_mgr")
 
-        # Verify loading-screen guard 1 (game_client+0x60 -> loading_mgr+0x254 in 1..24) and guard 2 (comps+0x1A0 -> tf+0x3DC).
+        # Verify loading-screen guard 1 (game_client+0x60 -> loading_mgr+0x254 in 1..24), guard 2 (comps+0x1A0 -> tf+0x3DC),
+        # and ClientQuestManager mission-state hash table base (+0x60 -> cnt +0x64, entries +0x78).
         assert bytes.fromhex("488B48600FB68154020000FEC83C17") in code, "loading_mgr+0x254 guard not found in code"
         assert bytes.fromhex("488B81A001000080B8DC03000000") in code, "self_transform+0x3DC guard not found in code"
+        assert bytes.fromhex("488D5660488D4B60") in code, "ClientQuestManager+0x60 copyFrom not found in code"
 
         o_chr = find_unique(code, cva, "8B D3 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 41 70 66 89 85 D0 01 00 00 B9 FF FF 00 00")
         assert_writable(rip_rel(code, cva, o_chr + 2, 3, 7), "g_char_info_mgr")

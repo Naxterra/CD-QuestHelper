@@ -781,8 +781,9 @@ bool seh_get_mission_table_header(const uint8_t* self_comps,
         if (!quest_comp) return false;
         const auto* cqm = *reinterpret_cast<const uint8_t* const*>(quest_comp + 0x18);
         if (!cqm) return false;
-        const uint32_t cnt = *reinterpret_cast<const uint32_t*>(cqm + 0x6C);
-        const auto* entries = *reinterpret_cast<const uint8_t* const* const*>(cqm + 0x80);
+        // ClientQuestManager mission-state hash table shifted from +0x68 (+0x6C/+0x80) to +0x60 (+0x64/+0x78) in v1.0.0.3999.
+        const uint32_t cnt = *reinterpret_cast<const uint32_t*>(cqm + 0x64);
+        const auto* entries = *reinterpret_cast<const uint8_t* const* const*>(cqm + 0x78);
         if (!entries || cnt == 0 || cnt > kMaxMissionRows) return false;
         out_entries = entries;
         out_cnt = cnt;
@@ -1308,6 +1309,26 @@ void reset_all_ui_map_drawn_states() noexcept {
         for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
             g_ui_map_slots[s].drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
         }
+    }
+}
+
+struct UiMapTexDiagFlags {
+    uint8_t f37 = 0;
+    uint8_t f38 = 0;
+    uint8_t f39 = 0;
+    uint16_t f3e = 0xFFFFu;
+};
+
+bool seh_read_ui_map_tex_diag_flags(const uint8_t* tinfo, UiMapTexDiagFlags& out) noexcept {
+    if (!tinfo) return false;
+    __try {
+        out.f37 = tinfo[0x37];
+        out.f38 = tinfo[0x38];
+        out.f39 = tinfo[0x39];
+        out.f3e = *reinterpret_cast<const uint16_t*>(tinfo + 0x3E);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -2484,6 +2505,30 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     static_cast<unsigned>(diag.tx),
                     static_cast<unsigned>(diag.is_lg),
                     static_cast<unsigned>(diag.is_tp));
+                if (fails == 1u) {
+                    InfoMgrView tm{};
+                    if (seh_get_info_mgr_view(g_server_syms.g_ui_map_tex_info_mgr, tm)) {
+                        for (uint16_t tid = 0x0100u; tid <= 0x0107u && tid < tm.count; ++tid) {
+                            uint32_t tkey = 0;
+                            const uint8_t* tname = nullptr;
+                            const uint8_t* tinfo = nullptr;
+                            if (seh_read_info_entry(tm, tid, tkey, tname, tinfo) && tinfo) {
+                                UiMapTexDiagFlags fl{};
+                                if (seh_read_ui_map_tex_diag_flags(tinfo, fl)) {
+                                    const std::string nm = read_pa_str(tname);
+                                    nax::Logger::instance().info(
+                                        "UIMapTex[0x%04X] name='%s' +0x37=%u +0x38=%u +0x39=%u +0x3E=0x%04X",
+                                        static_cast<unsigned>(tid),
+                                        nm.c_str(),
+                                        static_cast<unsigned>(fl.f37),
+                                        static_cast<unsigned>(fl.f38),
+                                        static_cast<unsigned>(fl.f39),
+                                        static_cast<unsigned>(fl.f3e));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
