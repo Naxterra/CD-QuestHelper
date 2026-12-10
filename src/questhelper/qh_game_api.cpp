@@ -666,10 +666,10 @@ bool seh_read_player_state(const ResolvedQuestSymbols& syms, RawPlayerState& out
         const auto* game_client = reinterpret_cast<const uint8_t*>(*syms.g_game_client);
         if (!game_client) return false;
 
-        // Loading screen guard 1: game_client + 0x60 -> +0x24C in 1..24.
+        // Loading screen guard 1: game_client + 0x60 -> +0x254 in 1..24 (shifted from +0x24C in v1.0.0.3999).
         const auto* loading_mgr = *reinterpret_cast<const uint8_t* const*>(game_client + 0x60);
         if (loading_mgr) {
-            const uint8_t load_state = loading_mgr[0x24C];
+            const uint8_t load_state = loading_mgr[0x254];
             if (static_cast<uint8_t>(load_state - 1u) <= 0x17u) {
                 return false;
             }
@@ -1311,18 +1311,31 @@ void reset_all_ui_map_drawn_states() noexcept {
     }
 }
 
+struct ClearTeleportableDiag {
+    const char* reason = "ok";
+    uint32_t lg = 0;
+    uint32_t sc = 0;
+    uint8_t ty = 0;
+    uint16_t tx = 0;
+    uint8_t is_lg = 0;
+    uint8_t is_tp = 0;
+};
+
 bool seh_clear_world_map_icon_teleportable(
     FnUiMapFindIcon find_fn,
     void* ui_map,
     uint16_t tex_id,
     const UiMapIconKey* key,
-    uint32_t uid_val) noexcept {
+    uint32_t uid_val,
+    ClearTeleportableDiag* out_diag = nullptr) noexcept {
     if (!find_fn || !ui_map || !key) {
+        if (out_diag) out_diag->reason = "null_arg";
         return false;
     }
     __try {
         void* icon_ptr = find_fn(ui_map, &tex_id, key, &uid_val);
         if (!icon_ptr) {
+            if (out_diag) out_diag->reason = "find_null";
             return false;
         }
         auto* icon = reinterpret_cast<uint8_t*>(icon_ptr);
@@ -1331,13 +1344,24 @@ bool seh_clear_world_map_icon_teleportable(
         const uint8_t ty = icon[kUiMapIconOffsetKey + 0x08];
         const uint16_t tx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
         const uint8_t is_lg = icon[kWorldMapIconOffsetIsLevelGimmick];
+        const uint8_t is_tp = icon[kWorldMapIconOffsetIsTeleportable];
+        if (out_diag) {
+            out_diag->lg = lg;
+            out_diag->sc = sc;
+            out_diag->ty = ty;
+            out_diag->tx = tx;
+            out_diag->is_lg = is_lg;
+            out_diag->is_tp = is_tp;
+        }
         if (lg != key->lg_idx || sc != key->scene_idx || ty != kMapIconTypeLevelGimmick ||
             tx != tex_id || is_lg != 1u) {
+            if (out_diag) out_diag->reason = "mismatch";
             return false;
         }
         icon[kWorldMapIconOffsetIsTeleportable] = 0u;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (out_diag) out_diag->reason = "seh";
         return false;
     }
 }
@@ -2433,8 +2457,9 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
     // (isTeleportable = 0) so players can see and track missing pads without fast-traveling to them.
     // Fail closed if clearing fails: immediately remove the icon so an unenabled pad is never left teleportable.
     if (lock_fast_travel && slot->is_world_map.load(std::memory_order_acquire)) {
+        ClearTeleportableDiag diag{};
         const bool locked = orig_find != nullptr &&
-                            seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val);
+                            seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val, &diag);
         if (locked) {
             g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
         } else {
@@ -2447,11 +2472,18 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
             const uint32_t fails = g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
             if (fails <= 3u || (fails & 63u) == 0u) {
                 nax::Logger::instance().warn(
-                    "Failed closed on unenabled WorldMap Abyss Nexus icon (lg=%u scene=%u tex=0x%04X fails=%u): removed to prevent fast travel.",
+                    "Failed closed on unenabled WorldMap Abyss Nexus icon (lg=%u scene=%u tex=0x%04X fails=%u reason=%s obs_lg=%u obs_sc=%u obs_ty=%u obs_tx=0x%04X is_lg=%u is_tp=%u): removed to prevent fast travel.",
                     key ? key->lg_idx : 0u,
                     key ? key->scene_idx : 0u,
                     static_cast<unsigned>(effective_tex),
-                    fails);
+                    fails,
+                    diag.reason,
+                    diag.lg,
+                    diag.sc,
+                    static_cast<unsigned>(diag.ty),
+                    static_cast<unsigned>(diag.tx),
+                    static_cast<unsigned>(diag.is_lg),
+                    static_cast<unsigned>(diag.is_tp));
             }
         }
     }
