@@ -1312,26 +1312,6 @@ void reset_all_ui_map_drawn_states() noexcept {
     }
 }
 
-struct UiMapTexDiagFlags {
-    uint8_t f37 = 0;
-    uint8_t f38 = 0;
-    uint8_t f39 = 0;
-    uint16_t f3e = 0xFFFFu;
-};
-
-bool seh_read_ui_map_tex_diag_flags(const uint8_t* tinfo, UiMapTexDiagFlags& out) noexcept {
-    if (!tinfo) return false;
-    __try {
-        out.f37 = tinfo[0x37];
-        out.f38 = tinfo[0x38];
-        out.f39 = tinfo[0x39];
-        out.f3e = *reinterpret_cast<const uint16_t*>(tinfo + 0x3E);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 struct ClearTeleportableDiag {
     const char* reason = "ok";
     uint32_t lg = 0;
@@ -1456,9 +1436,10 @@ bool seh_verify_and_enable_mirrored_world_map_icon(
     }
 }
 
-bool seh_resolve_minimap_icon_template_name(
+bool seh_resolve_map_icon_template_name(
     const ResolvedQuestSymbols& syms,
     uint16_t tex_id,
+    bool prefer_world_map,
     char* out_buf,
     size_t out_cap) noexcept {
     if (!out_buf || out_cap < 2) {
@@ -1479,7 +1460,13 @@ bool seh_resolve_minimap_icon_template_name(
         if (!seh_read_info_entry(tex_mgr, tex_id, tkey, tname, tinfo) || !tinfo) {
             return false;
         }
-        const uint16_t str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3A);
+        uint16_t str_idx = 0xFFFFu;
+        if (prefer_world_map) {
+            str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3E);
+        }
+        if (str_idx == 0xFFFFu) {
+            str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3A);
+        }
         if (str_idx == 0xFFFFu || str_idx >= str_tbl.count) {
             return false;
         }
@@ -1499,6 +1486,14 @@ bool seh_resolve_minimap_icon_template_name(
         out_buf[0] = '\0';
         return false;
     }
+}
+
+bool seh_resolve_minimap_icon_template_name(
+    const ResolvedQuestSymbols& syms,
+    uint16_t tex_id,
+    char* out_buf,
+    size_t out_cap) noexcept {
+    return seh_resolve_map_icon_template_name(syms, tex_id, false, out_buf, out_cap);
 }
 
 struct SeededMinimapIcon {
@@ -2337,6 +2332,7 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
     uint16_t effective_tex = 0xFFFFu;
     const uint16_t* forward_tex_ptr = texture_id;
     const char* forward_template_name = template_name;
+    char resolved_tp_tpl_buf[128] = {};
     bool has_post_drawn_state = false;
     bool lock_fast_travel = false;
     size_t post_row_idx = 0;
@@ -2370,7 +2366,13 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     effective_tex = dec.target_texture_id;
                     forward_tex_ptr = &effective_tex;
                     if (dec.target_template_name != nullptr) {
-                        forward_template_name = dec.target_template_name;
+                        const bool is_wm = slot->is_world_map.load(std::memory_order_acquire);
+                        if (seh_resolve_map_icon_template_name(
+                                g_server_syms, effective_tex, is_wm, resolved_tp_tpl_buf, sizeof(resolved_tp_tpl_buf))) {
+                            forward_template_name = resolved_tp_tpl_buf;
+                        } else {
+                            forward_template_name = dec.target_template_name;
+                        }
                     }
                     lock_fast_travel = !dec.allow_fast_travel;
                     if (row_idx < kMaxTrackedTeleporterPads) {
@@ -2506,28 +2508,11 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     static_cast<unsigned>(diag.is_lg),
                     static_cast<unsigned>(diag.is_tp));
                 if (fails == 1u) {
-                    InfoMgrView tm{};
-                    if (seh_get_info_mgr_view(g_server_syms.g_ui_map_tex_info_mgr, tm)) {
-                        for (uint16_t tid = 0x0100u; tid <= 0x0107u && tid < tm.count; ++tid) {
-                            uint32_t tkey = 0;
-                            const uint8_t* tname = nullptr;
-                            const uint8_t* tinfo = nullptr;
-                            if (seh_read_info_entry(tm, tid, tkey, tname, tinfo) && tinfo) {
-                                UiMapTexDiagFlags fl{};
-                                if (seh_read_ui_map_tex_diag_flags(tinfo, fl)) {
-                                    const std::string nm = read_pa_str(tname);
-                                    nax::Logger::instance().info(
-                                        "UIMapTex[0x%04X] name='%s' +0x37=%u +0x38=%u +0x39=%u +0x3E=0x%04X",
-                                        static_cast<unsigned>(tid),
-                                        nm.c_str(),
-                                        static_cast<unsigned>(fl.f37),
-                                        static_cast<unsigned>(fl.f38),
-                                        static_cast<unsigned>(fl.f39),
-                                        static_cast<unsigned>(fl.f3e));
-                                }
-                            }
-                        }
-                    }
+                    nax::Logger::instance().info(
+                        "Unenabled Abyss Nexus addIcon tpl='%s' orig_tpl='%s' uid=%u",
+                        forward_template_name ? forward_template_name : "<null>",
+                        template_name ? template_name : "<null>",
+                        uid_val);
                 }
             }
         }
