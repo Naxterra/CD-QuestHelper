@@ -1436,10 +1436,9 @@ bool seh_verify_and_enable_mirrored_world_map_icon(
     }
 }
 
-bool seh_resolve_map_icon_template_name(
+bool seh_resolve_minimap_icon_template_name(
     const ResolvedQuestSymbols& syms,
     uint16_t tex_id,
-    bool prefer_world_map,
     char* out_buf,
     size_t out_cap) noexcept {
     if (!out_buf || out_cap < 2) {
@@ -1460,13 +1459,7 @@ bool seh_resolve_map_icon_template_name(
         if (!seh_read_info_entry(tex_mgr, tex_id, tkey, tname, tinfo) || !tinfo) {
             return false;
         }
-        uint16_t str_idx = 0xFFFFu;
-        if (prefer_world_map) {
-            str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3E);
-        }
-        if (str_idx == 0xFFFFu) {
-            str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3A);
-        }
+        const uint16_t str_idx = *reinterpret_cast<const uint16_t*>(tinfo + 0x3A);
         if (str_idx == 0xFFFFu || str_idx >= str_tbl.count) {
             return false;
         }
@@ -1486,14 +1479,6 @@ bool seh_resolve_map_icon_template_name(
         out_buf[0] = '\0';
         return false;
     }
-}
-
-bool seh_resolve_minimap_icon_template_name(
-    const ResolvedQuestSymbols& syms,
-    uint16_t tex_id,
-    char* out_buf,
-    size_t out_cap) noexcept {
-    return seh_resolve_map_icon_template_name(syms, tex_id, false, out_buf, out_cap);
 }
 
 struct SeededMinimapIcon {
@@ -2366,9 +2351,8 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     effective_tex = dec.target_texture_id;
                     forward_tex_ptr = &effective_tex;
                     if (dec.target_template_name != nullptr) {
-                        const bool is_wm = slot->is_world_map.load(std::memory_order_acquire);
-                        if (seh_resolve_map_icon_template_name(
-                                g_server_syms, effective_tex, is_wm, resolved_tp_tpl_buf, sizeof(resolved_tp_tpl_buf))) {
+                        if (seh_resolve_minimap_icon_template_name(
+                                g_server_syms, effective_tex, resolved_tp_tpl_buf, sizeof(resolved_tp_tpl_buf))) {
                             forward_template_name = resolved_tp_tpl_buf;
                         } else {
                             forward_template_name = dec.target_template_name;
