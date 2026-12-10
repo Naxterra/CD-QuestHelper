@@ -167,6 +167,9 @@ public:
     // Must be called on the BlackSpace simulation thread.
     bool update_world_readiness(uint64_t now_ms, bool& out_world_ready) noexcept;
 
+    // Lightweight background map filter/icon sync when the overlay is closed (no quest/actor scan).
+    void sync_background_map_state(const QuestHelperConfig& cfg);
+
     // Capture full active quest list + optional nearby world resource/target matches for focus quest or query.
     bool capture_quest_snapshot(
         const QuestHelperConfig& cfg,

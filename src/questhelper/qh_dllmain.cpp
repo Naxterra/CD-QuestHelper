@@ -29,9 +29,11 @@ nax::qh::QuestGameBridge g_bridge{};
 nax::qh::QuestOverlay g_overlay{};
 
 uint64_t g_last_snapshot_ms = 0;
+uint64_t g_last_bg_map_sync_ms = 0;
 uint64_t g_last_reload_check_ms = 0;
 bool g_in_tick = false;
 bool g_was_world_ready = false;
+bool g_was_overlay_open = false;
 
 uint32_t g_last_focus_key = 0;
 std::string g_last_nearby_query;
@@ -187,6 +189,7 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
                          (g_cfg.reveal_teleporters_on_map != prev_reveal_map_teleporters) ||
                          (g_cfg.show_minimap_icons_on_world_map != prev_mirror_minimap_icons) ||
                          (g_cfg.language != prev_language);
+    bool opening_overlay = false;
     const bool hotkeys_allowed = is_current_process_foreground() &&
                                  !g_overlay.is_hotkey_capture_active(now_ms) &&
                                  !g_overlay.is_search_focused();
@@ -198,6 +201,7 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
                 nax::play_ui_sound_async(opening ? nax::UiSoundKind::MenuOpen : nax::UiSoundKind::MenuClose);
             }
             if (opening) {
+                opening_overlay = true;
                 force_refresh = true;
             }
         }
@@ -229,6 +233,7 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
         if (g_was_world_ready) {
             g_was_world_ready = false;
             g_last_snapshot_ms = 0;
+            g_last_bg_map_sync_ms = 0;
             g_overlay.try_clear_for_unload();
         }
         return;
@@ -248,17 +253,25 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
         }
     }
 
-    // 6. Refresh quest + nearby resource snapshot when visible (every 1000ms or immediately on request).
-    const bool overlay_open = g_overlay.is_visible();
-    const uint64_t interval_ms = overlay_open ? 1000u : 5000u;
-    if (force_refresh || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= interval_ms) {
-        g_last_snapshot_ms = now_ms;
-        g_overlay.try_get_scan_focus(g_last_focus_key, g_last_nearby_query);
+    // 6. Refresh full quest + nearby resource snapshot only while the overlay is open (every 1000ms or on request).
+    //    While the overlay is closed, run only lightweight World Map / Minimap filter and teleporter icon sync every 5000ms.
+    const bool overlay_open = g_overlay.is_visible() || opening_overlay;
+    const bool just_opened = overlay_open && !g_was_overlay_open;
+    g_was_overlay_open = overlay_open;
+    if (overlay_open) {
+        if (force_refresh || just_opened || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= 1000u) {
+            g_last_snapshot_ms = now_ms;
+            g_last_bg_map_sync_ms = now_ms;
+            g_overlay.try_get_scan_focus(g_last_focus_key, g_last_nearby_query);
 
-        nax::qh::QuestWorldSnapshot snap{};
-        if (g_bridge.capture_quest_snapshot(g_cfg, now_ms, g_last_focus_key, g_last_nearby_query, snap)) {
-            g_overlay.try_publish_snapshot(snap);
+            nax::qh::QuestWorldSnapshot snap{};
+            if (g_bridge.capture_quest_snapshot(g_cfg, now_ms, g_last_focus_key, g_last_nearby_query, snap)) {
+                g_overlay.try_publish_snapshot(snap);
+            }
         }
+    } else if (force_refresh || g_last_bg_map_sync_ms == 0 || (now_ms - g_last_bg_map_sync_ms) >= 5000u) {
+        g_last_bg_map_sync_ms = now_ms;
+        g_bridge.sync_background_map_state(g_cfg);
     }
 }
 

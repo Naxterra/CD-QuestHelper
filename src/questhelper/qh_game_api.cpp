@@ -5366,6 +5366,14 @@ void QuestGameBridge::build_teleporter_cache_once() {
     }
 }
 
+void QuestGameBridge::sync_background_map_state(const QuestHelperConfig& cfg) {
+    ensure_ui_map_vtable_hooks();
+    set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language == UiLanguage::German);
+    apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
+    sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
+    sync_mirrored_minimap_icons(cfg.show_minimap_icons_on_world_map);
+}
+
 bool QuestGameBridge::capture_quest_snapshot(
     const QuestHelperConfig& cfg,
     uint64_t now_ms,
