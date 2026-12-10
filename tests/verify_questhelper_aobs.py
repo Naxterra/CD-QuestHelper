@@ -129,7 +129,7 @@ def run_all(exe_path: str) -> int:
         o_ds = find_unique(code, cva, "FE 74 4F 0F B7 17 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B 05 ?? ?? ?? ?? 48 85 C0")
         assert_writable(rip_rel(code, cva, o_ds + 6, 3, 7), "g_dropset_info_mgr")
 
-        o_npc = find_unique(code, cva, "7C 24 70 E9 40 05 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F")
+        o_npc = find_unique(code, cva, "7C 24 70 E9 ?? ?? 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F")
         assert_writable(rip_rel(code, cva, o_npc + 8, 3, 7), "g_npc_info_mgr")
 
         o_kn = find_unique(code, cva, "0F B7 97 88 01 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B 0D ?? ?? ?? ?? 48 85 C0 4C 0F 45 C8")
@@ -138,7 +138,7 @@ def run_all(exe_path: str) -> int:
         o_kg = find_unique(code, cva, "0F B7 56 0E 41 3B D6 74 35 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F")
         assert_writable(rip_rel(code, cva, o_kg + 9, 3, 7), "g_knowledge_group_info_mgr")
 
-        o_lg = find_unique(code, cva, "0F 84 42 04 00 00 8B D6 48 8B 0D ?? ?? ?? ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85")
+        o_lg = find_unique(code, cva, "0F 84 ?? ?? 00 00 8B D6 48 8B 0D ?? ?? ?? ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85")
         assert_writable(rip_rel(code, cva, o_lg + 8, 3, 7), "g_level_gimmick_info_mgr")
 
         o_wm = find_unique(code, cva, "4C 8B 08 B9 FB 01 00 00 48 8B 05 ?? ?? ?? ?? 46 38 24 09 48 0F 45 05 ?? ?? ?? ?? 4C 8B 48 40")
@@ -171,10 +171,10 @@ def run_all(exe_path: str) -> int:
         )
         assert_in_code(cva + o_wm_find, "worldmap_find_icon_discriminator")
 
-        # v1.3.0: WorldMap CharacterTooltip position/show, tooltip mode, rich-text setter, unhide class, and map texture/string tables.
+        # v1.3.0 / v1.0.0.3999: WorldMap CharacterTooltip position/show (+0x5F0), tooltip mode, rich-text setter, unhide class, and map texture/string tables.
         o_wm_tt = find_unique(
             code, cva,
-            "48 8B 8E E8 05 00 00 66 44 89 B9 D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 E8 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??"
+            "48 8B 8E F0 05 00 00 66 44 89 ?? D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 F0 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??"
         )
         assert_in_code(rip_rel(code, cva, o_wm_tt + 0x2C, 1, 5), "fn_wm_position_show_tooltip")
         assert_in_code(rip_rel(code, cva, o_wm_tt + 0x36, 1, 5), "fn_wm_set_tooltip_mode")
@@ -194,15 +194,15 @@ def run_all(exe_path: str) -> int:
 
         o_tex_str = find_unique(
             code, cva,
-            "B8 FF FF 00 00 41 8B D7 66 39 41 3E 48 8B 0D ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 51 3A 48 8B 0D ?? ?? ?? ??"
+            "41 8B D7 66 39 ?? 3E 48 8B 0D ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 51 3A 48 8B 0D ?? ?? ?? ??"
         )
-        assert_writable(rip_rel(code, cva, o_tex_str + 0x0C, 3, 7), "g_ui_map_tex_info_mgr")
-        assert_writable(rip_rel(code, cva, o_tex_str + 0x30, 3, 7), "g_ui_string_table")
+        assert_writable(rip_rel(code, cva, o_tex_str + 0x07, 3, 7), "g_ui_map_tex_info_mgr")
+        assert_writable(rip_rel(code, cva, o_tex_str + 0x2B, 3, 7), "g_ui_string_table")
 
         # Verify WorldMapIcon+0x2A8 receives UIMapTextureInfo+0x38 (showOnWorldMap) during icon init.
         o_wm_vis = find_unique(
             code, cva,
-            "0F B6 41 38 88 87 A8 02 00 00 0F B7 97 DE 00 00 00"
+            "0F B6 41 38 88 ?? A8 02 00 00 0F B7 ?? DE 00 00 00"
         )
         assert_in_code(cva + o_wm_vis, "worldmap_icon_is_worldmap_visible_offset_0x2A8")
 
@@ -230,7 +230,7 @@ def run_all(exe_path: str) -> int:
         o_gc = find_unique(code, cva, "48 8B 05 ?? ?? ?? ?? 48 8B 88 C8 00 00 00 48 8B 01 48 8D 4D 80 48 89 4C 24 70 C7 44 24 78 00 00 00 00")
         assert_writable(rip_rel(code, cva, o_gc, 3, 7), "g_game_client")
 
-        o_cn = find_unique(code, cva, "B9 B6 0B 00 00 66 89 4D 90 88 45 92")
+        o_cn = find_unique(code, cva, "B9 14 0B 00 00 66 89 4D 90 88 45 92 0F B7 45 93 66 83 C0 05 48 8B 0D ?? ?? ?? ?? 80 B9 12 01 00 00 00")
         assert_writable(rip_rel(code, cva, o_cn + 0x14, 3, 7), "g_client_net")
 
         o_80e = find_unique(code, cva, "41 BC 0E 08 00 00 66 44 89 65 AF C6 45 B1 FF 44 88 7D B2 48 8B 43 08 8B 48 60 89 4D B3 66 C7 45 B7 01 01 C6 45 B9 00")
@@ -249,7 +249,7 @@ def run_all(exe_path: str) -> int:
         assert code[o_sam + 0xEA : o_sam + 0xED] == bytes.fromhex("48 8D 05")
         assert code[o_sam + 0xF9] == 0xE8
 
-        o_item = find_unique(code, cva, "0F B7 51 08 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 C0 48 0F 45 D0 39 5A 78")
+        o_item = find_unique(code, cva, "0F B7 51 08 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 C0 48 0F 45 D0 39 5A 7C")
         assert_writable(rip_rel(code, cva, o_item + 4, 3, 7), "g_item_info_mgr")
 
         o_gim = find_unique(code, cva, "0F B7 53 48 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 E8 ?? ?? ?? ?? 48 8B 18 8B 40 08 48 8D 3C C3")

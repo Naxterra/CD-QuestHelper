@@ -64,7 +64,7 @@ constexpr float kMirroredIconWorldMapMaxScale = 1.0f;
 constexpr size_t kUiMapRootOffsetActorIconCount = 0x1BC;       // Live actor-icon node count in UIMapManager+0x1D0
 constexpr size_t kUiMapRootOffsetActorIconNodes = 0x1D0;       // Live actor-icon node array in UIMapManager
 constexpr size_t kWorldMapOffsetHoveredIcon = 0x5D0;
-constexpr size_t kWorldMapOffsetCharTooltip = 0x5E8;
+constexpr size_t kWorldMapOffsetCharTooltip = 0x5F0;
 constexpr size_t kWorldMapOffsetIsOpen = 0xB39;
 constexpr size_t kCharTooltipOffsetDirty = 0xC8;
 constexpr size_t kCharTooltipOffsetNameId = 0xD0;
@@ -3771,8 +3771,10 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         resolve_global("g_game_client", off, kMovRaxRip, 3, syms_.g_game_client);
     }
 
-    // 2. g_client_net (0x73F0D30)
-    if (find_unique_pat("g_client_net", "B9 B6 0B 00 00 66 89 4D 90 88 45 92", off)) {
+    // 2. g_client_net (v1.0.0.3999: 0x70A64D0)
+    if (find_unique_pat("g_client_net",
+            "B9 14 0B 00 00 66 89 4D 90 88 45 92 0F B7 45 93 66 83 C0 05 48 8B 0D ?? ?? ?? ?? 80 B9 12 01 00 00 00",
+            off)) {
         resolve_global("g_client_net", off + 0x14, kMovRcxRip, 3, syms_.g_client_net);
     }
 
@@ -3847,9 +3849,9 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         resolve_global("g_stage_info_mgr", off + 8, kMovRcxRip, 3, syms_.g_stage_info_mgr);
     }
 
-    // 10. g_item_info_mgr (0x73F21D8)
+    // 10. g_item_info_mgr (v1.0.0.3999: 0x70A70B0)
     if (find_unique_pat("g_item_info_mgr",
-            "0F B7 51 08 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 C0 48 0F 45 D0 39 5A 78",
+            "0F B7 51 08 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 C0 48 0F 45 D0 39 5A 7C",
             off)) {
         resolve_global("g_item_info_mgr", off + 4, kMovRcxRip, 3, syms_.g_item_info_mgr);
     }
@@ -3875,9 +3877,9 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         resolve_global("g_character_info_mgr", off + 2, kMovRcxRip, 3, syms_.g_character_info_mgr);
     }
 
-    // 14. g_npc_info_mgr (0x73FA5E0)
+    // 14. g_npc_info_mgr (v1.0.0.3999: 0x70AFD70)
     if (find_unique_pat("g_npc_info_mgr",
-            "7C 24 70 E9 40 05 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F",
+            "7C 24 70 E9 ?? ?? 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F",
             off)) {
         resolve_global("g_npc_info_mgr", off + 8, kMovRcxRip, 3, syms_.g_npc_info_mgr);
     }
@@ -3912,7 +3914,7 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
 
     // 19. g_level_gimmick_info_mgr (Visione_Chip / Visione_Chip_Sector world placements)
     if (find_unique_pat("g_level_gimmick_info_mgr",
-            "0F 84 42 04 00 00 8B D6 48 8B 0D ?? ?? ?? ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85",
+            "0F 84 ?? ?? 00 00 8B D6 48 8B 0D ?? ?? ?? ?? C5 F8 77 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85",
             off)) {
         resolve_global("g_level_gimmick_info_mgr", off + 8, kMovRcxRip, 3, syms_.g_level_gimmick_info_mgr);
     }
@@ -3958,9 +3960,9 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         syms_.fn_update_lg_map_icon = srdata.base_va + off;
     }
 
-    // 25. WorldMap CharacterTooltip position/show & tooltip-mode helpers (0x00FF38BE)
+    // 25. WorldMap CharacterTooltip position/show & tooltip-mode helpers (v1.0.0.3999: 0x100FE22)
     if (find_unique_pat("wm_char_tooltip_show",
-            "48 8B 8E E8 05 00 00 66 44 89 B9 D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 E8 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??",
+            "48 8B 8E F0 05 00 00 66 44 89 ?? D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 F0 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??",
             off)) {
         resolve_call("fn_wm_position_show_tooltip", off + 0x2C, syms_.fn_wm_position_show_tooltip);
         resolve_call("fn_wm_set_tooltip_mode", off + 0x36, syms_.fn_wm_set_tooltip_mode);
@@ -3990,12 +3992,12 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         resolve_call("fn_ui_remove_class", off + 0x12, syms_.fn_ui_remove_class);
     }
 
-    // 28. g_ui_map_tex_info_mgr & g_ui_string_table (0x00FD3AB0)
+    // 28. g_ui_map_tex_info_mgr & g_ui_string_table (v1.0.0.3999: 0x00FF00C6)
     if (find_unique_pat("ui_map_tex_and_string_table",
-            "B8 FF FF 00 00 41 8B D7 66 39 41 3E 48 8B 0D ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 51 3A 48 8B 0D ?? ?? ?? ??",
+            "41 8B D7 66 39 ?? 3E 48 8B 0D ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 51 3A 48 8B 0D ?? ?? ?? ??",
             off)) {
-        resolve_global("g_ui_map_tex_info_mgr", off + 0x0C, kMovRcxRip, 3, syms_.g_ui_map_tex_info_mgr);
-        resolve_global("g_ui_string_table", off + 0x30, kMovRcxRip, 3, syms_.g_ui_string_table);
+        resolve_global("g_ui_map_tex_info_mgr", off + 0x07, kMovRcxRip, 3, syms_.g_ui_map_tex_info_mgr);
+        resolve_global("g_ui_string_table", off + 0x2B, kMovRcxRip, 3, syms_.g_ui_string_table);
     }
 
     g_server_syms = syms_;
