@@ -2386,6 +2386,7 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
     uint16_t effective_tex = 0xFFFFu;
     const uint16_t* forward_tex_ptr = texture_id;
     const char* forward_template_name = template_name;
+    char resolved_tp_tpl_buf[128] = {};
     bool has_post_drawn_state = false;
     bool lock_fast_travel = false;
     size_t post_row_idx = 0;
@@ -2419,7 +2420,15 @@ void __fastcall nax_qh_ui_map_add_icon_hook(
                     effective_tex = dec.target_texture_id;
                     forward_tex_ptr = &effective_tex;
                     if (dec.target_template_name != nullptr) {
-                        forward_template_name = dec.target_template_name;
+                        // In v1.0.0.3999, Pearl Abyss renamed "MapIcon_Abyss_Ruins_Disabled" to
+                        // "MapIcon_Abyss_Ruins(Disabled)" in UIMapTextureInfo+0x3A -> g_ui_string_table.
+                        // Resolve it live so Grey/Disabled icons materialize via the async WorldMap queue.
+                        if (seh_resolve_minimap_icon_template_name(
+                                g_server_syms, effective_tex, resolved_tp_tpl_buf, sizeof(resolved_tp_tpl_buf))) {
+                            forward_template_name = resolved_tp_tpl_buf;
+                        } else {
+                            forward_template_name = dec.target_template_name;
+                        }
                     }
                     lock_fast_travel = !dec.allow_fast_travel;
                     if (row_idx < kMaxTrackedTeleporterPads) {
