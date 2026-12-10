@@ -13,6 +13,7 @@ enum class CoordSource : uint8_t {
     StageStatic = 2,
     LiveWorldActor = 3,
     NpcSchedule = 4,
+    LandmarkFallback = 5,
 };
 
 enum class WorldRegion : uint8_t {
@@ -376,6 +377,27 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
     std::string_view display_name,
     const std::vector<std::string>& drop_display_names,
     bool german);
+
+struct NamedLandmarkEntry {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::string name;
+    std::string internal_id;
+    WorldRegion region = WorldRegion::All;
+};
+
+// Matches a dynamic quest step (with no static MissionInfo/StageInfo/NpcSchedule waypoint) against
+// known NodeInfoManager landmarks using whole-word matching on step title, quest title, descriptions,
+// and tokenized stage identifiers. Prefers higher-priority text fields and longest landmark names.
+bool match_dynamic_quest_landmark(
+    const std::vector<NamedLandmarkEntry>& landmarks,
+    std::string_view step_title,
+    std::string_view quest_title,
+    std::string_view step_desc,
+    std::string_view quest_desc,
+    std::string_view stage_name,
+    ObjectiveCoord& out_coord);
 
 std::string format_friendly_gimmick_name(std::string_view internal_name);
 

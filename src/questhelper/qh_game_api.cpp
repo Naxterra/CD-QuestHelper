@@ -5022,6 +5022,73 @@ void QuestGameBridge::build_bounty_cache_once() {
     }
 }
 
+void QuestGameBridge::build_landmark_cache_once() {
+    if (landmark_cache_built_) {
+        return;
+    }
+    if (!syms_.g_node_info_mgr || !syms_.g_knowledge_info_mgr || !syms_.g_l10n_mgr) {
+        return;
+    }
+    InfoMgrView node_view{};
+    InfoMgrView kn_view{};
+    L10nPoolView l10n{};
+    if (!seh_get_info_mgr_view(syms_.g_node_info_mgr, node_view) ||
+        !seh_get_info_mgr_view(syms_.g_knowledge_info_mgr, kn_view) ||
+        !seh_get_l10n_pool(syms_.g_l10n_mgr, l10n)) {
+        return;
+    }
+
+    std::unordered_map<std::string, std::string> node_loc_by_id;
+    node_loc_by_id.reserve(1500);
+    const uint32_t kn_limit = std::min<uint32_t>(kn_view.count, 0xFFFFu);
+    for (uint32_t ki = 0; ki < kn_limit; ++ki) {
+        uint32_t kkey = 0;
+        const uint8_t* knp = nullptr;
+        uint16_t chip = 0xFFFFu;
+        const uint8_t* ltitle = nullptr;
+        const uint8_t* ldesc = nullptr;
+        uint16_t gidx = 0xFFFFu;
+        if (!seh_read_knowledge_info_meta(kn_view, ki, kkey, knp, chip, ltitle, ldesc, gidx)) {
+            continue;
+        }
+        const std::string kname = read_pa_str(knp);
+        if (kname.rfind("Knowledge_Node_", 0) == 0) {
+            const std::string title = read_loc_str(l10n, ltitle);
+            if (!title.empty()) {
+                node_loc_by_id.emplace(kname.substr(10), title); // strip "Knowledge_" -> "Node_..."
+            }
+        }
+    }
+
+    std::vector<NamedLandmarkEntry> built;
+    built.reserve(node_view.count);
+    for (uint32_t ni = 0; ni < node_view.count; ++ni) {
+        const uint8_t* nnp = nullptr;
+        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+        if (!seh_read_node_pos(node_view, ni, nnp, nx, ny, nz) || !is_coord_nonzero(nx, ny, nz)) {
+            continue;
+        }
+        const std::string nname = read_pa_str(nnp);
+        const auto it = node_loc_by_id.find(nname);
+        if (it == node_loc_by_id.end()) {
+            continue;
+        }
+        NamedLandmarkEntry lm{};
+        lm.x = nx;
+        lm.y = ny;
+        lm.z = nz;
+        lm.name = it->second;
+        lm.internal_id = nname;
+        lm.region = classify_region_from_identifier(nname);
+        built.push_back(std::move(lm));
+    }
+
+    if (!built.empty()) {
+        landmark_cache_ = std::move(built);
+        landmark_cache_built_ = true;
+    }
+}
+
 void QuestGameBridge::build_teleporter_cache_once() {
     if (teleporter_cache_built_ || !syms_.can_read_teleporters()) {
         return;
@@ -5039,58 +5106,10 @@ void QuestGameBridge::build_teleporter_cache_once() {
         return;
     }
 
-    // Build optional landmark lookup table (NodeInfoManager coords + localized Knowledge_Node_* names)
+    // Reuse cached NodeInfoManager landmarks (coords + localized Knowledge_Node_* names)
     // so every Abyss Nexus pad gets a readable nearest-landmark name.
-    struct NamedLandmark {
-        float x = 0.0f;
-        float z = 0.0f;
-        std::string name;
-        WorldRegion region = WorldRegion::All;
-    };
-    std::vector<NamedLandmark> landmarks;
-    InfoMgrView node_view{};
-    if (syms_.g_node_info_mgr && seh_get_info_mgr_view(syms_.g_node_info_mgr, node_view)) {
-        std::unordered_map<std::string, std::string> node_loc_by_id;
-        node_loc_by_id.reserve(1500);
-        const uint32_t kn_limit = std::min<uint32_t>(kn_view.count, 0xFFFFu);
-        for (uint32_t ki = 0; ki < kn_limit; ++ki) {
-            uint32_t kkey = 0;
-            const uint8_t* knp = nullptr;
-            uint16_t chip = 0xFFFFu;
-            const uint8_t* ltitle = nullptr;
-            const uint8_t* ldesc = nullptr;
-            uint16_t gidx = 0xFFFFu;
-            if (!seh_read_knowledge_info_meta(kn_view, ki, kkey, knp, chip, ltitle, ldesc, gidx)) {
-                continue;
-            }
-            const std::string kname = read_pa_str(knp);
-            if (kname.rfind("Knowledge_Node_", 0) == 0) {
-                const std::string title = read_loc_str(l10n, ltitle);
-                if (!title.empty()) {
-                    node_loc_by_id.emplace(kname.substr(10), title); // strip "Knowledge_" -> "Node_..."
-                }
-            }
-        }
-        landmarks.reserve(node_view.count);
-        for (uint32_t ni = 0; ni < node_view.count; ++ni) {
-            const uint8_t* nnp = nullptr;
-            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
-            if (!seh_read_node_pos(node_view, ni, nnp, nx, ny, nz) || !is_coord_nonzero(nx, ny, nz)) {
-                continue;
-            }
-            const std::string nname = read_pa_str(nnp);
-            const auto it = node_loc_by_id.find(nname);
-            if (it == node_loc_by_id.end()) {
-                continue;
-            }
-            NamedLandmark lm{};
-            lm.x = nx;
-            lm.z = nz;
-            lm.name = it->second;
-            lm.region = classify_region_from_identifier(nname);
-            landmarks.push_back(std::move(lm));
-        }
-    }
+    build_landmark_cache_once();
+    const auto& landmarks = landmark_cache_;
 
     // Cache SystemGimmick b4 -> (kn_idx, req_level) maps per gimmick index.
     std::unordered_map<uint16_t, std::unordered_map<uint32_t, std::pair<uint16_t, uint32_t>>> sys_cache;
@@ -5210,7 +5229,7 @@ void QuestGameBridge::build_teleporter_cache_once() {
             // Find nearest named landmark for field/housing pads so rows are immediately identifiable.
             if (!landmarks.empty()) {
                 float best_d = 900.0f;
-                const NamedLandmark* best_lm = nullptr;
+                const NamedLandmarkEntry* best_lm = nullptr;
                 for (const auto& lm : landmarks) {
                     const float d = horizontal_distance(x, z, lm.x, lm.z);
                     if (d < best_d) {
@@ -5280,6 +5299,7 @@ bool QuestGameBridge::capture_quest_snapshot(
     }
     build_memory_fragment_cache_once();
     build_bounty_cache_once();
+    build_landmark_cache_once();
     build_teleporter_cache_once();
     out_snapshot.memory_fragments_ready = memory_cache_built_;
     out_snapshot.bounties_ready = bounty_cache_built_;
@@ -5547,6 +5567,21 @@ bool QuestGameBridge::capture_quest_snapshot(
             for (int32_t k = 0; k < qe.active_step_index; ++k) {
                 if (qe.steps[static_cast<size_t>(k)].status == StepStatus::Upcoming) {
                     qe.steps[static_cast<size_t>(k)].status = StepStatus::Completed;
+                }
+            }
+        }
+
+        if (!landmark_cache_.empty()) {
+            for (auto& st : qe.steps) {
+                if (!st.coord.valid) {
+                    match_dynamic_quest_landmark(
+                        landmark_cache_,
+                        st.objective_text,
+                        qe.title,
+                        "",
+                        qe.description,
+                        st.coord.stage_name,
+                        st.coord);
                 }
             }
         }

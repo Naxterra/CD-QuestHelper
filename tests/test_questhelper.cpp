@@ -993,6 +993,40 @@ void config_ui_scale_percent_defaults_clamps_and_round_trips() {
 
 } // namespace
 
+void dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely() {
+    using namespace nax::qh;
+    std::vector<NamedLandmarkEntry> landmarks;
+    landmarks.push_back(NamedLandmarkEntry{-10200.0f, 610.0f, -4100.0f, "Axiom Archive", "Node_Her_AxiomArchive", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-9800.0f, 590.0f, -3900.0f, "Hills", "Node_Her_Hills", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-9500.0f, 650.0f, -3500.0f, "Hills of No Return", "Node_Her_HillsOfNoReturn", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-11200.0f, 520.0f, -4900.0f, "Hellwood", "Node_Her_Hellwood", WorldRegion::Hernand});
+    landmarks.push_back(NamedLandmarkEntry{-10000.0f, 600.0f, -4000.0f, "Art", "Node_Her_Art", WorldRegion::Hernand});
+
+    // Tier 1: step title match ("Go to the Axiom Archive" -> Axiom Archive)
+    ObjectiveCoord c1{};
+    c1.stage_name = "Library_Alustain_Message";
+    CHECK(match_dynamic_quest_landmark(landmarks, "Go to the Axiom Archive", "The Words of Alustin", "", "Head down to Hernand.", c1.stage_name, c1));
+    CHECK(c1.valid && c1.source == CoordSource::LandmarkFallback && std::fabs(c1.x - (-10200.0f)) < 0.1f);
+    CHECK(c1.stage_name == "Landmark: Axiom Archive");
+
+    // Tier 2: quest title match prefers longest name ("Hills of No Return" beats "Hills")
+    ObjectiveCoord c2{};
+    c2.stage_name = "Graymane_GreyWolf_BeforeScout_Lv4_04";
+    CHECK(match_dynamic_quest_landmark(landmarks, "Look into the rumor", "A Rumor at Hills of No Return", "", "", c2.stage_name, c2));
+    CHECK(c2.valid && std::fabs(c2.x - (-9500.0f)) < 0.1f && c2.stage_name == "Landmark: Hills of No Return");
+
+    // Tier 4: dynamic stage token match ("HellwoodSlaveCamp_Block_CapturedSlave" -> Node_Her_Hellwood)
+    ObjectiveCoord c3{};
+    c3.stage_name = "HellwoodSlaveCamp_Block_CapturedSlave";
+    CHECK(match_dynamic_quest_landmark(landmarks, "Rescue the captured slaves", "Remaining Chains", "", "", c3.stage_name, c3));
+    CHECK(c3.valid && std::fabs(c3.x - (-11200.0f)) < 0.1f && c3.stage_name == "Landmark: Hellwood");
+
+    // Short (<5 chars) or unrelated names must not false-positive
+    ObjectiveCoord c4{};
+    CHECK(!match_dynamic_quest_landmark(landmarks, "Find the Heart of Gold", "Unrelated Quest", "", "", "", c4));
+    CHECK(!c4.valid);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1036,6 +1070,7 @@ int main(int argc, char** argv) {
     run_test("nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife", nearby_search_synonyms_expand_barley_and_meat_queries_for_crops_and_wildlife);
     run_test("nearby_word_boundaries_reject_substring_false_positives_and_housing_chests", nearby_word_boundaries_reject_substring_false_positives_and_housing_chests);
     run_test("config_ui_scale_percent_defaults_clamps_and_round_trips", config_ui_scale_percent_defaults_clamps_and_round_trips);
+    run_test("dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely", dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

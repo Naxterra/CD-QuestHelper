@@ -206,6 +206,7 @@ private:
     bool build_static_caches_once();
     void build_memory_fragment_cache_once();
     void build_bounty_cache_once();
+    void build_landmark_cache_once();
     void build_teleporter_cache_once();
     bool ensure_vanilla_map_icon_backups_locked();
     void ensure_early_teleporter_kn_table_locked();
@@ -221,7 +222,9 @@ private:
     bool caches_built_ = false;
     bool memory_cache_built_ = false;
     bool bounty_cache_built_ = false;
+    bool landmark_cache_built_ = false;
     bool teleporter_cache_built_ = false;
+    std::vector<NamedLandmarkEntry> landmark_cache_;
     std::unordered_map<uint32_t, uint16_t> mission_key_to_idx_;
     std::vector<MemoryFragmentEntry> cached_memory_fragments_;
     std::vector<TeleporterEntry> cached_teleporters_;

@@ -1414,4 +1414,90 @@ std::string format_friendly_gimmick_name(std::string_view internal_name) {
     return out;
 }
 
+bool match_dynamic_quest_landmark(
+    const std::vector<NamedLandmarkEntry>& landmarks,
+    std::string_view step_title,
+    std::string_view quest_title,
+    std::string_view step_desc,
+    std::string_view quest_desc,
+    std::string_view stage_name,
+    ObjectiveCoord& out_coord) {
+    if (landmarks.empty()) {
+        return false;
+    }
+
+    auto find_best_in_text = [&](std::string_view haystack) -> const NamedLandmarkEntry* {
+        if (haystack.empty()) {
+            return nullptr;
+        }
+        const NamedLandmarkEntry* best = nullptr;
+        for (const auto& lm : landmarks) {
+            if (lm.name.size() < 5u || !is_coord_nonzero(lm.x, lm.y, lm.z)) {
+                continue;
+            }
+            if (contains_word_icase(haystack, lm.name)) {
+                if (!best || lm.name.size() > best->name.size()) {
+                    best = &lm;
+                }
+            }
+        }
+        return best;
+    };
+
+    const NamedLandmarkEntry* matched = find_best_in_text(step_title);
+    if (!matched) {
+        matched = find_best_in_text(quest_title);
+    }
+    if (!matched) {
+        matched = find_best_in_text(step_desc);
+    }
+    if (!matched) {
+        matched = find_best_in_text(quest_desc);
+    }
+    if (!matched && !stage_name.empty()) {
+        // Fallback: match the trailing location token of Node_<Region>_<Name> against the dynamic stage identifier.
+        const std::vector<std::string> stage_toks = tokenize_identifier(stage_name);
+        const NamedLandmarkEntry* best = nullptr;
+        size_t best_len = 0;
+        for (const auto& lm : landmarks) {
+            if (!is_coord_nonzero(lm.x, lm.y, lm.z) || lm.internal_id.empty()) {
+                continue;
+            }
+            // Strip leading "Node_" and optional 3-letter region prefix like "Her_".
+            std::string_view tail = lm.internal_id;
+            if (tail.size() > 5u && tail.substr(0, 5) == "Node_") {
+                tail.remove_prefix(5);
+                const size_t us = tail.find('_');
+                if (us != std::string_view::npos && us <= 4u && us + 1u < tail.size()) {
+                    tail.remove_prefix(us + 1u);
+                }
+            }
+            if (tail.size() < 5u) {
+                continue;
+            }
+            for (const auto& st : stage_toks) {
+                if (st.size() >= 5u && contains_word_icase(tail, st) && st.size() == tail.size()) {
+                    if (tail.size() > best_len) {
+                        best = &lm;
+                        best_len = tail.size();
+                    }
+                    break;
+                }
+            }
+        }
+        matched = best;
+    }
+
+    if (!matched) {
+        return false;
+    }
+    out_coord.valid = true;
+    out_coord.x = matched->x;
+    out_coord.y = matched->y;
+    out_coord.z = matched->z;
+    out_coord.source = CoordSource::LandmarkFallback;
+    out_coord.stage_name = "Landmark: " + matched->name;
+    return true;
+}
+
 } // namespace nax::qh
