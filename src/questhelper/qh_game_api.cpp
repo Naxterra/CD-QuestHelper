@@ -1,4 +1,5 @@
 #include "qh_game_api.h"
+#include "qh_vtable_chain.h"
 
 #include "../common/aob_scanner.h"
 #include "../common/logger.h"
@@ -39,12 +40,7 @@ constexpr size_t kTickVtableSlot = 0x188 / sizeof(uintptr_t); // 49
 constexpr size_t kMinVtableSlots = kTickVtableSlot + 1;
 constexpr size_t kMaxVtableSlots = 512;
 
-// UIMapManager (UIGamePlayControlRootWorldMap / MiniMap) verified 189-slot vtable layout.
-constexpr size_t kUiMapVtableSlotUpdate = 0x120 / sizeof(uintptr_t);     // 36 (WorldMap::update(float dt))
-constexpr size_t kUiMapVtableSlotFindIcon = 0x568 / sizeof(uintptr_t);   // 173
-constexpr size_t kUiMapVtableSlotAddIcon = 0x570 / sizeof(uintptr_t);    // 174
-constexpr size_t kUiMapVtableSlotRemoveIcon = 0x578 / sizeof(uintptr_t); // 175
-constexpr size_t kUiMapMinVtableSlots = 189;
+// UIMapManager (UIGamePlayControlRootWorldMap / MiniMap) slot constants live in qh_vtable_chain.h.
 constexpr size_t kMaxUiMapHooks = 8;
 constexpr size_t kMaxTrackedTeleporterPads = 512;
 constexpr size_t kMaxMirroredMinimapIcons = 256;
@@ -61,6 +57,8 @@ constexpr size_t kUiMapTexInfoOffsetMinScale = 0x74;
 constexpr size_t kUiMapTexInfoOffsetMaxScale = 0x78;
 constexpr float kMirroredIconWorldMapMinScale = 0.65f;
 constexpr float kMirroredIconWorldMapMaxScale = 1.0f;
+constexpr size_t kUiMapRootOffsetStaticIconCount = 0x15C;      // Live static/gimmick-icon group count in UIMapManager+0x170
+constexpr size_t kUiMapRootOffsetStaticIconNodes = 0x170;      // Live static/gimmick-icon group array in UIMapManager
 constexpr size_t kUiMapRootOffsetActorIconCount = 0x1BC;       // Live actor-icon node count in UIMapManager+0x1D0
 constexpr size_t kUiMapRootOffsetActorIconNodes = 0x1D0;       // Live actor-icon node array in UIMapManager
 constexpr size_t kWorldMapOffsetHoveredIcon = 0x5D0;
@@ -76,6 +74,7 @@ constexpr uint8_t kWorldMapTooltipModeNone = 0u;
 constexpr uint8_t kWorldMapTooltipModeChar = 4u;
 constexpr uint8_t kTpDrawnStateUnknown = 0xFFu;
 constexpr uint8_t kTpDrawnStatePending = 0xFEu;
+constexpr uint8_t kTpDrawnStateFailed = 0xFDu;
 constexpr uint8_t kTpDrawnStateHidden = 0u;
 constexpr uint8_t kTpDrawnStateEnabled = 1u;
 constexpr uint8_t kTpDrawnStateDisabled = 2u;
@@ -91,11 +90,18 @@ struct UiMapIconKey {
 static_assert(sizeof(UiMapIconKey) == 16, "UiMapIconKey must be 16 bytes for vmovups xmm0 in removeIcon");
 static_assert(alignof(UiMapIconKey) <= 4, "UiMapIconKey must stay <=4-byte aligned so MSVC never emits movaps on engine pointers");
 
+// Exact 40-byte (0x28) Pearl Abyss map-icon parameter table verified from 0x1013C24..0x1013C34,
+// 0x107FB34..0x107FB44, 0x063C290 (40-byte swap into IUIAsyncLoadData+0x50), and 0x0423DB0 (dtor).
 struct UiMapAddParamList {
-    uint32_t capacity = 0;
-    uint32_t count = 0;
-    void* data = nullptr;
+    uint32_t field_00 = 0;      // +0x00
+    uint32_t count = 0;         // +0x04
+    uint32_t bucket_cap = 0;    // +0x08
+    uint32_t field_0c = 0;      // +0x0C
+    void* entries = nullptr;    // +0x10
+    void* allocator = nullptr;  // +0x18
+    void* buckets = nullptr;    // +0x20
 };
+static_assert(sizeof(UiMapAddParamList) == 0x28, "UiMapAddParamList must be 40 bytes (0x28) for 0x063C290 swap");
 
 struct UiRichTextParserCfg {
     const char* key_guide = "KeyGuide";
@@ -160,7 +166,11 @@ struct TpKnLookupRow {
     uint32_t scene_idx = 0;
     uint16_t kn_idx = 0xFFFFu;
     uint32_t req_level = 1;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
     bool is_sky_island = false;
+    bool is_open_world = false;
 };
 
 struct TpKnLookupTable {
@@ -184,19 +194,25 @@ struct MirroredMinimapIcon {
 };
 #pragma warning(pop)
 
-struct HookedUiMapSlot {
+// Zero-code-patch UI-thread frame driver hooked onto a non-map UIGamePlayControlRoot* inside
+// UIControlRootManager so WorldMap and MiniMap vtable pointers stay permanently untouched at
+// CrimsonDesert.exe .rdata (required by DesertLink Live Map and Simple Cinematic Travel).
+struct HookedUiFrameSlot {
     std::atomic<void*> obj{nullptr};
-    std::atomic<bool> is_world_map{false};
     std::atomic<uintptr_t*> orig_vt{nullptr};
     std::atomic<uintptr_t*> our_vt{nullptr};
+    std::atomic<size_t> slot_count{0};
+    std::atomic<size_t> hooked_slot{kUiMapVtableSlotUpdate};
     std::atomic<FnUiMapUpdate> orig_update{nullptr};
-    std::atomic<FnUiMapFindIcon> orig_find_icon{nullptr};
-    std::atomic<FnUiMapAddIcon> orig_add_icon{nullptr};
-    std::atomic<FnUiMapRemoveIcon> orig_remove_icon{nullptr};
-    std::atomic<uint8_t> drawn_states[kMaxTrackedTeleporterPads]{};
+    std::atomic<uint64_t> last_tick_ms{0};
 };
 
-HookedUiMapSlot g_ui_map_slots[kMaxUiMapHooks]{};
+constexpr size_t kMaxUiFrameHooks = 32;
+HookedUiFrameSlot g_ui_frame_slots[kMaxUiFrameHooks]{};
+std::atomic<void*> g_active_ui_frame_obj{nullptr};
+thread_local bool g_in_ui_frame_map_tick = false;
+std::atomic<uint8_t> g_wm_tp_drawn_states[kMaxTrackedTeleporterPads]{};
+std::atomic<uint8_t> g_mm_tp_drawn_states[kMaxTrackedTeleporterPads]{};
 std::atomic<uint32_t> g_non_teleportable_icons_locked{0};
 std::atomic<uint32_t> g_fast_travel_lock_fail_count{0};
 std::unique_ptr<TpKnLookupTable> g_tp_kn_table_owner;
@@ -205,26 +221,18 @@ std::atomic<bool> g_reveal_teleporters_atomic{true};
 std::atomic<bool> g_mirror_minimap_icons_atomic{true};
 std::atomic<bool> g_ui_language_german_atomic{false};
 std::atomic<bool> g_world_ready_atomic{false};
+std::atomic<bool> g_tp_sync_requested{false};
 std::atomic<bool> g_mirror_sync_requested{false};
 std::atomic<bool> g_mirror_disable_requested{false};
 std::atomic<bool> g_tooltip_reset_requested{false};
+std::atomic<bool> g_reload_cleanup_requested{false};
 std::atomic<bool> g_ui_map_hooks_active{false};
 std::atomic<bool> g_ui_map_world_hook_active{false};
 std::atomic<bool> g_logged_reveal_deferred{false};
 
-struct PendingMirrorRemoval {
-    uint16_t texture_id = 0xFFFFu;
-    UiMapIconKey key{};
-    uint32_t uid = 0u;
-};
-
-constexpr size_t kMaxPendingMirrorRemovals = 512;
-
 std::mutex g_mirrored_icons_mutex;
 std::vector<MirroredMinimapIcon> g_mirrored_icons;
-std::vector<PendingMirrorRemoval> g_pending_wm_mirror_removals;
-thread_local bool g_in_minimap_mirror_call = false;
-// UI-update-thread-only tooltip & mirror reconciliation cache (accessed exclusively inside nax_qh_world_map_update_hook).
+// UI-update-thread-only tooltip & map reconciliation cache (accessed exclusively inside nax_qh_ui_frame_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
 uint16_t g_last_hovered_mirrored_tex = 0xFFFFu;
 UiMapIconKey g_last_hovered_mirrored_key{};
@@ -234,6 +242,9 @@ bool g_world_map_was_open = false;
 uint64_t g_last_tooltip_refresh_ms = 0;
 uint64_t g_last_mirror_pos_sync_ms = 0;
 uint64_t g_last_mirror_reconcile_ms = 0;
+uint64_t g_last_tp_reconcile_ms = 0;
+void* g_last_wm_root_seen = nullptr;
+void* g_last_mm_root_seen = nullptr;
 
 // Mission state values verified in ClientQuestManager tbl_68 (+0x34)
 constexpr uint16_t kMissionStateActive = 0x0102;
@@ -1210,105 +1221,89 @@ bool seh_is_knowledge_learned(const uint8_t* kn_state_arr, uint32_t kn_state_cnt
     return seh_is_knowledge_learned_at_level(kn_state_arr, kn_state_cnt, kn_idx, 1u);
 }
 
-enum class TpLiveKnowledgeState : uint8_t {
-    NotReady = 0,
-    Missing = 1,
-    Unlocked = 2,
-};
+void __fastcall nax_qh_ui_frame_update_hook(void* self, float dt);
 
-TpLiveKnowledgeState seh_query_teleporter_unlocked_live(
-    const ResolvedQuestSymbols& syms, uint16_t kn_idx, uint32_t req_level) noexcept {
-    __try {
-        if (!syms.g_game_client) return TpLiveKnowledgeState::NotReady;
-        const auto* game_client = reinterpret_cast<const uint8_t*>(*syms.g_game_client);
-        if (!game_client) return TpLiveKnowledgeState::NotReady;
-        const auto* actor_mgr = *reinterpret_cast<const uint8_t* const*>(game_client + 0x30);
-        if (!actor_mgr) return TpLiveKnowledgeState::NotReady;
-        const auto* self_player = *reinterpret_cast<const uint8_t* const*>(actor_mgr + 0x50);
-        if (!self_player) return TpLiveKnowledgeState::NotReady;
-        const auto* comps = *reinterpret_cast<const uint8_t* const*>(self_player + 0x68);
-        if (!comps) return TpLiveKnowledgeState::NotReady;
-        const auto* kn_comp = *reinterpret_cast<const uint8_t* const*>(comps + 0x150);
-        if (!kn_comp) return TpLiveKnowledgeState::NotReady;
-        const auto* arr = *reinterpret_cast<const uint8_t* const*>(kn_comp + 0x18);
-        const uint32_t cnt = *reinterpret_cast<const uint32_t*>(kn_comp + 0x20);
-        if (!arr || cnt == 0 || cnt > 65536u || kn_idx >= cnt) {
-            return TpLiveKnowledgeState::NotReady;
-        }
-        const int32_t level = *reinterpret_cast<const int32_t*>(
-            arr + static_cast<size_t>(kn_idx) * kKnowledgeStateEntryStride);
-        const int32_t needed = static_cast<int32_t>(req_level > 0 ? req_level : 1u);
-        return (level >= needed) ? TpLiveKnowledgeState::Unlocked : TpLiveKnowledgeState::Missing;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return TpLiveKnowledgeState::NotReady;
+HookedUiFrameSlot* find_hooked_ui_frame_slot(void* self) noexcept {
+    if (!self) {
+        return nullptr;
     }
-}
-
-HookedUiMapSlot* find_hooked_ui_map_slot(void* self) noexcept {
-    if (!self) return nullptr;
-    for (size_t i = 0; i < kMaxUiMapHooks; ++i) {
-        if (g_ui_map_slots[i].obj.load(std::memory_order_acquire) == self) {
-            return &g_ui_map_slots[i];
+    for (size_t i = 0; i < kMaxUiFrameHooks; ++i) {
+        if (g_ui_frame_slots[i].obj.load(std::memory_order_acquire) == self) {
+            return &g_ui_frame_slots[i];
         }
     }
     return nullptr;
 }
 
-// Forward through the live .rdata vtable slot so sibling ASI mods that patch UIMapManager
-// .rdata vtables either before or after QuestHelper (e.g. Glint Spotter, Crimson Route)
-// always stay chained cleanly in both load orders and never leave stale pointers on unload.
-template <typename FnT>
-FnT resolve_live_ui_map_slot_fn(const HookedUiMapSlot* slot, size_t vtable_slot,
-    FnT fallback_fn, const void* self_hook_fn) noexcept {
-    if (!slot) return fallback_fn;
-    const uintptr_t* orig_vt = slot->orig_vt.load(std::memory_order_acquire);
-    if (orig_vt) {
-        const uintptr_t live = *reinterpret_cast<const volatile uintptr_t*>(orig_vt + vtable_slot);
-        if (live != 0 && live != reinterpret_cast<uintptr_t>(self_hook_fn)) {
-            return reinterpret_cast<FnT>(live);
-        }
+void seh_sync_live_ui_frame_vtable_slots(const HookedUiFrameSlot* slot) noexcept {
+    if (!slot) {
+        return;
     }
-    return fallback_fn;
+    const uintptr_t* orig_vt = slot->orig_vt.load(std::memory_order_acquire);
+    uintptr_t* our_vt = slot->our_vt.load(std::memory_order_acquire);
+    const size_t count = slot->slot_count.load(std::memory_order_acquire);
+    const size_t hooked_slot = slot->hooked_slot.load(std::memory_order_acquire);
+    if (!orig_vt || !our_vt || count == 0 || hooked_slot >= count) {
+        return;
+    }
+    // Only sync from orig_vt when it resides inside CrimsonDesert.exe (.rdata);
+    // never dereference a third-party heap vtable that could later be freed.
+    const uintptr_t vt_va = reinterpret_cast<uintptr_t>(orig_vt);
+    if (!is_in_module(vt_va, g_server_syms.module_base, g_server_syms.image_size) ||
+        !is_in_module(vt_va + count * sizeof(uintptr_t) - 1, g_server_syms.module_base, g_server_syms.image_size)) {
+        return;
+    }
+    __try {
+        sync_single_hooked_vtable_slots(
+            orig_vt, our_vt, count,
+            hooked_slot,
+            reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
-void __fastcall nax_qh_world_map_update_hook(void* self, float dt);
-void __fastcall nax_qh_mini_map_update_hook(void* self, float dt);
-void __fastcall nax_qh_ui_map_add_icon_hook(
-    void* self, const uint16_t* texture_id, const UiMapIconKey* key, const uint32_t* uid,
-    void* a5, void* a6, void* a7, const char* template_name, uint8_t a9, void* a10, uint8_t a11);
-void __fastcall nax_qh_ui_map_remove_icon_hook(
-    void* self, uint16_t texture_id, const UiMapIconKey* key, uint32_t uid);
+FnUiMapUpdate seh_resolve_live_ui_frame_update_fn(const HookedUiFrameSlot* slot) noexcept {
+    if (!slot) {
+        return nullptr;
+    }
+    const FnUiMapUpdate fallback = slot->orig_update.load(std::memory_order_acquire);
+    const uintptr_t* orig_vt = slot->orig_vt.load(std::memory_order_acquire);
+    const size_t hooked_slot = slot->hooked_slot.load(std::memory_order_acquire);
+    if (!orig_vt || hooked_slot >= kMaxVtableSlots) {
+        return fallback;
+    }
+    const uintptr_t vt_va = reinterpret_cast<uintptr_t>(orig_vt);
+    if (!is_in_module(vt_va + hooked_slot * sizeof(uintptr_t),
+                      g_server_syms.module_base, g_server_syms.image_size)) {
+        return fallback;
+    }
+    __try {
+        const uintptr_t live = *reinterpret_cast<const volatile uintptr_t*>(orig_vt + hooked_slot);
+        if (live != 0 && live != reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook) &&
+            (is_in_range(live, g_server_syms.code_base, g_server_syms.code_size) || is_executable_code_ptr(live))) {
+            return reinterpret_cast<FnUiMapUpdate>(live);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return fallback;
+}
 
-bool find_tp_kn_row_lockfree(uint32_t lg_idx, uint32_t scene_idx, TpKnLookupRow& out_row, size_t& out_index) noexcept {
-    const TpKnLookupTable* tbl = g_tp_kn_table_ptr.load(std::memory_order_acquire);
-    if (!tbl || tbl->rows.empty()) {
+bool seh_ui_frame_vtable_has_our_hook(const uintptr_t* vt, size_t hooked_slot) noexcept {
+    if (!vt || hooked_slot >= kMaxVtableSlots) {
         return false;
     }
-    const uint64_t key = (static_cast<uint64_t>(lg_idx) << 32) | static_cast<uint64_t>(scene_idx);
-    const auto& rows = tbl->rows;
-    size_t lo = 0;
-    size_t hi = rows.size();
-    while (lo < hi) {
-        const size_t mid = lo + ((hi - lo) >> 1);
-        if (rows[mid].lg_scene_key < key) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+    __try {
+        return *reinterpret_cast<const volatile uintptr_t*>(vt + hooked_slot) ==
+               reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
-    if (lo < rows.size() && rows[lo].lg_scene_key == key) {
-        out_row = rows[lo];
-        out_index = lo;
-        return true;
-    }
-    return false;
 }
 
 void reset_all_ui_map_drawn_states() noexcept {
-    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-        for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
-            g_ui_map_slots[s].drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
-        }
+    for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
+        g_wm_tp_drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
+        g_mm_tp_drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
     }
 }
 
@@ -1316,13 +1311,49 @@ struct PendingTpLock {
     uint16_t texture_id = 0xFFFFu;
     UiMapIconKey key{};
     uint32_t uid = 0;
+    size_t row_idx = kMaxTrackedTeleporterPads;
     uint64_t queued_ms = 0;
+    bool remove_on_materialize = false;
 };
 constexpr size_t kMaxPendingTpLocks = 512;
 constexpr uint64_t kPendingTpLockTimeoutMs = 10000;
 std::mutex g_pending_tp_locks_mutex;
 std::vector<PendingTpLock> g_pending_tp_locks;
 std::atomic<uint32_t> g_async_tp_locks_succeeded{0};
+
+void clear_pending_tp_locks() noexcept {
+    std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+    g_pending_tp_locks.clear();
+}
+
+void mark_pending_tp_lock_for_removal(uint16_t tex_id, const UiMapIconKey& key, uint32_t uid) noexcept {
+    std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+    for (auto& existing : g_pending_tp_locks) {
+        if (existing.texture_id == tex_id && existing.uid == uid &&
+            existing.key.lg_idx == key.lg_idx && existing.key.scene_idx == key.scene_idx &&
+            existing.key.type == key.type) {
+            existing.remove_on_materialize = true;
+        }
+    }
+}
+
+bool enqueue_pending_tp_lock_dedup(const PendingTpLock& item) noexcept {
+    std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
+    for (auto& existing : g_pending_tp_locks) {
+        if (existing.texture_id == item.texture_id && existing.uid == item.uid &&
+            existing.key.lg_idx == item.key.lg_idx && existing.key.scene_idx == item.key.scene_idx &&
+            existing.key.type == item.key.type) {
+            existing.row_idx = item.row_idx;
+            existing.remove_on_materialize = item.remove_on_materialize;
+            return true;
+        }
+    }
+    if (g_pending_tp_locks.size() >= kMaxPendingTpLocks) {
+        return false;
+    }
+    g_pending_tp_locks.push_back(item);
+    return true;
+}
 
 struct ClearTeleportableDiag {
     const char* reason = "ok";
@@ -1513,237 +1544,186 @@ bool seh_seed_live_minimap_actor_icons(
     }
     __try {
         const auto* mm = reinterpret_cast<const uint8_t*>(mm_obj);
-        const uint32_t node_cnt = *reinterpret_cast<const uint32_t*>(mm + kUiMapRootOffsetActorIconCount);
-        const auto* const* nodes = *reinterpret_cast<const uint8_t* const* const*>(mm + kUiMapRootOffsetActorIconNodes);
-        if (!nodes || node_cnt == 0 || node_cnt > 256u) {
+        auto append_icon = [&](const uint8_t* icon) noexcept {
+            if (!icon || out_count >= max_out) {
+                return;
+            }
+            const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
+            if (!is_mirrorable_minimap_texture(tex_id)) {
+                return;
+            }
+            SeededMinimapIcon item{};
+            item.texture_id = tex_id;
+            item.key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
+            item.key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
+            item.key.type = icon[kUiMapIconOffsetKey + 0x08];
+            item.uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
+            item.pos[0] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
+            item.pos[1] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
+            item.pos[2] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
+            for (size_t k = 0; k < out_count; ++k) {
+                if (out_arr[k].texture_id == item.texture_id &&
+                    out_arr[k].uid == item.uid &&
+                    out_arr[k].key.lg_idx == item.key.lg_idx &&
+                    out_arr[k].key.scene_idx == item.key.scene_idx &&
+                    out_arr[k].key.type == item.key.type) {
+                    return;
+                }
+            }
+            if (!seh_resolve_minimap_icon_template_name(syms, tex_id, item.template_name, sizeof(item.template_name))) {
+                return;
+            }
+            out_arr[out_count++] = item;
+        };
+
+        // 1. Live actor icons (uid != 0) stored in MiniMap +0x1BC/+0x1D0.
+        const uint32_t actor_node_cnt = *reinterpret_cast<const uint32_t*>(mm + kUiMapRootOffsetActorIconCount);
+        const auto* const* actor_nodes = *reinterpret_cast<const uint8_t* const* const*>(mm + kUiMapRootOffsetActorIconNodes);
+        if (actor_nodes && actor_node_cnt > 4096u) {
+            out_count = 0;
             return false;
         }
-        for (uint32_t i = 0; i < node_cnt && out_count < max_out; ++i) {
-            const uint8_t* node = nodes[i];
-            if (!node) continue;
-            const auto* const* icon_vec = *reinterpret_cast<const uint8_t* const* const*>(node + 0x08);
-            const uint32_t icon_cnt = *reinterpret_cast<const uint32_t*>(node + 0x10);
-            if (!icon_vec || icon_cnt == 0 || icon_cnt > 16u) continue;
-            for (uint32_t j = 0; j < icon_cnt && out_count < max_out; ++j) {
-                const uint8_t* icon = icon_vec[j];
-                if (!icon) continue;
-                const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
-                if (!is_mirrorable_minimap_texture(tex_id)) {
-                    continue;
+        if (actor_nodes && actor_node_cnt > 0) {
+            for (uint32_t i = 0; i < actor_node_cnt && out_count < max_out; ++i) {
+                const uint8_t* node = actor_nodes[i];
+                if (!node) continue;
+                const auto* const* icon_vec = *reinterpret_cast<const uint8_t* const* const*>(node + 0x08);
+                const uint32_t icon_cnt = *reinterpret_cast<const uint32_t*>(node + 0x10);
+                if (!icon_vec || icon_cnt == 0 || icon_cnt > 64u) continue;
+                for (uint32_t j = 0; j < icon_cnt && out_count < max_out; ++j) {
+                    append_icon(icon_vec[j]);
                 }
-                SeededMinimapIcon item{};
-                item.texture_id = tex_id;
-                item.key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
-                item.key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
-                item.key.type = icon[kUiMapIconOffsetKey + 0x08];
-                item.uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
-                item.pos[0] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
-                item.pos[1] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
-                item.pos[2] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
-                if (!seh_resolve_minimap_icon_template_name(syms, tex_id, item.template_name, sizeof(item.template_name))) {
-                    continue;
-                }
-                out_arr[out_count++] = item;
             }
         }
-        return out_count > 0;
+
+        // 2. Live static/LevelGimmick icons (uid == 0, e.g., chests, puzzle gimmicks, knowledge boardpapers)
+        // stored in MiniMap +0x15C/+0x170 -> inner map at node+0x08 (+0x04 count, +0x18 entries -> entry+0x18 icon*).
+        const uint32_t static_grp_cnt = *reinterpret_cast<const uint32_t*>(mm + kUiMapRootOffsetStaticIconCount);
+        const auto* const* static_grps = *reinterpret_cast<const uint8_t* const* const*>(mm + kUiMapRootOffsetStaticIconNodes);
+        if (static_grps && static_grp_cnt > 4096u) {
+            out_count = 0;
+            return false;
+        }
+        if (static_grps && static_grp_cnt > 0) {
+            for (uint32_t i = 0; i < static_grp_cnt && out_count < max_out; ++i) {
+                const uint8_t* grp = static_grps[i];
+                if (!grp) continue;
+                const uint8_t* inner_map = grp + 0x08;
+                const uint32_t entry_cnt = *reinterpret_cast<const uint32_t*>(inner_map + 0x04);
+                const auto* const* entries = *reinterpret_cast<const uint8_t* const* const*>(inner_map + 0x18);
+                if (entries && entry_cnt > 8192u) {
+                    out_count = 0;
+                    return false;
+                }
+                if (!entries || entry_cnt == 0) continue;
+                for (uint32_t j = 0; j < entry_cnt && out_count < max_out; ++j) {
+                    const uint8_t* entry = entries[j];
+                    if (!entry) continue;
+                    const uint8_t* icon = *reinterpret_cast<const uint8_t* const*>(entry + 0x18);
+                    append_icon(icon);
+                }
+            }
+        }
+
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out_count = 0;
         return false;
     }
 }
 
-struct MirrorCallGuard {
-    bool prev = false;
-    MirrorCallGuard() noexcept : prev(g_in_minimap_mirror_call) { g_in_minimap_mirror_call = true; }
-    ~MirrorCallGuard() noexcept { g_in_minimap_mirror_call = prev; }
-};
-
-struct LiveWorldMapHookRef {
+struct LiveUiMapTarget {
     void* obj = nullptr;
-    uintptr_t* our_vt = nullptr;
-    FnUiMapFindIcon orig_find = nullptr;
-    FnUiMapAddIcon orig_add = nullptr;
-    FnUiMapRemoveIcon orig_rem = nullptr;
+    uintptr_t* vt = nullptr;
+    FnUiMapFindIcon find_fn = nullptr;
+    FnUiMapAddIcon add_fn = nullptr;
+    FnUiMapRemoveIcon rem_fn = nullptr;
 };
 
 uintptr_t* seh_read_obj_vtable(void* obj) noexcept;
 bool seh_enumerate_ui_map_roots(const ResolvedQuestSymbols& syms, void** out_roots, size_t max_roots, size_t& out_count) noexcept;
+void seh_read_rtti_class_name(const ResolvedQuestSymbols& syms, uintptr_t col_va, char* out_buf, size_t buf_sz) noexcept;
 
-bool find_live_world_map_hook(LiveWorldMapHookRef& out) noexcept {
-    out = LiveWorldMapHookRef{};
-    // Always verify against currently registered live UIMapManager roots so a destroyed/tearing-down
-    // WorldMap in a lower slot can never be dereferenced or shadow a recreated WorldMap.
+// Read-only discovery of live WorldMap and MiniMap instances from g_ui_map_managers.
+// Never mutates *(void**)world_map or *(void**)minimap so sibling map mods (DesertLink Live Map,
+// Simple Cinematic Travel, Glint Spotter, Crimson Route) always see intact .rdata vtables.
+bool seh_discover_live_ui_map_targets(const ResolvedQuestSymbols& syms,
+    LiveUiMapTarget& out_wm, LiveUiMapTarget& out_mm) noexcept {
+    out_wm = LiveUiMapTarget{};
+    out_mm = LiveUiMapTarget{};
     void* live_roots[kMaxUiMapHooks]{};
     size_t live_root_count = 0;
-    if (!seh_enumerate_ui_map_roots(g_server_syms, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
+    if (!seh_enumerate_ui_map_roots(syms, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
         return false;
     }
-    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-        if (!g_ui_map_slots[s].is_world_map.load(std::memory_order_acquire)) {
-            continue;
-        }
-        void* obj = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-        uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
-        const FnUiMapFindIcon fn_find = g_ui_map_slots[s].orig_find_icon.load(std::memory_order_acquire);
-        const FnUiMapAddIcon fn_add = resolve_live_ui_map_slot_fn(
-            &g_ui_map_slots[s], kUiMapVtableSlotAddIcon,
-            g_ui_map_slots[s].orig_add_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
-        const FnUiMapRemoveIcon fn_rem = resolve_live_ui_map_slot_fn(
-            &g_ui_map_slots[s], kUiMapVtableSlotRemoveIcon,
-            g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-        if (!obj || !our_vt || !fn_find || !fn_add || !fn_rem) {
-            continue;
-        }
-        bool still_registered = false;
-        for (size_t r = 0; r < live_root_count; ++r) {
-            if (live_roots[r] == obj) {
-                still_registered = true;
-                break;
+    __try {
+        static constexpr uint8_t kAddRcx3D0[7] = {0x48, 0x81, 0xC1, 0xD0, 0x03, 0x00, 0x00};
+        for (size_t i = 0; i < live_root_count; ++i) {
+            void* root = live_roots[i];
+            if (!root) continue;
+            auto* vt = *reinterpret_cast<uintptr_t**>(root);
+            const uintptr_t vt_va = reinterpret_cast<uintptr_t>(vt);
+            if (!vt || vt_va < sizeof(uintptr_t)) continue;
+            const bool vt_in_exe =
+                is_in_module(vt_va - sizeof(uintptr_t), syms.module_base, syms.image_size) &&
+                is_in_module(vt_va + kUiMapMinVtableSlots * sizeof(uintptr_t) - 1, syms.module_base, syms.image_size);
+            if (!vt_in_exe && !is_in_module(vt[-1], syms.module_base, syms.image_size)) {
+                continue;
+            }
+            const uintptr_t fn_find = *reinterpret_cast<const volatile uintptr_t*>(vt + kUiMapVtableSlotFindIcon);
+            const uintptr_t fn_add = *reinterpret_cast<const volatile uintptr_t*>(vt + kUiMapVtableSlotAddIcon);
+            const uintptr_t fn_rem = *reinterpret_cast<const volatile uintptr_t*>(vt + kUiMapVtableSlotRemoveIcon);
+            const auto is_valid_fn = [&](uintptr_t fn_va) noexcept -> bool {
+                return is_in_range(fn_va, syms.code_base, syms.code_size) || is_executable_code_ptr(fn_va);
+            };
+            if (!is_valid_fn(fn_find) || !is_valid_fn(fn_add) || !is_valid_fn(fn_rem)) {
+                continue;
+            }
+            // Prefer RTTI class identification so sibling hooks on slot 173 (findIcon) never
+            // misclassify WorldMap as MiniMap; fall back to WorldMap::findIcon's prologue bytes.
+            char rtti_name[96] = {};
+            seh_read_rtti_class_name(syms, vt[-1], rtti_name, sizeof(rtti_name));
+            bool is_wm = false;
+            bool is_mm = false;
+            if (std::strstr(rtti_name, "WorldMap") != nullptr) {
+                is_wm = true;
+            } else if (std::strstr(rtti_name, "MiniMap") != nullptr) {
+                is_mm = true;
+            } else if (is_in_range(fn_find, syms.code_base, syms.code_size) &&
+                       fn_find + 0x30 <= syms.code_base + syms.code_size) {
+                const auto* code_bytes = reinterpret_cast<const uint8_t*>(fn_find);
+                for (size_t b = 0; b + sizeof(kAddRcx3D0) <= 0x30; ++b) {
+                    if (std::memcmp(code_bytes + b, kAddRcx3D0, sizeof(kAddRcx3D0)) == 0) {
+                        is_wm = true;
+                        break;
+                    }
+                }
+                if (!is_wm) {
+                    is_mm = true;
+                }
+            }
+            LiveUiMapTarget tgt{};
+            tgt.obj = root;
+            tgt.vt = vt;
+            tgt.find_fn = reinterpret_cast<FnUiMapFindIcon>(fn_find);
+            tgt.add_fn = reinterpret_cast<FnUiMapAddIcon>(fn_add);
+            tgt.rem_fn = reinterpret_cast<FnUiMapRemoveIcon>(fn_rem);
+            if (is_wm && !out_wm.obj) {
+                out_wm = tgt;
+            } else if (is_mm && !out_mm.obj) {
+                out_mm = tgt;
             }
         }
-        if (!still_registered) {
-            continue;
-        }
-        if (seh_read_obj_vtable(obj) != our_vt) {
-            continue;
-        }
-        out.obj = obj;
-        out.our_vt = our_vt;
-        out.orig_find = fn_find;
-        out.orig_add = fn_add;
-        out.orig_rem = fn_rem;
-        return true;
-    }
-    return false;
-}
-
-bool find_live_minimap_hook(void*& out_mm_obj) noexcept {
-    out_mm_obj = nullptr;
-    void* live_roots[kMaxUiMapHooks]{};
-    size_t live_root_count = 0;
-    if (!seh_enumerate_ui_map_roots(g_server_syms, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
+        return out_wm.obj != nullptr || out_mm.obj != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_wm = LiveUiMapTarget{};
+        out_mm = LiveUiMapTarget{};
         return false;
     }
-    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-        if (g_ui_map_slots[s].is_world_map.load(std::memory_order_acquire)) {
-            continue;
-        }
-        void* obj = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-        uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
-        if (!obj || !our_vt) {
-            continue;
-        }
-        bool still_registered = false;
-        for (size_t r = 0; r < live_root_count; ++r) {
-            if (live_roots[r] == obj) {
-                still_registered = true;
-                break;
-            }
-        }
-        if (!still_registered || seh_read_obj_vtable(obj) != our_vt) {
-            continue;
-        }
-        out_mm_obj = obj;
-        return true;
-    }
-    return false;
 }
 
 bool ui_map_keys_equal(const UiMapIconKey& a, const UiMapIconKey& b) noexcept {
     return a.lg_idx == b.lg_idx && a.scene_idx == b.scene_idx && a.type == b.type;
-}
-
-void seed_existing_minimap_icons_into_tracker(uint64_t now_ms) {
-    void* mm_obj = nullptr;
-    if (!find_live_minimap_hook(mm_obj)) {
-        return;
-    }
-    std::vector<SeededMinimapIcon> seeded(64);
-    size_t seeded_count = 0;
-    if (!seh_seed_live_minimap_actor_icons(g_server_syms, mm_obj, seeded.data(), seeded.size(), seeded_count) ||
-        seeded_count == 0) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-    for (size_t i = 0; i < seeded_count; ++i) {
-        const auto& s = seeded[i];
-        bool exists = false;
-        for (auto& e : g_mirrored_icons) {
-            if (e.texture_id == s.texture_id && ui_map_keys_equal(e.key, s.key) && e.uid == s.uid) {
-                e.pos[0] = s.pos[0];
-                e.pos[1] = s.pos[1];
-                e.pos[2] = s.pos[2];
-                if (e.template_name.empty()) {
-                    e.template_name = s.template_name;
-                }
-                e.last_seen_ms = now_ms;
-                exists = true;
-                break;
-            }
-        }
-        if (!exists && g_mirrored_icons.size() < kMaxMirroredMinimapIcons) {
-            MirroredMinimapIcon rec{};
-            rec.texture_id = s.texture_id;
-            rec.key = s.key;
-            rec.uid = s.uid;
-            rec.scale_arg5 = 0.0f;
-            rec.pos[0] = s.pos[0];
-            rec.pos[1] = s.pos[1];
-            rec.pos[2] = s.pos[2];
-            rec.template_name = s.template_name;
-            rec.mirrored_on_wm = false;
-            rec.last_seen_ms = now_ms;
-            g_mirrored_icons.push_back(std::move(rec));
-        }
-    }
-}
-
-bool seh_copy_add_icon_args(
-    void* a5,
-    void* a6,
-    void* a7,
-    const char* template_name,
-    float& out_scale,
-    float out_pos[3],
-    float out_extra[4],
-    char out_tpl[128]) noexcept {
-    out_scale = 0.0f;
-    out_pos[0] = out_pos[1] = out_pos[2] = 0.0f;
-    out_extra[0] = out_extra[1] = out_extra[2] = out_extra[3] = 0.0f;
-    out_tpl[0] = '\0';
-    if (!template_name) {
-        return false;
-    }
-    __try {
-        if (a5) {
-            out_scale = *reinterpret_cast<const float*>(a5);
-        }
-        if (a6) {
-            const auto* fp = reinterpret_cast<const float*>(a6);
-            out_pos[0] = fp[0];
-            out_pos[1] = fp[1];
-            out_pos[2] = fp[2];
-        }
-        if (a7) {
-            const auto* ep = reinterpret_cast<const float*>(a7);
-            out_extra[0] = ep[0];
-            out_extra[1] = ep[1];
-            out_extra[2] = ep[2];
-        }
-        size_t n = 0;
-        while (n + 1 < 128 && template_name[n] != '\0') {
-            out_tpl[n] = template_name[n];
-            ++n;
-        }
-        out_tpl[n] = '\0';
-        return n > 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        out_tpl[0] = '\0';
-        return false;
-    }
 }
 
 void* seh_call_find_map_icon(FnUiMapFindIcon fn, void* ui_map, uint16_t tex_id,
@@ -1784,13 +1764,13 @@ bool try_add_mirrored_world_map_icon_with_fallback(
     void* a7,
     const char* native_template_name,
     uint8_t a9,
-    void* a10,
     uint8_t a11,
     bool& out_used_fallback) noexcept {
     out_used_fallback = false;
     if (native_template_name && native_template_name[0] != '\0') {
+        UiMapAddParamList native_params{};
         if (seh_call_add_map_icon(
-                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, native_template_name, a9, a10, a11) &&
+                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, native_template_name, a9, &native_params, a11) &&
             seh_verify_and_enable_mirrored_world_map_icon(find_fn, wm_obj, tex_id, key, uid_val)) {
             return true;
         }
@@ -1798,8 +1778,9 @@ bool try_add_mirrored_world_map_icon_with_fallback(
     const char* fallback_tpl = world_map_fallback_template_for_minimap_texture(tex_id);
     if (fallback_tpl && fallback_tpl[0] != '\0' &&
         (!native_template_name || std::strcmp(native_template_name, fallback_tpl) != 0)) {
+        UiMapAddParamList fallback_params{};
         if (seh_call_add_map_icon(
-                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, fallback_tpl, a9, a10, a11) &&
+                add_fn, wm_obj, tex_id, key, uid_val, a5, a6, a7, fallback_tpl, a9, &fallback_params, a11) &&
             seh_verify_and_enable_mirrored_world_map_icon(find_fn, wm_obj, tex_id, key, uid_val)) {
             out_used_fallback = true;
             return true;
@@ -1977,37 +1958,83 @@ void clear_ui_tooltip_cache_on_ui_thread() noexcept {
     g_custom_tooltip_active = false;
 }
 
-void __fastcall nax_qh_mini_map_update_hook(void* self, float dt) {
-    HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
-    if (!slot) {
-        return;
+struct UiFrameTickGuard {
+    bool entered = false;
+    UiFrameTickGuard() noexcept {
+        if (!g_in_ui_frame_map_tick) {
+            g_in_ui_frame_map_tick = true;
+            entered = true;
+        }
     }
-    const FnUiMapUpdate orig_upd = resolve_live_ui_map_slot_fn(
-        slot, kUiMapVtableSlotUpdate,
-        slot->orig_update.load(std::memory_order_acquire),
-        reinterpret_cast<const void*>(&nax_qh_mini_map_update_hook));
-    if (orig_upd) {
-        orig_upd(self, dt);
+    ~UiFrameTickGuard() noexcept {
+        if (entered) {
+            g_in_ui_frame_map_tick = false;
+        }
     }
-}
+};
 
-void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
-    HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
-    if (!slot) {
-        return;
-    }
-    const FnUiMapUpdate orig_upd = resolve_live_ui_map_slot_fn(
-        slot, kUiMapVtableSlotUpdate,
-        slot->orig_update.load(std::memory_order_acquire),
-        reinterpret_cast<const void*>(&nax_qh_world_map_update_hook));
-    if (!orig_upd) {
+// Runs exclusively on the UI thread inside our non-map UIGamePlayControlRoot::update hook,
+// immediately after WorldMap::update and MiniMap::update, while leaving *(void**)world_map
+// and *(void**)minimap permanently untouched at CrimsonDesert.exe .rdata.
+void run_ui_thread_map_tick(uint64_t now_ms) {
+    UiFrameTickGuard guard;
+    if (!guard.entered || g_server_shutdown.load(std::memory_order_acquire)) {
         return;
     }
 
-    // Lock any asynchronously created unenabled Abyss Nexus WorldMap icons BEFORE orig_upd
-    // processes hover or click input on this frame. Never hold g_pending_tp_locks_mutex across engine calls.
-    if (!g_server_shutdown.load(std::memory_order_acquire) &&
-        g_world_ready_atomic.load(std::memory_order_acquire)) {
+    LiveUiMapTarget wm{};
+    LiveUiMapTarget mm{};
+    if (!seh_discover_live_ui_map_targets(g_server_syms, wm, mm) || !wm.obj) {
+        return;
+    }
+
+    if (wm.obj != g_last_wm_root_seen) {
+        g_last_wm_root_seen = wm.obj;
+        clear_pending_tp_locks();
+        for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
+            g_wm_tp_drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
+        }
+        g_tp_sync_requested.store(true, std::memory_order_release);
+        g_mirror_sync_requested.store(true, std::memory_order_release);
+        clear_ui_tooltip_cache_on_ui_thread();
+    }
+    if (mm.obj != g_last_mm_root_seen) {
+        g_last_mm_root_seen = mm.obj;
+        for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
+            g_mm_tp_drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
+        }
+        g_tp_sync_requested.store(true, std::memory_order_release);
+    }
+
+    if (g_tooltip_reset_requested.exchange(false, std::memory_order_acq_rel)) {
+        const bool was_active = g_custom_tooltip_active;
+        clear_ui_tooltip_cache_on_ui_thread();
+        if (was_active) {
+            seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
+        }
+    }
+
+    const bool world_ready = g_world_ready_atomic.load(std::memory_order_acquire);
+
+    // Handle reload cleanup cleanly on the UI thread once the world is ready again.
+    if (world_ready && g_reload_cleanup_requested.exchange(false, std::memory_order_acq_rel)) {
+        std::vector<MirroredMinimapIcon> to_remove;
+        {
+            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+            to_remove.swap(g_mirrored_icons);
+        }
+        if (wm.rem_fn) {
+            for (const auto& e : to_remove) {
+                if (e.mirrored_on_wm) {
+                    seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, e.texture_id, &e.key, e.uid);
+                }
+            }
+        }
+    }
+
+    // 1. Drain deferred fast-travel locks on asynchronously materialized Grey Abyss Nexus icons.
+    // Fails closed by removing any unenabled icon whose isTeleportable=0 lock fails or times out.
+    if (world_ready) {
         std::vector<PendingTpLock> pending_locks;
         {
             std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
@@ -2016,17 +2043,28 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
             }
         }
         if (!pending_locks.empty()) {
-            const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-            const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-                slot, kUiMapVtableSlotRemoveIcon,
-                slot->orig_remove_icon.load(std::memory_order_acquire),
-                reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-            const uint64_t now_ms = GetTickCount64();
             std::vector<PendingTpLock> still_pending;
             for (const auto& item : pending_locks) {
+                if (item.remove_on_materialize) {
+                    if (wm.find_fn &&
+                        seh_call_find_map_icon(wm.find_fn, wm.obj, item.texture_id, &item.key, item.uid) != nullptr) {
+                        if (wm.rem_fn) {
+                            seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, item.texture_id, &item.key, item.uid);
+                        }
+                    } else if (now_ms >= item.queued_ms &&
+                               (now_ms - item.queued_ms) < kPendingTpLockTimeoutMs) {
+                        still_pending.push_back(item);
+                    } else if (wm.rem_fn) {
+                        seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, item.texture_id, &item.key, item.uid);
+                    }
+                    continue;
+                }
                 ClearTeleportableDiag diag{};
-                if (orig_find &&
-                    seh_clear_world_map_icon_teleportable(orig_find, self, item.texture_id, &item.key, item.uid, &diag)) {
+                if (wm.find_fn &&
+                    seh_clear_world_map_icon_teleportable(wm.find_fn, wm.obj, item.texture_id, &item.key, item.uid, &diag)) {
+                    if (item.row_idx < kMaxTrackedTeleporterPads) {
+                        g_wm_tp_drawn_states[item.row_idx].store(kTpDrawnStateDisabled, std::memory_order_release);
+                    }
                     const uint32_t n = g_async_tp_locks_succeeded.fetch_add(1u, std::memory_order_relaxed) + 1u;
                     g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
                     if (n == 1u) {
@@ -2039,8 +2077,11 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                            (now_ms - item.queued_ms) < kPendingTpLockTimeoutMs) {
                     still_pending.push_back(item);
                 } else {
-                    if (orig_rem) {
-                        orig_rem(self, item.texture_id, &item.key, item.uid);
+                    if (wm.rem_fn) {
+                        seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, item.texture_id, &item.key, item.uid);
+                    }
+                    if (item.row_idx < kMaxTrackedTeleporterPads) {
+                        g_wm_tp_drawn_states[item.row_idx].store(kTpDrawnStateFailed, std::memory_order_release);
                     }
                     const uint32_t fails = g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
                     if (fails <= 3u || (fails & 63u) == 0u) {
@@ -2051,77 +2092,179 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                 }
             }
             if (!still_pending.empty()) {
-                std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
                 for (const auto& it : still_pending) {
-                    if (g_pending_tp_locks.size() < kMaxPendingTpLocks) {
-                        g_pending_tp_locks.push_back(it);
+                    if (!enqueue_pending_tp_lock_dedup(it)) {
+                        if (wm.rem_fn) {
+                            seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, it.texture_id, &it.key, it.uid);
+                        }
+                        if (!it.remove_on_materialize && it.row_idx < kMaxTrackedTeleporterPads) {
+                            g_wm_tp_drawn_states[it.row_idx].store(kTpDrawnStateFailed, std::memory_order_release);
+                        }
+                        g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed);
                     }
                 }
             }
         }
     }
 
-    orig_upd(self, dt);
-
-    if (g_server_shutdown.load(std::memory_order_acquire)) {
-        return;
-    }
-
-    if (g_tooltip_reset_requested.exchange(false, std::memory_order_acq_rel)) {
-        const bool was_active = g_custom_tooltip_active;
+    // Read World Map open/hover state (needed for immediate reconciliation on map open and tooltips).
+    bool is_open = false;
+    void* hovered = nullptr;
+    uint16_t hov_tex = 0xFFFFu;
+    UiMapIconKey hov_key{};
+    uint32_t hov_uid = 0u;
+    float hov_pos[3] = {};
+    const bool hover_ok = seh_read_world_map_hover_state(
+        wm.obj, is_open, hovered, hov_tex, hov_key, hov_uid, hov_pos);
+    const bool wm_open = hover_ok && is_open;
+    const bool just_opened = wm_open && !g_world_map_was_open;
+    g_world_map_was_open = wm_open;
+    if (!wm_open) {
         clear_ui_tooltip_cache_on_ui_thread();
-        if (was_active) {
-            seh_hide_world_map_custom_tooltip(g_server_syms, self);
-        }
     }
 
-    // Drain queued World Map mirror removals exclusively on the UI thread while the world is ready,
-    // so wm_root icon containers are never mutated from the simulation thread or mid-teleport teardown.
-    if (g_world_ready_atomic.load(std::memory_order_acquire)) {
-        std::vector<PendingMirrorRemoval> pending_removals;
-        {
-            std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-            if (!g_pending_wm_mirror_removals.empty()) {
-                pending_removals.swap(g_pending_wm_mirror_removals);
-            }
-        }
-        if (!pending_removals.empty()) {
-            const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-                slot, kUiMapVtableSlotRemoveIcon,
-                slot->orig_remove_icon.load(std::memory_order_acquire),
-                reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-            if (orig_rem) {
-                MirrorCallGuard mguard;
-                for (const auto& rem : pending_removals) {
-                    seh_call_remove_map_icon_ex(orig_rem, self, rem.texture_id, &rem.key, rem.uid);
+    // 2. Reconcile Grey/Disabled Abyss Nexus teleporter icons directly on WorldMap & MiniMap.
+    // LevelGimmickSceneObjectInfo+0x0B remains untouched (vanilla=1), so the engine natively
+    // renders only unlocked pads in Blue and unenabled pads can never spawn as fast-travelable Blue.
+    const bool tp_sync_req = g_tp_sync_requested.exchange(false, std::memory_order_acq_rel);
+    if (world_ready &&
+        (just_opened || tp_sync_req ||
+         (now_ms >= g_last_tp_reconcile_ms && (now_ms - g_last_tp_reconcile_ms) >= 500u))) {
+        g_last_tp_reconcile_ms = now_ms;
+        const TpKnLookupTable* tbl = g_tp_kn_table_ptr.load(std::memory_order_acquire);
+        if (tbl && !tbl->rows.empty()) {
+            RawPlayerState ps{};
+            const uint8_t* kn_arr = nullptr;
+            uint32_t kn_cnt = 0;
+            if (seh_read_player_state(g_server_syms, ps) && ps.ready && ps.self_comps &&
+                seh_read_knowledge_learned_array(ps.self_comps, kn_arr, kn_cnt)) {
+                const bool reveal_tp = g_reveal_teleporters_atomic.load(std::memory_order_acquire);
+                char field_tpl[128] = {};
+                char sky_tpl[128] = {};
+                if (!seh_resolve_minimap_icon_template_name(g_server_syms, kTexAbyssRuinsDisabled, field_tpl, sizeof(field_tpl))) {
+                    std::snprintf(field_tpl, sizeof(field_tpl), "MapIcon_Abyss_Ruins_Disabled");
+                }
+                if (!seh_resolve_minimap_icon_template_name(g_server_syms, kTexAbyssRuinsSkyDisabled, sky_tpl, sizeof(sky_tpl))) {
+                    std::snprintf(sky_tpl, sizeof(sky_tpl), "%s", field_tpl);
+                }
+                float scale_zero = 0.0f;
+                float extra_zero[4] = {};
+                const size_t row_count = std::min<size_t>(tbl->rows.size(), kMaxTrackedTeleporterPads);
+                uint32_t wm_added = 0;
+                uint32_t wm_removed = 0;
+                for (size_t i = 0; i < row_count; ++i) {
+                    const auto& row = tbl->rows[i];
+                    if (!row.is_open_world) {
+                        continue;
+                    }
+                    const bool is_unlocked = seh_is_knowledge_learned_at_level(kn_arr, kn_cnt, row.kn_idx, row.req_level);
+                    const uint16_t disabled_tex = row.is_sky_island ? kTexAbyssRuinsSkyDisabled : kTexAbyssRuinsDisabled;
+                    const char* tpl = row.is_sky_island ? sky_tpl : field_tpl;
+                    UiMapIconKey key{};
+                    key.lg_idx = row.lg_idx;
+                    key.scene_idx = row.scene_idx;
+                    key.type = kMapIconTypeLevelGimmick;
+                    float pos[3] = {row.x, row.y, row.z};
+
+                    const bool want_grey = reveal_tp && !is_unlocked;
+                    const uint8_t cur_wm = g_wm_tp_drawn_states[i].load(std::memory_order_acquire);
+                    if (want_grey) {
+                        const bool need_wm_add =
+                            (cur_wm != kTpDrawnStateDisabled &&
+                             cur_wm != kTpDrawnStatePending &&
+                             cur_wm != kTpDrawnStateFailed) ||
+                            (just_opened && cur_wm == kTpDrawnStateDisabled && wm.find_fn &&
+                             seh_call_find_map_icon(wm.find_fn, wm.obj, disabled_tex, &key, 0u) == nullptr);
+                        if (need_wm_add && wm.add_fn) {
+                            UiMapAddParamList wm_empty_params{};
+                            if (seh_call_add_map_icon(wm.add_fn, wm.obj, disabled_tex, &key, 0u,
+                                    &scale_zero, pos, extra_zero, tpl, 0u, &wm_empty_params, 0u)) {
+                                ClearTeleportableDiag diag{};
+                                if (wm.find_fn && seh_clear_world_map_icon_teleportable(
+                                        wm.find_fn, wm.obj, disabled_tex, &key, 0u, &diag)) {
+                                    g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
+                                    g_wm_tp_drawn_states[i].store(kTpDrawnStateDisabled, std::memory_order_release);
+                                    ++wm_added;
+                                } else if (std::strcmp(diag.reason, "find_null") == 0) {
+                                    if (enqueue_pending_tp_lock_dedup(PendingTpLock{disabled_tex, key, 0u, i, now_ms, false})) {
+                                        g_wm_tp_drawn_states[i].store(kTpDrawnStatePending, std::memory_order_release);
+                                        ++wm_added;
+                                    } else {
+                                        if (wm.rem_fn) {
+                                            seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, disabled_tex, &key, 0u);
+                                        }
+                                        g_wm_tp_drawn_states[i].store(kTpDrawnStateFailed, std::memory_order_release);
+                                        g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed);
+                                    }
+                                } else {
+                                    if (wm.rem_fn) {
+                                        seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, disabled_tex, &key, 0u);
+                                    }
+                                    g_wm_tp_drawn_states[i].store(kTpDrawnStateFailed, std::memory_order_release);
+                                    g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed);
+                                }
+                            }
+                        }
+                        if (mm.obj && mm.add_fn && g_mm_tp_drawn_states[i].load(std::memory_order_acquire) != kTpDrawnStateDisabled) {
+                            UiMapAddParamList mm_empty_params{};
+                            if (seh_call_add_map_icon(mm.add_fn, mm.obj, disabled_tex, &key, 0u,
+                                    &scale_zero, pos, extra_zero, tpl, 0u, &mm_empty_params, 0u)) {
+                                g_mm_tp_drawn_states[i].store(kTpDrawnStateDisabled, std::memory_order_release);
+                            }
+                        }
+                    } else {
+                        mark_pending_tp_lock_for_removal(disabled_tex, key, 0u);
+                        const bool wm_had_unknown_grey = (cur_wm == kTpDrawnStateUnknown) && wm.find_fn &&
+                            (seh_call_find_map_icon(wm.find_fn, wm.obj, disabled_tex, &key, 0u) != nullptr);
+                        if ((cur_wm == kTpDrawnStateDisabled || cur_wm == kTpDrawnStatePending || wm_had_unknown_grey) && wm.rem_fn) {
+                            seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, disabled_tex, &key, 0u);
+                            ++wm_removed;
+                        }
+                        if (cur_wm == kTpDrawnStateDisabled || cur_wm == kTpDrawnStatePending ||
+                            cur_wm == kTpDrawnStateUnknown ||
+                            (cur_wm == kTpDrawnStateFailed && (!reveal_tp || is_unlocked))) {
+                            g_wm_tp_drawn_states[i].store(
+                                is_unlocked ? kTpDrawnStateEnabled : kTpDrawnStateHidden,
+                                std::memory_order_release);
+                        }
+                        const uint8_t cur_mm = g_mm_tp_drawn_states[i].load(std::memory_order_acquire);
+                        const bool mm_had_unknown_grey = mm.obj && (cur_mm == kTpDrawnStateUnknown) && mm.find_fn &&
+                            (seh_call_find_map_icon(mm.find_fn, mm.obj, disabled_tex, &key, 0u) != nullptr);
+                        if (mm.obj && mm.rem_fn && (cur_mm == kTpDrawnStateDisabled || mm_had_unknown_grey)) {
+                            seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, disabled_tex, &key, 0u);
+                        }
+                        if (mm.obj && (cur_mm == kTpDrawnStateDisabled || cur_mm == kTpDrawnStateUnknown)) {
+                            g_mm_tp_drawn_states[i].store(
+                                is_unlocked ? kTpDrawnStateEnabled : kTpDrawnStateHidden,
+                                std::memory_order_release);
+                        }
+                    }
+                }
+                if (wm_added > 0 || wm_removed > 0) {
+                    nax::Logger::instance().info(
+                        "Synchronized Grey Abyss Nexus map icons on UI thread (reveal=%d, added=%u, removed=%u, lockedNonTeleportable=%u).",
+                        reveal_tp ? 1 : 0, wm_added, wm_removed,
+                        g_non_teleportable_icons_locked.load(std::memory_order_relaxed));
                 }
             }
         }
     }
 
-    // Handle live disable cleanup on the UI thread (even while the World Map is closed)
-    // so wm_root icon containers are never mutated concurrently from the simulation thread.
-    if (g_world_ready_atomic.load(std::memory_order_acquire) &&
+    // 3. Handle live disable cleanup of mirrored Minimap icons on the UI thread (even when World Map is closed).
+    const bool mirror_enabled = g_mirror_minimap_icons_atomic.load(std::memory_order_acquire);
+    if (world_ready &&
         g_mirror_disable_requested.exchange(false, std::memory_order_acq_rel) &&
-        !g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-            slot, kUiMapVtableSlotRemoveIcon,
-            slot->orig_remove_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
+        !mirror_enabled) {
         std::vector<MirroredMinimapIcon> to_remove;
         {
             std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-            to_remove = g_mirrored_icons;
-            for (auto& cur : g_mirrored_icons) {
-                cur.mirrored_on_wm = false;
-            }
+            to_remove.swap(g_mirrored_icons);
         }
-        if (orig_rem && !to_remove.empty()) {
+        if (wm.rem_fn && !to_remove.empty()) {
             uint32_t removed_count = 0;
-            MirrorCallGuard mguard;
             for (const auto& e : to_remove) {
                 if (e.mirrored_on_wm &&
-                    seh_call_remove_map_icon_ex(orig_rem, self, e.texture_id, &e.key, e.uid)) {
+                    seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, e.texture_id, &e.key, e.uid)) {
                     ++removed_count;
                 }
             }
@@ -2133,58 +2276,96 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         }
     }
 
-    bool is_open = false;
-    void* hovered = nullptr;
-    uint16_t hov_tex = 0xFFFFu;
-    UiMapIconKey hov_key{};
-    uint32_t hov_uid = 0u;
-    float hov_pos[3] = {};
-    if (!seh_read_world_map_hover_state(self, is_open, hovered, hov_tex, hov_key, hov_uid, hov_pos) || !is_open) {
-        g_world_map_was_open = false;
-        clear_ui_tooltip_cache_on_ui_thread();
-        return;
-    }
-    const bool just_opened = !g_world_map_was_open;
-    g_world_map_was_open = true;
-
-    const bool mirror_enabled = g_mirror_minimap_icons_atomic.load(std::memory_order_acquire);
-    if (!mirror_enabled) {
-        if (g_custom_tooltip_active) {
+    if (!wm_open || !world_ready) {
+        if (!world_ready) {
             clear_ui_tooltip_cache_on_ui_thread();
-            seh_hide_world_map_custom_tooltip(g_server_syms, self);
         }
         return;
     }
 
-    const uint64_t now_ms = GetTickCount64();
+    if (!mirror_enabled) {
+        if (g_custom_tooltip_active) {
+            clear_ui_tooltip_cache_on_ui_thread();
+            seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
+        }
+        return;
+    }
 
-    // Reconcile mirrored Minimap icons directly on the UI thread when the World Map opens,
-    // after post-load world readiness settles, or periodically while open. This seeds any icons
-    // that were already on the Minimap before hooking and ensures WorldMapIcon+0x2A8 is enabled.
+    // 4. Reconcile mirrored Minimap icons directly on the UI thread by diffing MiniMap's live icon containers.
     const bool sync_requested = g_mirror_sync_requested.exchange(false, std::memory_order_acq_rel);
-    if (g_world_ready_atomic.load(std::memory_order_acquire) &&
+    if (world_ready && mm.obj && wm.find_fn && wm.add_fn &&
         (just_opened || sync_requested ||
-         (now_ms >= g_last_mirror_reconcile_ms && (now_ms - g_last_mirror_reconcile_ms) >= 500u))) {
+         (now_ms >= g_last_mirror_reconcile_ms && (now_ms - g_last_mirror_reconcile_ms) >= 350u))) {
         g_last_mirror_reconcile_ms = now_ms;
-        seed_existing_minimap_icons_into_tracker(now_ms);
-        const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-        const FnUiMapAddIcon orig_add = resolve_live_ui_map_slot_fn(
-            slot, kUiMapVtableSlotAddIcon,
-            slot->orig_add_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
-        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-            slot, kUiMapVtableSlotRemoveIcon,
-            slot->orig_remove_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-        if (orig_find && orig_add) {
+        std::vector<SeededMinimapIcon> live_mm(kMaxMirroredMinimapIcons);
+        size_t live_mm_count = 0;
+        if (seh_seed_live_minimap_actor_icons(g_server_syms, mm.obj, live_mm.data(), live_mm.size(), live_mm_count)) {
+            std::vector<MirroredMinimapIcon> stale_removals;
             std::vector<MirroredMinimapIcon> snapshot;
             {
                 std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
+                // Remove icons that disappeared from MiniMap (looted/despawned).
+                for (auto it = g_mirrored_icons.begin(); it != g_mirrored_icons.end();) {
+                    bool still_on_mm = false;
+                    for (size_t i = 0; i < live_mm_count; ++i) {
+                        if (live_mm[i].texture_id == it->texture_id &&
+                            ui_map_keys_equal(live_mm[i].key, it->key) &&
+                            live_mm[i].uid == it->uid) {
+                            still_on_mm = true;
+                            break;
+                        }
+                    }
+                    if (!still_on_mm) {
+                        if (it->mirrored_on_wm) {
+                            stale_removals.push_back(*it);
+                        }
+                        it = g_mirrored_icons.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                // Insert or update icons currently present on MiniMap.
+                for (size_t i = 0; i < live_mm_count; ++i) {
+                    const auto& s = live_mm[i];
+                    bool exists = false;
+                    for (auto& e : g_mirrored_icons) {
+                        if (e.texture_id == s.texture_id && ui_map_keys_equal(e.key, s.key) && e.uid == s.uid) {
+                            e.pos[0] = s.pos[0];
+                            e.pos[1] = s.pos[1];
+                            e.pos[2] = s.pos[2];
+                            if (e.template_name.empty()) {
+                                e.template_name = s.template_name;
+                            }
+                            e.last_seen_ms = now_ms;
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists && g_mirrored_icons.size() < kMaxMirroredMinimapIcons) {
+                        MirroredMinimapIcon rec{};
+                        rec.texture_id = s.texture_id;
+                        rec.key = s.key;
+                        rec.uid = s.uid;
+                        rec.scale_arg5 = 0.0f;
+                        rec.pos[0] = s.pos[0];
+                        rec.pos[1] = s.pos[1];
+                        rec.pos[2] = s.pos[2];
+                        rec.template_name = s.template_name;
+                        rec.mirrored_on_wm = false;
+                        rec.last_seen_ms = now_ms;
+                        g_mirrored_icons.push_back(std::move(rec));
+                    }
+                }
                 snapshot = g_mirrored_icons;
             }
+
+            if (wm.rem_fn) {
+                for (const auto& rem : stale_removals) {
+                    seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, rem.texture_id, &rem.key, rem.uid);
+                }
+            }
+
             if (!snapshot.empty()) {
-                UiMapAddParamList empty_params{};
-                MirrorCallGuard mguard;
                 uint32_t added_this_pass = 0;
                 uint32_t fallback_this_pass = 0;
                 for (auto& e : snapshot) {
@@ -2196,29 +2377,26 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                     bool added_now = false;
                     bool used_fallback = false;
                     if (!e.mirrored_on_wm) {
-                        // Never hijack ownership of an engine-placed World Map icon that already exists.
-                        // For puzzle/power gimmicks (+0x38=0, +0x3E=0xFFFF, e.g. GimmickKuKuBattery 0x0149),
-                        // still enable WorldMapIcon+0x2A8 so the engine's icon renders visibly on the World Map.
-                        if (seh_call_find_map_icon(orig_find, self, e.texture_id, &e.key, e.uid) != nullptr) {
+                        if (seh_call_find_map_icon(wm.find_fn, wm.obj, e.texture_id, &e.key, e.uid) != nullptr) {
                             if (is_puzzle_gimmick_minimap_texture(e.texture_id)) {
                                 seh_verify_and_enable_mirrored_world_map_icon(
-                                    orig_find, self, e.texture_id, &e.key, e.uid);
+                                    wm.find_fn, wm.obj, e.texture_id, &e.key, e.uid);
                             }
                             continue;
                         }
                         verified = try_add_mirrored_world_map_icon_with_fallback(
-                            orig_find, orig_add, self, e.texture_id, &e.key, e.uid,
+                            wm.find_fn, wm.add_fn, wm.obj, e.texture_id, &e.key, e.uid,
                             &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
-                            e.flag9, &empty_params, e.flag11, used_fallback);
+                            e.flag9, e.flag11, used_fallback);
                         added_now = verified;
                     } else {
                         verified = seh_verify_and_enable_mirrored_world_map_icon(
-                            orig_find, self, e.texture_id, &e.key, e.uid);
+                            wm.find_fn, wm.obj, e.texture_id, &e.key, e.uid);
                         if (!verified) {
                             verified = try_add_mirrored_world_map_icon_with_fallback(
-                                orig_find, orig_add, self, e.texture_id, &e.key, e.uid,
+                                wm.find_fn, wm.add_fn, wm.obj, e.texture_id, &e.key, e.uid,
                                 &e.scale_arg5, e.pos, e.extra_arg7, e.template_name.c_str(),
-                                e.flag9, &empty_params, e.flag11, used_fallback);
+                                e.flag9, e.flag11, used_fallback);
                             added_now = verified;
                         }
                     }
@@ -2246,26 +2424,24 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                             }
                             need_rollback = added_now && !found_entry;
                         }
-                        if (need_rollback && orig_rem) {
-                            seh_call_remove_map_icon_ex(orig_rem, self, e.texture_id, &e.key, e.uid);
+                        if (need_rollback && wm.rem_fn) {
+                            seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, e.texture_id, &e.key, e.uid);
                         }
                     }
                 }
                 if (added_this_pass > 0) {
                     nax::Logger::instance().info(
                         "Mirrored %u Minimap icon(s) onto World Map on UI thread (fallbackTemplate=%u).",
-                        added_this_pass,
-                        fallback_this_pass);
+                        added_this_pass, fallback_this_pass);
                 }
             }
         }
     }
 
-    // Periodically synchronize live world positions of mirrored actor icons in a single O(N) pass.
+    // 5. Periodically synchronize live world positions of mirrored actor icons in a single O(N) pass.
     if (now_ms >= g_last_mirror_pos_sync_ms && (now_ms - g_last_mirror_pos_sync_ms) >= 250u) {
         g_last_mirror_pos_sync_ms = now_ms;
-        const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-        if (orig_find) {
+        if (wm.find_fn) {
             std::vector<MirrorPosSyncTarget> to_sync;
             {
                 std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
@@ -2286,17 +2462,18 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                 for (const auto& item : to_sync) {
                     if (item.found) {
                         seh_update_world_map_icon_pos(
-                            orig_find, self, item.tex_id, &item.key, item.uid, item.x, item.y, item.z);
+                            wm.find_fn, wm.obj, item.tex_id, &item.key, item.uid, item.x, item.y, item.z);
                     }
                 }
             }
         }
     }
 
+    // 6. Show native hover tooltips for mirrored Minimap icons and puzzle gimmicks.
     if (!hovered) {
         if (g_custom_tooltip_active) {
             clear_ui_tooltip_cache_on_ui_thread();
-            seh_hide_world_map_custom_tooltip(g_server_syms, self);
+            seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
         }
         return;
     }
@@ -2315,7 +2492,6 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
                 }
             }
         }
-        // Puzzle gimmicks (+0x38=0, +0x3E=0xFFFF) have no native World Map tooltip even when engine-placed.
         if (!is_mirrored_hover && is_puzzle_gimmick_minimap_texture(hov_tex)) {
             is_mirrored_hover = true;
             matched_uid = hov_uid;
@@ -2323,7 +2499,6 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     }
 
     if (!is_mirrored_hover) {
-        // Player hovered a native World Map icon; let Crimson Desert's native tooltip own it.
         clear_ui_tooltip_cache_on_ui_thread();
         return;
     }
@@ -2342,7 +2517,7 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
         resolve_mirrored_icon_tooltip(
             g_server_syms, hov_tex, matched_uid, hov_key.lg_idx,
             hov_pos[0], hov_pos[1], hov_pos[2], german, title, desc);
-        if (seh_show_world_map_custom_tooltip(g_server_syms, self, title.c_str(), desc.c_str())) {
+        if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str())) {
             g_last_hovered_mirrored_icon = hovered;
             g_last_hovered_mirrored_tex = hov_tex;
             g_last_hovered_mirrored_key = hov_key;
@@ -2353,388 +2528,36 @@ void __fastcall nax_qh_world_map_update_hook(void* self, float dt) {
     }
 }
 
-void __fastcall nax_qh_ui_map_add_icon_hook(
-    void* self,
-    const uint16_t* texture_id,
-    const UiMapIconKey* key,
-    const uint32_t* uid,
-    void* a5,
-    void* a6,
-    void* a7,
-    const char* template_name,
-    uint8_t a9,
-    void* a10,
-    uint8_t a11) {
-
-    HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
+void __fastcall nax_qh_ui_frame_update_hook(void* self, float dt) {
+    HookedUiFrameSlot* slot = find_hooked_ui_frame_slot(self);
     if (!slot) {
         return;
     }
-    const FnUiMapFindIcon orig_find = slot->orig_find_icon.load(std::memory_order_acquire);
-    const FnUiMapAddIcon orig_add = resolve_live_ui_map_slot_fn(
-        slot, kUiMapVtableSlotAddIcon,
-        slot->orig_add_icon.load(std::memory_order_acquire),
-        reinterpret_cast<const void*>(&nax_qh_ui_map_add_icon_hook));
-    const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-        slot, kUiMapVtableSlotRemoveIcon,
-        slot->orig_remove_icon.load(std::memory_order_acquire),
-        reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-    if (!orig_add) {
+    seh_sync_live_ui_frame_vtable_slots(slot);
+    const FnUiMapUpdate orig_upd = seh_resolve_live_ui_frame_update_fn(slot);
+    if (orig_upd) {
+        orig_upd(self, dt);
+    }
+    if (self != g_active_ui_frame_obj.load(std::memory_order_acquire)) {
         return;
     }
-
-    uint16_t effective_tex = 0xFFFFu;
-    const uint16_t* forward_tex_ptr = texture_id;
-    const char* forward_template_name = template_name;
-    char resolved_tp_tpl_buf[128] = {};
-    bool has_post_drawn_state = false;
-    bool lock_fast_travel = false;
-    size_t post_row_idx = 0;
-    uint8_t post_drawn_state = kTpDrawnStateUnknown;
-    const uint32_t uid_val = uid ? *uid : 0u;
-
-    if (!g_server_shutdown.load(std::memory_order_acquire) &&
-        texture_id != nullptr && key != nullptr &&
-        key->type == kMapIconTypeLevelGimmick) {
-        const uint16_t orig_tex = *texture_id;
-        if (orig_tex == kTexAbyssRuinsEnabled || orig_tex == kTexAbyssRuinsSkyEnabled) {
-            TpKnLookupRow row{};
-            size_t row_idx = 0;
-            if (find_tp_kn_row_lockfree(key->lg_idx, key->scene_idx, row, row_idx)) {
-                const TpLiveKnowledgeState kn_state =
-                    seh_query_teleporter_unlocked_live(g_server_syms, row.kn_idx, row.req_level);
-                if (kn_state != TpLiveKnowledgeState::NotReady) {
-                    const bool is_unlocked = (kn_state == TpLiveKnowledgeState::Unlocked);
-                    const bool reveal_missing = g_reveal_teleporters_atomic.load(std::memory_order_acquire);
-                    const TeleporterMapIconDecision dec =
-                        decide_teleporter_map_icon(orig_tex, is_unlocked, reveal_missing);
-                    if (dec.remove_opposite_texture_id != 0xFFFFu && orig_rem) {
-                        orig_rem(self, dec.remove_opposite_texture_id, key, uid_val);
-                    }
-                    if (!dec.should_show) {
-                        if (row_idx < kMaxTrackedTeleporterPads) {
-                            slot->drawn_states[row_idx].store(kTpDrawnStateHidden, std::memory_order_release);
-                        }
-                        return;
-                    }
-                    effective_tex = dec.target_texture_id;
-                    forward_tex_ptr = &effective_tex;
-                    if (dec.target_template_name != nullptr) {
-                        // In v1.0.0.3999, Pearl Abyss renamed "MapIcon_Abyss_Ruins_Disabled" to
-                        // "MapIcon_Abyss_Ruins(Disabled)" in UIMapTextureInfo+0x3A -> g_ui_string_table.
-                        // Resolve it live so Grey/Disabled icons materialize via the async WorldMap queue.
-                        if (seh_resolve_minimap_icon_template_name(
-                                g_server_syms, effective_tex, resolved_tp_tpl_buf, sizeof(resolved_tp_tpl_buf))) {
-                            forward_template_name = resolved_tp_tpl_buf;
-                        } else {
-                            forward_template_name = dec.target_template_name;
-                        }
-                    }
-                    lock_fast_travel = !dec.allow_fast_travel;
-                    if (row_idx < kMaxTrackedTeleporterPads) {
-                        has_post_drawn_state = true;
-                        post_row_idx = row_idx;
-                        post_drawn_state = is_unlocked ? kTpDrawnStateEnabled : kTpDrawnStateDisabled;
-                    }
-                } else if (row_idx < kMaxTrackedTeleporterPads) {
-                    has_post_drawn_state = true;
-                    post_row_idx = row_idx;
-                    post_drawn_state = kTpDrawnStateUnknown;
-                }
-            }
-        }
-    }
-
-    orig_add(self, forward_tex_ptr, key, uid, a5, a6, a7, forward_template_name, a9, a10, a11);
-
-    // Gimmick_Knowledge_Boardpaper (0x015E) has wm_vis=1 but +0x3E=0xFFFF (missing from "WorldmapIcon"),
-    // so native WorldMap::addIcon silently drops it. Queue it into g_mirrored_icons so nax_qh_world_map_update_hook
-    // inserts it on the UI thread after post-load settle, with scale bounds, hover tooltips, and disable cleanup.
-    if (!g_server_shutdown.load(std::memory_order_acquire) &&
-        !g_in_minimap_mirror_call &&
-        slot->is_world_map.load(std::memory_order_acquire) &&
-        forward_tex_ptr != nullptr && *forward_tex_ptr == kTexKnowledgeBoardpaper &&
-        key != nullptr && orig_find != nullptr) {
-        if (seh_call_find_map_icon(orig_find, self, kTexKnowledgeBoardpaper, key, uid_val) == nullptr) {
-            float arg5_val = 0.0f;
-            float pos_val[3] = {};
-            float arg7_val[4] = {};
-            char tpl_buf[128] = {};
-            if (seh_copy_add_icon_args(a5, a6, a7, forward_template_name, arg5_val, pos_val, arg7_val, tpl_buf)) {
-                const uint64_t now_ms = GetTickCount64();
-                bool already_mirrored = false;
-                {
-                    std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-                    MirroredMinimapIcon* found = nullptr;
-                    for (auto& e : g_mirrored_icons) {
-                        if (e.texture_id == kTexKnowledgeBoardpaper && ui_map_keys_equal(e.key, *key) && e.uid == uid_val) {
-                            found = &e;
-                            break;
-                        }
-                    }
-                    if (found) {
-                        found->scale_arg5 = arg5_val;
-                        found->pos[0] = pos_val[0];
-                        found->pos[1] = pos_val[1];
-                        found->pos[2] = pos_val[2];
-                        found->extra_arg7[0] = arg7_val[0];
-                        found->extra_arg7[1] = arg7_val[1];
-                        found->extra_arg7[2] = arg7_val[2];
-                        found->extra_arg7[3] = arg7_val[3];
-                        found->flag9 = a9;
-                        found->flag11 = a11;
-                        found->template_name = tpl_buf;
-                        found->last_seen_ms = now_ms;
-                        already_mirrored = found->mirrored_on_wm;
-                    } else {
-                        if (g_mirrored_icons.size() >= kMaxMirroredMinimapIcons) {
-                            size_t oldest_idx = 0;
-                            for (size_t i = 1; i < g_mirrored_icons.size(); ++i) {
-                                if (g_mirrored_icons[i].last_seen_ms < g_mirrored_icons[oldest_idx].last_seen_ms) {
-                                    oldest_idx = i;
-                                }
-                            }
-                            if (g_mirrored_icons[oldest_idx].mirrored_on_wm &&
-                                g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
-                                const auto& ev = g_mirrored_icons[oldest_idx];
-                                g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{ev.texture_id, ev.key, ev.uid});
-                            }
-                            g_mirrored_icons.erase(g_mirrored_icons.begin() + static_cast<ptrdiff_t>(oldest_idx));
-                        }
-                        MirroredMinimapIcon rec{};
-                        rec.texture_id = kTexKnowledgeBoardpaper;
-                        rec.key = *key;
-                        rec.uid = uid_val;
-                        rec.scale_arg5 = arg5_val;
-                        rec.pos[0] = pos_val[0];
-                        rec.pos[1] = pos_val[1];
-                        rec.pos[2] = pos_val[2];
-                        rec.extra_arg7[0] = arg7_val[0];
-                        rec.extra_arg7[1] = arg7_val[1];
-                        rec.extra_arg7[2] = arg7_val[2];
-                        rec.extra_arg7[3] = arg7_val[3];
-                        rec.flag9 = a9;
-                        rec.flag11 = a11;
-                        rec.template_name = tpl_buf;
-                        rec.mirrored_on_wm = false;
-                        rec.last_seen_ms = now_ms;
-                        g_mirrored_icons.push_back(std::move(rec));
-                    }
-                }
-                if (!already_mirrored &&
-                    g_world_ready_atomic.load(std::memory_order_acquire) &&
-                    g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                    g_mirror_sync_requested.store(true, std::memory_order_release);
-                }
-            }
-        } else {
-            seh_ensure_mirrored_texture_world_map_scale_bounds(g_server_syms, kTexKnowledgeBoardpaper);
-        }
-    }
-
-    // For unenabled Abyss Nexus pads on the World Map, explicitly clear WorldMapIcon+0x2A6
-    // (isTeleportable = 0) so players can see and track missing pads without fast-traveling to them.
-    // If WorldMap::addIcon enqueued icon creation asynchronously (find_null), defer the lock to
-    // the UI-thread WorldMap::update hook (which still fails closed on mismatch or timeout).
-    if (lock_fast_travel && slot->is_world_map.load(std::memory_order_acquire)) {
-        ClearTeleportableDiag diag{};
-        const bool locked = orig_find != nullptr &&
-                            seh_clear_world_map_icon_teleportable(orig_find, self, effective_tex, key, uid_val, &diag);
-        if (locked) {
-            g_non_teleportable_icons_locked.fetch_add(1u, std::memory_order_relaxed);
-        } else if (std::strcmp(diag.reason, "find_null") == 0 && key != nullptr) {
-            // WorldMap::addIcon may enqueue icon creation asynchronously (0x1013A50);
-            // defer the isTeleportable=0 lock to the UI-thread WorldMap::update hook (which still fails closed).
-            std::lock_guard<std::mutex> lock(g_pending_tp_locks_mutex);
-            if (g_pending_tp_locks.size() < kMaxPendingTpLocks) {
-                g_pending_tp_locks.push_back(PendingTpLock{effective_tex, *key, uid_val, GetTickCount64()});
-            }
-        } else {
-            if (orig_rem && key != nullptr) {
-                orig_rem(self, effective_tex, key, uid_val);
-            }
-            if (has_post_drawn_state) {
-                post_drawn_state = kTpDrawnStateHidden;
-            }
-            const uint32_t fails = g_fast_travel_lock_fail_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
-            if (fails <= 3u || (fails & 63u) == 0u) {
-                nax::Logger::instance().warn(
-                    "Failed closed on unenabled WorldMap Abyss Nexus icon (lg=%u scene=%u tex=0x%04X fails=%u reason=%s obs_lg=%u obs_sc=%u obs_ty=%u obs_tx=0x%04X is_lg=%u is_tp=%u): removed to prevent fast travel.",
-                    key ? key->lg_idx : 0u,
-                    key ? key->scene_idx : 0u,
-                    static_cast<unsigned>(effective_tex),
-                    fails,
-                    diag.reason,
-                    diag.lg,
-                    diag.sc,
-                    static_cast<unsigned>(diag.ty),
-                    static_cast<unsigned>(diag.tx),
-                    static_cast<unsigned>(diag.is_lg),
-                    static_cast<unsigned>(diag.is_tp));
-                if (fails == 1u) {
-                    nax::Logger::instance().info(
-                        "Unenabled Abyss Nexus addIcon tpl='%s' orig_tpl='%s' uid=%u",
-                        forward_template_name ? forward_template_name : "<null>",
-                        template_name ? template_name : "<null>",
-                        uid_val);
-                }
-            }
-        }
-    }
-
-    // Record final drawn state AFTER orig_add returns so any internal virtual removeIcon() inside
-    // orig_add cannot clobber the state back to kTpDrawnStateHidden.
-    if (has_post_drawn_state) {
-        slot->drawn_states[post_row_idx].store(post_drawn_state, std::memory_order_release);
-    }
-
-    // Mirror eligible Minimap-only icons (drops, lootable corpses, NPC interactions, Abyss chests)
-    // onto the World Map so players can inspect them on the main map with hover tooltips.
-    if (!slot->is_world_map.load(std::memory_order_acquire) &&
-        !g_server_shutdown.load(std::memory_order_acquire) &&
-        !g_in_minimap_mirror_call &&
-        texture_id != nullptr && key != nullptr &&
-        is_mirrorable_minimap_texture(*texture_id)) {
-        const uint16_t m_tex = *texture_id;
-        float arg5_val = 0.0f;
-        float pos_val[3] = {};
-        float arg7_val[4] = {};
-        char tpl_buf[128] = {};
-        if (seh_copy_add_icon_args(a5, a6, a7, template_name, arg5_val, pos_val, arg7_val, tpl_buf)) {
-            const uint64_t now_ms = GetTickCount64();
-            bool already_mirrored = false;
-            {
-                std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-                MirroredMinimapIcon* found = nullptr;
-                for (auto& e : g_mirrored_icons) {
-                    if (e.texture_id == m_tex && ui_map_keys_equal(e.key, *key) && e.uid == uid_val) {
-                        found = &e;
-                        break;
-                    }
-                }
-                if (found) {
-                    found->scale_arg5 = arg5_val;
-                    found->pos[0] = pos_val[0];
-                    found->pos[1] = pos_val[1];
-                    found->pos[2] = pos_val[2];
-                    found->extra_arg7[0] = arg7_val[0];
-                    found->extra_arg7[1] = arg7_val[1];
-                    found->extra_arg7[2] = arg7_val[2];
-                    found->extra_arg7[3] = arg7_val[3];
-                    found->flag9 = a9;
-                    found->flag11 = a11;
-                    found->template_name = tpl_buf;
-                    found->last_seen_ms = now_ms;
-                    already_mirrored = found->mirrored_on_wm;
-                } else {
-                    if (g_mirrored_icons.size() >= kMaxMirroredMinimapIcons) {
-                        size_t oldest_idx = 0;
-                        for (size_t i = 1; i < g_mirrored_icons.size(); ++i) {
-                            if (g_mirrored_icons[i].last_seen_ms < g_mirrored_icons[oldest_idx].last_seen_ms) {
-                                oldest_idx = i;
-                            }
-                        }
-                        if (g_mirrored_icons[oldest_idx].mirrored_on_wm &&
-                            g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
-                            const auto& ev = g_mirrored_icons[oldest_idx];
-                            g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{ev.texture_id, ev.key, ev.uid});
-                        }
-                        g_mirrored_icons.erase(g_mirrored_icons.begin() + static_cast<ptrdiff_t>(oldest_idx));
-                    }
-                    MirroredMinimapIcon rec{};
-                    rec.texture_id = m_tex;
-                    rec.key = *key;
-                    rec.uid = uid_val;
-                    rec.scale_arg5 = arg5_val;
-                    rec.pos[0] = pos_val[0];
-                    rec.pos[1] = pos_val[1];
-                    rec.pos[2] = pos_val[2];
-                    rec.extra_arg7[0] = arg7_val[0];
-                    rec.extra_arg7[1] = arg7_val[1];
-                    rec.extra_arg7[2] = arg7_val[2];
-                    rec.extra_arg7[3] = arg7_val[3];
-                    rec.flag9 = a9;
-                    rec.flag11 = a11;
-                    rec.template_name = tpl_buf;
-                    rec.mirrored_on_wm = false;
-                    rec.last_seen_ms = now_ms;
-                    g_mirrored_icons.push_back(std::move(rec));
-                }
-            }
-
-            // Defer World Map addIcon/removeIcon strictly to nax_qh_world_map_update_hook on the UI thread
-            // so MiniMap actor/gimmick updates never race with WorldMap teardown during fast travel.
-            if (!already_mirrored &&
-                g_world_ready_atomic.load(std::memory_order_acquire) &&
-                g_mirror_minimap_icons_atomic.load(std::memory_order_acquire)) {
-                g_mirror_sync_requested.store(true, std::memory_order_release);
-            }
-        }
+    const uint64_t now_ms = GetTickCount64();
+    slot->last_tick_ms.store(now_ms, std::memory_order_release);
+    try {
+        run_ui_thread_map_tick(now_ms);
+    } catch (...) {
     }
 }
 
-void __fastcall nax_qh_ui_map_remove_icon_hook(
-    void* self,
-    uint16_t texture_id,
-    const UiMapIconKey* key,
-    uint32_t uid) {
-
-    HookedUiMapSlot* slot = find_hooked_ui_map_slot(self);
-    if (!slot) {
-        return;
-    }
-    const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-        slot, kUiMapVtableSlotRemoveIcon,
-        slot->orig_remove_icon.load(std::memory_order_acquire),
-        reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-    if (!orig_rem) {
-        return;
-    }
-
-    orig_rem(self, texture_id, key, uid);
-
-    if (!g_server_shutdown.load(std::memory_order_acquire) &&
-        key != nullptr && key->type == kMapIconTypeLevelGimmick &&
-        (texture_id == kTexAbyssRuinsEnabled || texture_id == kTexAbyssRuinsSkyEnabled)) {
-        TpKnLookupRow row{};
-        size_t row_idx = 0;
-        if (find_tp_kn_row_lockfree(key->lg_idx, key->scene_idx, row, row_idx)) {
-            const uint16_t disabled_tex = (texture_id == kTexAbyssRuinsSkyEnabled)
-                ? kTexAbyssRuinsSkyDisabled
-                : kTexAbyssRuinsDisabled;
-            orig_rem(self, disabled_tex, key, uid);
-            if (row_idx < kMaxTrackedTeleporterPads) {
-                slot->drawn_states[row_idx].store(kTpDrawnStateHidden, std::memory_order_release);
-            }
-        }
-    }
-
-    if (!slot->is_world_map.load(std::memory_order_acquire) &&
-        !g_in_minimap_mirror_call &&
-        key != nullptr && is_mirrorable_minimap_texture(texture_id)) {
-        std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
-        for (auto it = g_mirrored_icons.begin(); it != g_mirrored_icons.end(); ++it) {
-            if (it->texture_id == texture_id && ui_map_keys_equal(it->key, *key) && it->uid == uid) {
-                if (it->mirrored_on_wm && g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
-                    g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{texture_id, *key, uid});
-                }
-                g_mirrored_icons.erase(it);
-                break;
-            }
-        }
-    }
-}
-
-struct UiMapRootProbe {
+struct UiFrameControlProbe {
     void* obj = nullptr;
-    bool is_world_map = false;
+    bool chained_from_other_asi = false;
     uintptr_t* orig_vt = nullptr;
     uintptr_t orig_rtti_col = 0;
     size_t slot_count = 0;
+    size_t hooked_slot = kUiMapVtableSlotUpdate;
     FnUiMapUpdate orig_update = nullptr;
-    FnUiMapFindIcon orig_find_icon = nullptr;
-    FnUiMapAddIcon orig_add_icon = nullptr;
-    FnUiMapRemoveIcon orig_remove_icon = nullptr;
+    char rtti_name[96] = {};
 };
 
 bool seh_enumerate_ui_map_roots(const ResolvedQuestSymbols& syms, void** out_roots, size_t max_roots, size_t& out_count) noexcept {
@@ -2773,129 +2596,412 @@ bool seh_enumerate_ui_map_roots(const ResolvedQuestSymbols& syms, void** out_roo
     }
 }
 
-bool seh_probe_ui_map_root(const ResolvedQuestSymbols& syms, void* root, UiMapRootProbe& out) noexcept {
-    out = UiMapRootProbe{};
-    if (!root) return false;
+void seh_read_rtti_class_name(const ResolvedQuestSymbols& syms, uintptr_t col_va, char* out_buf, size_t buf_sz) noexcept {
+    if (!out_buf || buf_sz == 0) return;
+    out_buf[0] = '\0';
+    if (!is_in_module(col_va, syms.module_base, syms.image_size)) return;
     __try {
-        auto* vt = *reinterpret_cast<uintptr_t**>(root);
-        const uintptr_t vt_va = reinterpret_cast<uintptr_t>(vt);
-        if (!vt || vt_va < sizeof(uintptr_t) ||
-            !is_in_module(vt_va - sizeof(uintptr_t), syms.module_base, syms.image_size) ||
-            !is_in_module(vt_va + kUiMapMinVtableSlots * sizeof(uintptr_t) - 1, syms.module_base, syms.image_size)) {
-            return false;
+        const auto* col = reinterpret_cast<const uint32_t*>(col_va);
+        if (col[0] != 1u) return;
+        const uint32_t td_rva = col[3];
+        const uintptr_t name_va = syms.module_base + static_cast<uintptr_t>(td_rva) + 0x10u;
+        if (!is_in_module(name_va, syms.module_base, syms.image_size)) return;
+        const char* s = reinterpret_cast<const char*>(name_va);
+        size_t n = 0;
+        while (n + 1 < buf_sz && s[n] != '\0' && static_cast<unsigned char>(s[n]) >= 0x20u && static_cast<unsigned char>(s[n]) < 0x7Fu) {
+            out_buf[n] = s[n];
+            ++n;
         }
-        const uintptr_t fn_upd = vt[kUiMapVtableSlotUpdate];
-        const uintptr_t fn_find = vt[kUiMapVtableSlotFindIcon];
-        const uintptr_t fn_add = vt[kUiMapVtableSlotAddIcon];
-        const uintptr_t fn_rem = vt[kUiMapVtableSlotRemoveIcon];
-        const auto is_valid_hookable_fn = [&](uintptr_t fn_va) noexcept -> bool {
-            return is_in_range(fn_va, syms.code_base, syms.code_size) || is_executable_code_ptr(fn_va);
-        };
-        if (!is_valid_hookable_fn(fn_upd) ||
-            fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_world_map_update_hook) ||
-            fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_mini_map_update_hook) ||
-            !is_in_range(fn_find, syms.code_base, syms.code_size) ||
-            !is_valid_hookable_fn(fn_add) ||
-            fn_add == reinterpret_cast<uintptr_t>(&nax_qh_ui_map_add_icon_hook) ||
-            !is_valid_hookable_fn(fn_rem) ||
-            fn_rem == reinterpret_cast<uintptr_t>(&nax_qh_ui_map_remove_icon_hook)) {
-            return false;
-        }
-        // Distinguish UIGamePlayControlRootWorldMap from MiniMap by checking WorldMap::findIcon's
-        // signature `add rcx, 0x3D0` (48 81 C1 D0 03 00 00) within its prologue.
-        bool is_wm = false;
-        if (fn_find + 0x30 <= syms.code_base + syms.code_size) {
-            static constexpr uint8_t kAddRcx3D0[7] = {0x48, 0x81, 0xC1, 0xD0, 0x03, 0x00, 0x00};
-            const auto* code_bytes = reinterpret_cast<const uint8_t*>(fn_find);
-            for (size_t b = 0; b + sizeof(kAddRcx3D0) <= 0x30; ++b) {
-                if (std::memcmp(code_bytes + b, kAddRcx3D0, sizeof(kAddRcx3D0)) == 0) {
-                    is_wm = true;
-                    break;
-                }
-            }
-        }
-        size_t count = 0;
-        while (count < kMaxVtableSlots) {
-            const uintptr_t entry = vt[count];
-            if (!is_in_range(entry, syms.code_base, syms.code_size)) {
-                // Allow sibling ASI hooks (e.g., Glint Spotter, Crimson Route) already patched into
-                // .rdata vtable slots 36/174/175 so slot counting reaches the full 189-slot table.
-                if ((count == kUiMapVtableSlotUpdate ||
-                     count == kUiMapVtableSlotAddIcon ||
-                     count == kUiMapVtableSlotRemoveIcon) &&
-                    is_executable_code_ptr(entry)) {
-                    ++count;
-                    continue;
-                }
-                break;
-            }
-            ++count;
-        }
-        if (count < kUiMapMinVtableSlots) {
-            return false;
-        }
-        out.obj = root;
-        out.is_world_map = is_wm;
-        out.orig_vt = vt;
-        out.orig_rtti_col = vt[-1];
-        out.slot_count = count;
-        out.orig_update = reinterpret_cast<FnUiMapUpdate>(fn_upd);
-        out.orig_find_icon = reinterpret_cast<FnUiMapFindIcon>(fn_find);
-        out.orig_add_icon = reinterpret_cast<FnUiMapAddIcon>(fn_add);
-        out.orig_remove_icon = reinterpret_cast<FnUiMapRemoveIcon>(fn_rem);
-        return true;
+        out_buf[n] = '\0';
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        out = UiMapRootProbe{};
+        out_buf[0] = '\0';
+    }
+}
+
+bool seh_is_control_in_ui_root_managers(const ResolvedQuestSymbols& syms, void* target_ctrl) noexcept {
+    if (!target_ctrl || !syms.g_game_client) {
+        return false;
+    }
+    __try {
+        // Verified in CrimsonDesert.exe (0xC88F83/0xC891F4 + 0xABC8AB + 0x424A2A3 + 0x3AAF9F5):
+        // (*g_game_client) + 0x20 -> world_sys + 0x12E0 -> UISystem (+0x78/+0x80 ui_ctx array)
+        // -> ui_ctx (+0x30EB8/+0x30EC0 ui_scene array) -> scene + 0xA0 -> +0x28 -> UIControlRootManager.
+        const auto* game_client = reinterpret_cast<const uint8_t*>(*syms.g_game_client);
+        if (!game_client) return false;
+        const auto* world_sys = *reinterpret_cast<const uint8_t* const*>(game_client + 0x20);
+        if (!world_sys) return false;
+        const auto* ui_sys = *reinterpret_cast<const uint8_t* const*>(world_sys + 0x12E0);
+        if (!ui_sys) return false;
+        const auto* const* ctx_arr = *reinterpret_cast<const uint8_t* const* const*>(ui_sys + 0x78);
+        const uint32_t ctx_cnt = *reinterpret_cast<const uint32_t*>(ui_sys + 0x80);
+        if (!ctx_arr || ctx_cnt == 0 || ctx_cnt > 16u) return false;
+
+        static constexpr size_t kArrOffsets[3] = {0x58, 0x48, 0x18};
+        for (uint32_t c = 0; c < ctx_cnt; ++c) {
+            const uint8_t* ui_ctx = ctx_arr[c];
+            if (!ui_ctx) continue;
+            const auto* const* scenes = *reinterpret_cast<const uint8_t* const* const*>(ui_ctx + 0x30EB8);
+            const uint32_t scene_cnt = *reinterpret_cast<const uint32_t*>(ui_ctx + 0x30EC0);
+            if (!scenes || scene_cnt == 0 || scene_cnt > 32u) continue;
+            for (uint32_t s = 0; s < scene_cnt; ++s) {
+                const uint8_t* scene = scenes[s];
+                if (!scene) continue;
+                const uint8_t* a0 = *reinterpret_cast<const uint8_t* const*>(scene + 0xA0);
+                if (!a0) continue;
+                const uint8_t* mgr = *reinterpret_cast<const uint8_t* const*>(a0 + 0x28);
+                if (!mgr) continue;
+                for (size_t a = 0; a < 3; ++a) {
+                    const size_t off = kArrOffsets[a];
+                    void* const* arr = *reinterpret_cast<void* const* const*>(mgr + off);
+                    const uint32_t cnt = *reinterpret_cast<const uint32_t*>(mgr + off + 8);
+                    if (!arr || cnt == 0 || cnt > 512u) continue;
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        if (arr[i] == target_ctrl) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-bool seh_install_ui_map_vtable(const UiMapRootProbe& probe, uintptr_t* dest_storage) noexcept {
+struct UiFrameProbeDiag {
+    const void* world_sys = nullptr;
+    const void* ui_sys = nullptr;
+    const void* singleton_obj = nullptr;
+    const void* singleton_vt = nullptr;
+    size_t singleton_slots = 0;
+    const char* singleton_reject = "ok";
+    char singleton_rtti[96] = {};
+    uint32_t ctx_cnt = 0;
+    uint32_t active_mgrs = 0;
+    uint32_t scanned_ctrls = 0;
+};
+
+void* seh_read_ui_frame_singleton(const ResolvedQuestSymbols& syms) noexcept {
+    if (!syms.g_game_client || syms.world_sys_ui_frame_obj_offset == 0 || syms.ui_frame_vtable_slot == 0) {
+        return nullptr;
+    }
+    __try {
+        const auto* game_client = reinterpret_cast<const uint8_t*>(*syms.g_game_client);
+        if (!game_client) return nullptr;
+        const auto* world_sys = *reinterpret_cast<const uint8_t* const*>(game_client + 0x20);
+        if (!world_sys) return nullptr;
+        return *reinterpret_cast<void* const*>(world_sys + syms.world_sys_ui_frame_obj_offset);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+bool seh_is_tracked_ui_frame_obj_alive(const ResolvedQuestSymbols& syms, void* target_obj) noexcept {
+    if (!target_obj) {
+        return false;
+    }
+    void* singleton = seh_read_ui_frame_singleton(syms);
+    if (singleton && singleton == target_obj) {
+        return true;
+    }
+    return seh_is_control_in_ui_root_managers(syms, target_obj);
+}
+
+bool seh_try_read_uptr(const uintptr_t* ptr, uintptr_t& out_val) noexcept {
+    out_val = 0;
+    if (!ptr) {
+        return false;
+    }
+    __try {
+        out_val = *ptr;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_val = 0;
+        return false;
+    }
+}
+
+// Primary zero-code-patch UI-thread frame target: permanent engine singleton called unconditionally
+// on every frame immediately AFTER UISystem::update (WorldMap::update and MiniMap::update) on the
+// exact main/UI thread via (*g_game_client + 0x20) + world_sys_ui_frame_obj_offset -> vtable[slot](self, dt).
+bool seh_probe_ui_frame_singleton(const ResolvedQuestSymbols& syms,
+    const LiveUiMapTarget& wm, const LiveUiMapTarget& mm,
+    void* avoid_obj, UiFrameControlProbe& out, UiFrameProbeDiag* diag = nullptr) noexcept {
+    out = UiFrameControlProbe{};
+    if (!syms.g_game_client || syms.world_sys_ui_frame_obj_offset == 0 ||
+        syms.ui_frame_vtable_slot == 0 || syms.ui_frame_vtable_slot >= kMaxVtableSlots) {
+        if (diag) diag->singleton_reject = "aob_missing";
+        return false;
+    }
+    __try {
+        void* obj = seh_read_ui_frame_singleton(syms);
+        if (diag) diag->singleton_obj = obj;
+        if (!obj || obj == avoid_obj) {
+            if (diag) diag->singleton_reject = obj ? "avoided" : "null_obj";
+            return false;
+        }
+        auto* vt = *reinterpret_cast<uintptr_t**>(obj);
+        if (diag) diag->singleton_vt = vt;
+        const uintptr_t vt_va = reinterpret_cast<uintptr_t>(vt);
+        if (!vt || vt_va < sizeof(uintptr_t)) {
+            if (diag) diag->singleton_reject = "null_vt";
+            return false;
+        }
+        if (!is_non_map_ui_frame_candidate(obj, vt, wm.obj, wm.vt, mm.obj, mm.vt)) {
+            if (diag) diag->singleton_reject = "map_candidate";
+            return false;
+        }
+        const size_t target_slot = syms.ui_frame_vtable_slot;
+        const bool vt_in_exe =
+            is_in_module(vt_va, syms.module_base, syms.image_size) &&
+            is_in_module(vt_va + (target_slot + 1) * sizeof(uintptr_t) - 1, syms.module_base, syms.image_size);
+        if (!vt_in_exe && find_hooked_ui_frame_slot(obj) != nullptr) {
+            if (diag) diag->singleton_reject = "already_chained";
+            return false;
+        }
+        // Engine classes outside uiCommonScript are compiled without MSVC RTTI (/GR-); read vt[-1]
+        // safely and reject map RTTI names only when valid RTTI metadata is present (WorldMap and
+        // MiniMap both carry valid sig==1 MSVC RTTI, so a non-RTTI singleton can never be a map root).
+        uintptr_t orig_rtti_col = 0;
+        seh_try_read_uptr(vt - 1, orig_rtti_col);
+        char rtti_name[96] = {};
+        if (is_in_module(orig_rtti_col, syms.module_base, syms.image_size)) {
+            seh_read_rtti_class_name(syms, orig_rtti_col, rtti_name, sizeof(rtti_name));
+        }
+        if (diag) {
+            std::memcpy(diag->singleton_rtti, rtti_name, sizeof(diag->singleton_rtti));
+        }
+        if (rtti_name[0] != '\0' && is_forbidden_map_rtti_name(rtti_name)) {
+            if (diag) diag->singleton_reject = "forbidden_rtti";
+            return false;
+        }
+        const uintptr_t fn_upd = vt[target_slot];
+        if (fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook) ||
+            (!is_in_range(fn_upd, syms.code_base, syms.code_size) && !is_executable_code_ptr(fn_upd))) {
+            if (diag) diag->singleton_reject = "bad_fn_ptr";
+            return false;
+        }
+        size_t exe_code_slots = 0;
+        const size_t count = count_ui_map_vtable_slots(
+            vt, kMaxVtableSlots,
+            [&](uintptr_t entry) noexcept { return is_in_range(entry, syms.code_base, syms.code_size); },
+            [&](uintptr_t entry) noexcept { return is_executable_code_ptr(entry); },
+            exe_code_slots);
+        if (diag) diag->singleton_slots = count;
+        if (count <= target_slot) {
+            if (diag) diag->singleton_reject = "too_few_slots";
+            return false;
+        }
+        out.obj = obj;
+        out.chained_from_other_asi = !vt_in_exe;
+        out.orig_vt = vt;
+        out.orig_rtti_col = orig_rtti_col;
+        out.slot_count = count;
+        out.hooked_slot = target_slot;
+        out.orig_update = reinterpret_cast<FnUiMapUpdate>(fn_upd);
+        if (rtti_name[0] != '\0') {
+            std::memcpy(out.rtti_name, rtti_name, sizeof(out.rtti_name));
+        } else {
+            static constexpr char kNonRttiLabel[] = "<non-rtti-post-ui-singleton>";
+            std::memcpy(out.rtti_name, kNonRttiLabel, sizeof(kNonRttiLabel));
+        }
+        if (diag) diag->singleton_reject = "ok";
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out = UiFrameControlProbe{};
+        if (diag) diag->singleton_reject = "seh";
+        return false;
+    }
+}
+
+// Finds an active non-map UIGamePlayControlRoot* inside UIControlRootManager (+0x58 always-tick
+// array first, preferring the manager that hosts WorldMap/MiniMap and scanning from end to start
+// so it executes AFTER WorldMap::update on the UI thread).
+// Never selects WorldMap or MiniMap so their vtable pointers stay permanently untouched.
+bool seh_find_non_map_ui_frame_control(const ResolvedQuestSymbols& syms,
+    const LiveUiMapTarget& wm, const LiveUiMapTarget& mm,
+    void* avoid_ctrl, UiFrameControlProbe& out, UiFrameProbeDiag* diag = nullptr) noexcept {
+    out = UiFrameControlProbe{};
+    if (diag) {
+        diag->world_sys = nullptr;
+        diag->ui_sys = nullptr;
+        diag->ctx_cnt = 0;
+        diag->active_mgrs = 0;
+        diag->scanned_ctrls = 0;
+    }
+    if (!syms.g_game_client) {
+        return false;
+    }
+    __try {
+        const auto* game_client = reinterpret_cast<const uint8_t*>(*syms.g_game_client);
+        if (!game_client) return false;
+        const auto* world_sys = *reinterpret_cast<const uint8_t* const*>(game_client + 0x20);
+        if (diag) diag->world_sys = world_sys;
+        if (!world_sys) return false;
+        const auto* ui_sys = *reinterpret_cast<const uint8_t* const*>(world_sys + 0x12E0);
+        if (diag) diag->ui_sys = ui_sys;
+        if (!ui_sys) return false;
+        const auto* const* ctx_arr = *reinterpret_cast<const uint8_t* const* const*>(ui_sys + 0x78);
+        const uint32_t ctx_cnt = *reinterpret_cast<const uint32_t*>(ui_sys + 0x80);
+        if (diag) diag->ctx_cnt = ctx_cnt;
+        if (!ctx_arr || ctx_cnt == 0 || ctx_cnt > 16u) return false;
+
+        auto mgr_contains_map_root = [&](const uint8_t* mgr) noexcept -> bool {
+            static constexpr size_t kOffsets[3] = {0x58, 0x48, 0x18};
+            for (size_t k = 0; k < 3; ++k) {
+                void* const* arr = *reinterpret_cast<void* const* const*>(mgr + kOffsets[k]);
+                const uint32_t cnt = *reinterpret_cast<const uint32_t*>(mgr + kOffsets[k] + 8);
+                if (!arr || cnt == 0 || cnt > 512u) continue;
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    if ((wm.obj && arr[i] == wm.obj) || (mm.obj && arr[i] == mm.obj)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        auto try_probe_ctrl = [&](void* ctrl, bool check_vis) noexcept -> bool {
+            if (!ctrl || ctrl == avoid_ctrl) {
+                return false;
+            }
+            const auto* cb = reinterpret_cast<const uint8_t*>(ctrl);
+            const auto* wrap = *reinterpret_cast<const uint8_t* const*>(cb + 0x08);
+            if (!wrap || (wrap[0xBB] & 0x20u) == 0u) {
+                return false;
+            }
+            const uint16_t slot_idx = *reinterpret_cast<const uint16_t*>(wrap + 0x8A);
+            if (slot_idx == 0xFFFFu) {
+                return false;
+            }
+            const auto* ctrl_scene = *reinterpret_cast<const uint8_t* const*>(wrap + 0x58);
+            if (!ctrl_scene) return false;
+            const auto* scene_panel = *reinterpret_cast<const uint8_t* const*>(ctrl_scene + 0xB0);
+            if (!scene_panel) return false;
+            const auto* slot_tbl = *reinterpret_cast<const uint8_t* const*>(scene_panel + 0xB8);
+            if (!slot_tbl) return false;
+            const uint32_t slot_cnt = *reinterpret_cast<const uint32_t*>(slot_tbl + 0x08);
+            void* const* slot_arr = *reinterpret_cast<void* const* const*>(slot_tbl + 0x00);
+            if (!slot_arr || slot_idx >= slot_cnt || slot_arr[slot_idx] == nullptr) {
+                return false;
+            }
+            if (check_vis && ((wrap[0xB8] & 0x60u) != 0x40u)) {
+                return false;
+            }
+
+            auto* vt = *reinterpret_cast<uintptr_t**>(ctrl);
+            const uintptr_t vt_va = reinterpret_cast<uintptr_t>(vt);
+            if (!vt || vt_va < sizeof(uintptr_t)) {
+                return false;
+            }
+            if (!is_non_map_ui_frame_candidate(ctrl, vt, wm.obj, wm.vt, mm.obj, mm.vt)) {
+                return false;
+            }
+            const bool vt_in_exe =
+                is_in_module(vt_va - sizeof(uintptr_t), syms.module_base, syms.image_size) &&
+                is_in_module(vt_va + (kUiMapVtableSlotUpdate + 1) * sizeof(uintptr_t) - 1, syms.module_base, syms.image_size);
+            if (!is_in_module(vt[-1], syms.module_base, syms.image_size)) {
+                return false;
+            }
+            // Never hook a control that is already tracked in g_ui_frame_slots with a non-EXE vtable
+            // (a sibling mod may have cloned our vtable and wrapped slot 36 -> re-hooking would recurse).
+            if (!vt_in_exe && find_hooked_ui_frame_slot(ctrl) != nullptr) {
+                return false;
+            }
+            // Unconditionally reject WorldMap, MiniMap, UIMapManager, and unreadable RTTI names even if
+            // MiniMap was transiently absent from g_ui_map_managers.
+            char rtti_name[96] = {};
+            seh_read_rtti_class_name(syms, vt[-1], rtti_name, sizeof(rtti_name));
+            if (is_forbidden_map_rtti_name(rtti_name)) {
+                return false;
+            }
+            const uintptr_t fn_upd = vt[kUiMapVtableSlotUpdate];
+            if (fn_upd == reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook) ||
+                (!is_in_range(fn_upd, syms.code_base, syms.code_size) && !is_executable_code_ptr(fn_upd))) {
+                return false;
+            }
+            size_t exe_code_slots = 0;
+            const size_t count = count_ui_map_vtable_slots(
+                vt, kMaxVtableSlots,
+                [&](uintptr_t entry) noexcept { return is_in_range(entry, syms.code_base, syms.code_size); },
+                [&](uintptr_t entry) noexcept { return is_executable_code_ptr(entry); },
+                exe_code_slots);
+            if (count <= kUiMapVtableSlotUpdate || exe_code_slots < 20u) {
+                return false;
+            }
+
+            out.obj = ctrl;
+            out.chained_from_other_asi = !vt_in_exe;
+            out.orig_vt = vt;
+            out.orig_rtti_col = vt[-1];
+            out.slot_count = count;
+            out.hooked_slot = kUiMapVtableSlotUpdate;
+            out.orig_update = reinterpret_cast<FnUiMapUpdate>(fn_upd);
+            std::memcpy(out.rtti_name, rtti_name, sizeof(out.rtti_name));
+            return true;
+        };
+
+        // Pass 0: +0x58 on the manager hosting WorldMap/MiniMap (same UIControlRootManager tick).
+        // Pass 1: +0x58 on any other active manager (unconditional slot 36 update).
+        // Pass 2/3: +0x48 and +0x18 visible controls as fallback.
+        static constexpr size_t kArrOffsets[4] = {0x58, 0x58, 0x48, 0x18};
+        static constexpr bool kCheckVis[4] = {false, false, true, true};
+        static constexpr bool kRequireMapMgr[4] = {true, false, false, false};
+        for (size_t pass = 0; pass < 4; ++pass) {
+            for (uint32_t c = 0; c < ctx_cnt; ++c) {
+                const uint8_t* ui_ctx = ctx_arr[c];
+                // Match runtime guards in 0x424A2AD and 0x3AAF979/0x3AAF9EF so we never pick a skipped ui_ctx.
+                if (!ui_ctx || ui_ctx[0x31384] == 1u || ui_ctx[0x313F9] == 0u || ui_ctx[0x313FD] != 0u) {
+                    continue;
+                }
+                const auto* const* scenes = *reinterpret_cast<const uint8_t* const* const*>(ui_ctx + 0x30EB8);
+                const uint32_t scene_cnt = *reinterpret_cast<const uint32_t*>(ui_ctx + 0x30EC0);
+                if (!scenes || scene_cnt == 0 || scene_cnt > 32u) continue;
+                for (uint32_t s = 0; s < scene_cnt; ++s) {
+                    const uint8_t* scene = scenes[s];
+                    if (!scene) continue;
+                    const uint8_t* a0 = *reinterpret_cast<const uint8_t* const*>(scene + 0xA0);
+                    if (!a0) continue;
+                    const uint8_t* mgr = *reinterpret_cast<const uint8_t* const*>(a0 + 0x28);
+                    // Match runtime guards in 0x3AAFA3F (mgr[0x280] == 0) and 0x4261996 (mgr[0x283] != 0).
+                    if (!mgr || mgr[0x280] != 0u || mgr[0x283] == 0u) continue;
+                    if (pass == 0 && diag) ++diag->active_mgrs;
+                    if (kRequireMapMgr[pass] && !mgr_contains_map_root(mgr)) continue;
+                    if (kCheckVis[pass] && (mgr[0x262] == 0u || mgr[0x277] != 0u)) continue;
+                    void* const* arr = *reinterpret_cast<void* const* const*>(mgr + kArrOffsets[pass]);
+                    const uint32_t cnt = *reinterpret_cast<const uint32_t*>(mgr + kArrOffsets[pass] + 8);
+                    if (!arr || cnt == 0 || cnt > 512u) continue;
+                    for (uint32_t idx = cnt; idx > 0; --idx) {
+                        if (diag) ++diag->scanned_ctrls;
+                        if (try_probe_ctrl(arr[idx - 1], kCheckVis[pass])) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out = UiFrameControlProbe{};
+        return false;
+    }
+}
+
+bool seh_install_ui_frame_vtable(const UiFrameControlProbe& probe, uintptr_t* dest_storage) noexcept {
+    if (!probe.obj || !probe.orig_vt || !dest_storage || probe.hooked_slot >= probe.slot_count) {
+        return false;
+    }
     __try {
         dest_storage[0] = probe.orig_rtti_col;
         std::memcpy(dest_storage + 1, probe.orig_vt, probe.slot_count * sizeof(uintptr_t));
-        dest_storage[1 + kUiMapVtableSlotUpdate] = probe.is_world_map
-            ? reinterpret_cast<uintptr_t>(&nax_qh_world_map_update_hook)
-            : reinterpret_cast<uintptr_t>(&nax_qh_mini_map_update_hook);
-        dest_storage[1 + kUiMapVtableSlotAddIcon] = reinterpret_cast<uintptr_t>(&nax_qh_ui_map_add_icon_hook);
-        dest_storage[1 + kUiMapVtableSlotRemoveIcon] = reinterpret_cast<uintptr_t>(&nax_qh_ui_map_remove_icon_hook);
+        dest_storage[1 + probe.hooked_slot] = reinterpret_cast<uintptr_t>(&nax_qh_ui_frame_update_hook);
         dest_storage[1 + probe.slot_count] = 0;
         void* prev = InterlockedCompareExchangePointer(
             reinterpret_cast<PVOID*>(probe.obj),
             reinterpret_cast<PVOID>(dest_storage + 1),
             reinterpret_cast<PVOID>(probe.orig_vt));
         return prev == reinterpret_cast<PVOID>(probe.orig_vt);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-bool seh_call_update_lg_map_icon(uintptr_t fn_va, void* ui_map_mgr, void* self_actor,
-    uint32_t lg_idx, uint32_t scene_idx, uint8_t is_visible) noexcept {
-    if (!fn_va || !ui_map_mgr || !self_actor || !has_valid_engine_tls()) {
-        return false;
-    }
-    __try {
-        auto fn = reinterpret_cast<FnUpdateLevelGimmickMapIcon>(fn_va);
-        fn(ui_map_mgr, self_actor, lg_idx, scene_idx, 0u, is_visible);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-bool seh_call_remove_map_icon(FnUiMapRemoveIcon fn, void* ui_map_mgr,
-    uint16_t texture_id, uint32_t lg_idx, uint32_t scene_idx) noexcept {
-    if (!fn || !ui_map_mgr || !has_valid_engine_tls()) {
-        return false;
-    }
-    __try {
-        UiMapIconKey key{};
-        key.lg_idx = lg_idx;
-        key.scene_idx = scene_idx;
-        key.type = kMapIconTypeLevelGimmick;
-        fn(ui_map_mgr, texture_id, &key, 0u);
-        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -3035,21 +3141,6 @@ bool seh_read_level_gimmick_teleporter_icons(const uint8_t* info_ptr,
         out_tex18 = *reinterpret_cast<const uint16_t*>(info_ptr + 0x18);
         out_tex1e = *reinterpret_cast<const uint16_t*>(info_ptr + 0x1E);
         out_tex20 = *reinterpret_cast<const uint16_t*>(info_ptr + 0x20);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-bool seh_write_level_gimmick_teleporter_icons(uint8_t* info_ptr,
-    uint8_t vis0b, uint16_t tex16, uint16_t tex18, uint16_t tex1e, uint16_t tex20) noexcept {
-    if (!info_ptr) return false;
-    __try {
-        info_ptr[0x0B] = vis0b;
-        *reinterpret_cast<uint16_t*>(info_ptr + 0x16) = tex16;
-        *reinterpret_cast<uint16_t*>(info_ptr + 0x18) = tex18;
-        *reinterpret_cast<uint16_t*>(info_ptr + 0x1E) = tex1e;
-        *reinterpret_cast<uint16_t*>(info_ptr + 0x20) = tex20;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -4126,18 +4217,38 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
         resolve_global("g_ui_string_table", off + 0x2B, kMovRcxRip, 3, syms_.g_ui_string_table);
     }
 
+    // 29. Post-UI main-thread singleton frame vcall in 0x0ABBC80 (v1.0.0.4014: 0x0ABBF01, [world_sys+0x12C8]->vtable[24](dt))
+    if (find_unique_pat("post_ui_main_thread_vcall",
+            "48 8B 8F ?? ?? 00 00 C5 CA 59 8F ?? ?? 00 00 48 8B 01 FF 90 ?? ?? 00 00",
+            off)) {
+        if (off + 24 <= srdata.size) {
+            const uint32_t obj_off = *reinterpret_cast<const uint32_t*>(srdata.data + off + 3);
+            const uint32_t vt_off = *reinterpret_cast<const uint32_t*>(srdata.data + off + 20);
+            if (obj_off >= 0x100u && obj_off < 0x4000u && (obj_off % 8u) == 0u &&
+                vt_off >= 8u && vt_off < kMaxVtableSlots * sizeof(uintptr_t) && (vt_off % sizeof(uintptr_t)) == 0u) {
+                syms_.world_sys_ui_frame_obj_offset = obj_off;
+                syms_.ui_frame_vtable_slot = vt_off / static_cast<uint32_t>(sizeof(uintptr_t));
+            } else {
+                nax::Logger::instance().warn(
+                    "AOB post_ui_main_thread_vcall resolved out-of-range offsets: obj_off=0x%X vt_off=0x%X.",
+                    obj_off, vt_off);
+            }
+        }
+    }
+
     g_server_syms = syms_;
     g_server_syms_ready.store(syms_.can_manage_pins(), std::memory_order_release);
 
     nax::Logger::instance().info(
-        "QuestHelper symbols resolved: quests=%d nearby=%d pins=%d memories=%d bounties=%d teleporters=%d mapHooks=%d mapTooltips=%d",
+        "QuestHelper symbols resolved: quests=%d nearby=%d pins=%d memories=%d bounties=%d teleporters=%d mapHooks=%d uiFrameSingleton=%d mapTooltips=%d",
         syms_.can_read_quests() ? 1 : 0,
         syms_.can_scan_nearby_world() ? 1 : 0,
         syms_.can_manage_pins() ? 1 : 0,
         syms_.can_read_memory_fragments() ? 1 : 0,
         syms_.can_read_bounties() ? 1 : 0,
         syms_.can_read_teleporters() ? 1 : 0,
-        (syms_.g_ui_map_managers != nullptr && syms_.fn_update_lg_map_icon != 0) ? 1 : 0,
+        (syms_.g_ui_map_managers != nullptr && syms_.g_game_client != nullptr) ? 1 : 0,
+        (syms_.world_sys_ui_frame_obj_offset != 0u && syms_.ui_frame_vtable_slot != 0u) ? 1 : 0,
         syms_.can_show_world_map_tooltips() ? 1 : 0);
 
     return syms_.can_read_quests();
@@ -4177,199 +4288,213 @@ bool QuestGameBridge::ensure_tick_vtable_hook(SimulationTickFn hook_fn, std::ato
 }
 
 bool QuestGameBridge::ensure_ui_map_vtable_hooks() {
-    if (!syms_.g_ui_map_managers || g_server_shutdown.load(std::memory_order_acquire)) {
+    if (!syms_.g_ui_map_managers || !syms_.g_game_client || g_server_shutdown.load(std::memory_order_acquire)) {
         return false;
     }
     std::lock_guard<std::mutex> lock(ui_map_hook_mutex_);
 
-    void* roots[kMaxUiMapHooks]{};
-    size_t root_count = 0;
-    if (!seh_enumerate_ui_map_roots(syms_, roots, kMaxUiMapHooks, root_count) || root_count == 0) {
+    LiveUiMapTarget wm{};
+    LiveUiMapTarget mm{};
+    if (!seh_discover_live_ui_map_targets(syms_, wm, mm) || !wm.obj) {
         g_ui_map_hooks_active.store(false, std::memory_order_release);
         g_ui_map_world_hook_active.store(false, std::memory_order_release);
         return false;
     }
 
-    auto is_root_in_live_set = [&](void* candidate) noexcept -> bool {
-        if (!candidate) return false;
-        for (size_t r = 0; r < root_count; ++r) {
-            if (roots[r] == candidate) return true;
-        }
-        return false;
-    };
-
-    size_t hooked_total = 0;
-    bool world_map_hooked = false;
-    for (size_t i = 0; i < root_count; ++i) {
-        void* root = roots[i];
-        if (!root) continue;
-
-        HookedUiMapSlot* existing = find_hooked_ui_map_slot(root);
-        if (existing) {
-            uintptr_t* existing_our_vt = existing->our_vt.load(std::memory_order_acquire);
-            if (existing_our_vt && seh_read_obj_vtable(root) == existing_our_vt) {
-                ++hooked_total;
-                if (existing->is_world_map.load(std::memory_order_acquire)) {
-                    world_map_hooked = true;
-                }
-                continue;
+    // Check if our active non-map UI-thread frame control hook is already live and ticking.
+    const uint64_t now_ms = GetTickCount64();
+    void* cur_obj = g_active_ui_frame_obj.load(std::memory_order_acquire);
+    HookedUiFrameSlot* cur_slot = find_hooked_ui_frame_slot(cur_obj);
+    void* stale_ctrl_to_avoid = nullptr;
+    if (cur_slot) {
+        uintptr_t* cur_our_vt = cur_slot->our_vt.load(std::memory_order_acquire);
+        const size_t cur_hooked_slot = cur_slot->hooked_slot.load(std::memory_order_acquire);
+        if (cur_our_vt &&
+            seh_is_tracked_ui_frame_obj_alive(syms_, cur_obj) &&
+            is_non_map_ui_frame_candidate(cur_obj, cur_our_vt, wm.obj, wm.vt, mm.obj, mm.vt)) {
+            uintptr_t* live_vt = seh_read_obj_vtable(cur_obj);
+            const uint64_t last_ms = cur_slot->last_tick_ms.load(std::memory_order_acquire);
+            const bool ticking_recently = (last_ms == 0 || now_ms < last_ms || (now_ms - last_ms) <= 5000u);
+            const bool our_vt_present = live_vt &&
+                (live_vt == cur_our_vt || seh_ui_frame_vtable_has_our_hook(live_vt, cur_hooked_slot));
+            const bool is_primary_singleton = (cur_obj == seh_read_ui_frame_singleton(syms_));
+            // If our hook is still ticking (including when a sibling mod cloned our vtable and wrapped
+            // our hooked slot to call through to us), keep it active and never re-hook it into a recursion cycle.
+            if (ticking_recently && (our_vt_present || last_ms != 0)) {
+                g_ui_map_hooks_active.store(true, std::memory_order_release);
+                g_ui_map_world_hook_active.store(true, std::memory_order_release);
+                return true;
             }
-        }
-
-        UiMapRootProbe probe{};
-        if (!seh_probe_ui_map_root(syms_, root, probe)) {
-            continue;
-        }
-
-        // Choose either the existing slot for this root, an unused slot, or reclaim a dead slot
-        // whose UIMapManager* is no longer registered in g_ui_map_managers.
-        HookedUiMapSlot* target_slot = existing;
-        if (!target_slot) {
-            for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-                if (g_ui_map_slots[s].obj.load(std::memory_order_acquire) == nullptr) {
-                    target_slot = &g_ui_map_slots[s];
-                    break;
-                }
+            // Never downgrade the permanent post-UI singleton on a >5s main-thread stall (e.g. shader hitch or alt-tab).
+            if (our_vt_present && (is_primary_singleton || !g_world_ready_atomic.load(std::memory_order_acquire))) {
+                g_ui_map_hooks_active.store(true, std::memory_order_release);
+                g_ui_map_world_hook_active.store(true, std::memory_order_release);
+                return true;
             }
+            stale_ctrl_to_avoid = cur_obj;
         }
-        if (!target_slot) {
-            for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-                void* stale_obj = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-                if (!is_root_in_live_set(stale_obj)) {
-                    target_slot = &g_ui_map_slots[s];
-                    break;
-                }
-            }
-        }
-        if (!target_slot) {
-            break;
-        }
-
-        auto storage = std::make_unique<uintptr_t[]>(probe.slot_count + 2);
-        uintptr_t* new_vt_ptr = storage.get() + 1;
-
-        // Save previous slot values so a failed CAS restores them cleanly without dangling pointers.
-        void* prev_obj = target_slot->obj.load(std::memory_order_acquire);
-        bool prev_is_wm = target_slot->is_world_map.load(std::memory_order_acquire);
-        uintptr_t* prev_orig_vt = target_slot->orig_vt.load(std::memory_order_acquire);
-        uintptr_t* prev_our_vt = target_slot->our_vt.load(std::memory_order_acquire);
-        FnUiMapUpdate prev_upd = target_slot->orig_update.load(std::memory_order_acquire);
-        FnUiMapFindIcon prev_find = target_slot->orig_find_icon.load(std::memory_order_acquire);
-        FnUiMapAddIcon prev_add = target_slot->orig_add_icon.load(std::memory_order_acquire);
-        FnUiMapRemoveIcon prev_rem = target_slot->orig_remove_icon.load(std::memory_order_acquire);
-        uint8_t prev_drawn[kMaxTrackedTeleporterPads]{};
-        for (size_t p = 0; p < kMaxTrackedTeleporterPads; ++p) {
-            prev_drawn[p] = target_slot->drawn_states[p].load(std::memory_order_acquire);
-        }
-
-        // Unpublish obj and our_vt BEFORE mutating any slot fields so concurrent readers on a
-        // reclaimed/re-hooked slot never mix old `this` with new orig_* function pointers.
-        target_slot->obj.store(nullptr, std::memory_order_release);
-        target_slot->our_vt.store(nullptr, std::memory_order_release);
-
-        // Publish orig_update / orig_find_icon / orig_add_icon / orig_remove_icon / obj BEFORE CAS so any thread entering the
-        // trampoline immediately after CAS observes valid originals; publish our_vt ONLY after CAS succeeds.
-        target_slot->is_world_map.store(probe.is_world_map, std::memory_order_release);
-        target_slot->orig_vt.store(probe.orig_vt, std::memory_order_release);
-        target_slot->orig_update.store(probe.orig_update, std::memory_order_release);
-        target_slot->orig_find_icon.store(probe.orig_find_icon, std::memory_order_release);
-        target_slot->orig_add_icon.store(probe.orig_add_icon, std::memory_order_release);
-        target_slot->orig_remove_icon.store(probe.orig_remove_icon, std::memory_order_release);
-        for (size_t p = 0; p < kMaxTrackedTeleporterPads; ++p) {
-            target_slot->drawn_states[p].store(kTpDrawnStateUnknown, std::memory_order_release);
-        }
-        target_slot->obj.store(root, std::memory_order_release);
-
-        if (!seh_install_ui_map_vtable(probe, storage.get())) {
-            target_slot->obj.store(nullptr, std::memory_order_release);
-            target_slot->our_vt.store(nullptr, std::memory_order_release);
-            target_slot->is_world_map.store(prev_is_wm, std::memory_order_release);
-            target_slot->orig_vt.store(prev_orig_vt, std::memory_order_release);
-            target_slot->orig_update.store(prev_upd, std::memory_order_release);
-            target_slot->orig_find_icon.store(prev_find, std::memory_order_release);
-            target_slot->orig_add_icon.store(prev_add, std::memory_order_release);
-            target_slot->orig_remove_icon.store(prev_rem, std::memory_order_release);
-            for (size_t p = 0; p < kMaxTrackedTeleporterPads; ++p) {
-                target_slot->drawn_states[p].store(prev_drawn[p], std::memory_order_release);
-            }
-            target_slot->our_vt.store(prev_our_vt, std::memory_order_release);
-            target_slot->obj.store(prev_obj, std::memory_order_release);
-            continue;
-        }
-
-        target_slot->our_vt.store(new_vt_ptr, std::memory_order_release);
-        retired_ui_map_vtables_.push_back(std::move(storage));
-        ++hooked_total;
-        if (probe.is_world_map) {
-            world_map_hooked = true;
-        }
-        nax::Logger::instance().info(
-            "Installed UIMapManager teleporter icon hook on root=0x%llX (isWorldMap=%d, slots=%zu, orig_vt=0x%llX).",
-            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(root)),
-            probe.is_world_map ? 1 : 0,
-            probe.slot_count,
-            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe.orig_vt)));
     }
 
-    g_ui_map_hooks_active.store(hooked_total > 0, std::memory_order_release);
-    g_ui_map_world_hook_active.store(world_map_hooked, std::memory_order_release);
-    return hooked_total >= 2 && world_map_hooked;
+    UiFrameControlProbe probe{};
+    UiFrameProbeDiag probe_diag{};
+    bool found_target = seh_probe_ui_frame_singleton(syms_, wm, mm, stale_ctrl_to_avoid, probe, &probe_diag);
+    if (!found_target && stale_ctrl_to_avoid != nullptr) {
+        found_target = seh_probe_ui_frame_singleton(syms_, wm, mm, nullptr, probe, &probe_diag);
+    }
+    if (!found_target) {
+        found_target = seh_find_non_map_ui_frame_control(syms_, wm, mm, stale_ctrl_to_avoid, probe, &probe_diag);
+        if (!found_target && stale_ctrl_to_avoid != nullptr) {
+            found_target = seh_find_non_map_ui_frame_control(syms_, wm, mm, nullptr, probe, &probe_diag);
+        }
+    }
+    if (!found_target) {
+        static bool logged_probe_fail = false;
+        if (!logged_probe_fail) {
+            logged_probe_fail = true;
+            nax::Logger::instance().info(
+                "Non-map UI frame hook probe deferred: singleton=0x%llX (vt=0x%llX slots=%zu rtti='%s' reason=%s) world_sys=0x%llX ui_sys=0x%llX ctx_cnt=%u active_mgrs=%u scanned_ctrls=%u",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe_diag.singleton_obj)),
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe_diag.singleton_vt)),
+                probe_diag.singleton_slots,
+                probe_diag.singleton_rtti[0] ? probe_diag.singleton_rtti : "<none>",
+                probe_diag.singleton_reject ? probe_diag.singleton_reject : "?",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe_diag.world_sys)),
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe_diag.ui_sys)),
+                probe_diag.ctx_cnt,
+                probe_diag.active_mgrs,
+                probe_diag.scanned_ctrls);
+        }
+        g_ui_map_hooks_active.store(false, std::memory_order_release);
+        g_ui_map_world_hook_active.store(false, std::memory_order_release);
+        return false;
+    }
+
+    // Reuse an existing slot for probe.obj if we previously hooked it, otherwise claim a free slot,
+    // or reclaim a slot whose target is no longer live and has been idle for >30s.
+    HookedUiFrameSlot* target_slot = find_hooked_ui_frame_slot(probe.obj);
+    if (!target_slot) {
+        for (size_t i = 0; i < kMaxUiFrameHooks; ++i) {
+            if (g_ui_frame_slots[i].obj.load(std::memory_order_acquire) == nullptr) {
+                target_slot = &g_ui_frame_slots[i];
+                break;
+            }
+        }
+    }
+    if (!target_slot) {
+        for (size_t i = 0; i < kMaxUiFrameHooks; ++i) {
+            void* old_obj = g_ui_frame_slots[i].obj.load(std::memory_order_acquire);
+            const uint64_t old_tick = g_ui_frame_slots[i].last_tick_ms.load(std::memory_order_acquire);
+            if (old_obj && old_obj != cur_obj &&
+                !seh_is_tracked_ui_frame_obj_alive(syms_, old_obj) &&
+                now_ms >= old_tick && (now_ms - old_tick) > 30000u) {
+                target_slot = &g_ui_frame_slots[i];
+                break;
+            }
+        }
+    }
+    if (!target_slot) {
+        g_ui_map_hooks_active.store(false, std::memory_order_release);
+        g_ui_map_world_hook_active.store(false, std::memory_order_release);
+        return false;
+    }
+
+    auto storage = std::make_unique<uintptr_t[]>(probe.slot_count + 2);
+    uintptr_t* new_vt_ptr = storage.get() + 1;
+
+    void* prev_obj = target_slot->obj.load(std::memory_order_acquire);
+    uintptr_t* prev_orig_vt = target_slot->orig_vt.load(std::memory_order_acquire);
+    uintptr_t* prev_our_vt = target_slot->our_vt.load(std::memory_order_acquire);
+    size_t prev_slot_count = target_slot->slot_count.load(std::memory_order_acquire);
+    size_t prev_hooked_slot = target_slot->hooked_slot.load(std::memory_order_acquire);
+    FnUiMapUpdate prev_upd = target_slot->orig_update.load(std::memory_order_acquire);
+    uint64_t prev_tick = target_slot->last_tick_ms.load(std::memory_order_acquire);
+
+    // Unpublish obj before mutating slot fields if reclaiming a dead slot from another object.
+    if (prev_obj != probe.obj) {
+        target_slot->obj.store(nullptr, std::memory_order_release);
+    }
+    target_slot->our_vt.store(nullptr, std::memory_order_release);
+    target_slot->orig_vt.store(probe.orig_vt, std::memory_order_release);
+    target_slot->slot_count.store(probe.slot_count, std::memory_order_release);
+    target_slot->hooked_slot.store(probe.hooked_slot, std::memory_order_release);
+    target_slot->orig_update.store(probe.orig_update, std::memory_order_release);
+    target_slot->last_tick_ms.store(now_ms, std::memory_order_release);
+    target_slot->obj.store(probe.obj, std::memory_order_release);
+
+    // Pre-reserve retired_ui_map_vtables_ before CAS-publishing storage so push_back cannot throw
+    // and destroy storage while probe.obj's vtable pointer already points to storage.get() + 1.
+    retired_ui_map_vtables_.reserve(retired_ui_map_vtables_.size() + 1u);
+
+    // Install the new target's vtable BEFORE restoring any previous target so a failed CAS
+    // never leaves us unhooked with inconsistent active flags.
+    if (!seh_install_ui_frame_vtable(probe, storage.get())) {
+        target_slot->obj.store(nullptr, std::memory_order_release);
+        target_slot->our_vt.store(prev_our_vt, std::memory_order_release);
+        target_slot->orig_vt.store(prev_orig_vt, std::memory_order_release);
+        target_slot->slot_count.store(prev_slot_count, std::memory_order_release);
+        target_slot->hooked_slot.store(prev_hooked_slot, std::memory_order_release);
+        target_slot->orig_update.store(prev_upd, std::memory_order_release);
+        target_slot->last_tick_ms.store(prev_tick, std::memory_order_release);
+        target_slot->obj.store(prev_obj, std::memory_order_release);
+        return false;
+    }
+
+    target_slot->our_vt.store(new_vt_ptr, std::memory_order_release);
+    g_active_ui_frame_obj.store(probe.obj, std::memory_order_release);
+    retired_ui_map_vtables_.push_back(std::move(storage));
+
+    if (cur_slot && cur_obj != probe.obj && seh_is_tracked_ui_frame_obj_alive(syms_, cur_obj)) {
+        uintptr_t* old_orig = cur_slot->orig_vt.load(std::memory_order_acquire);
+        uintptr_t* old_our = cur_slot->our_vt.load(std::memory_order_acquire);
+        seh_cas_restore_vtable(cur_obj, old_orig, old_our);
+    }
+    g_ui_map_hooks_active.store(true, std::memory_order_release);
+    g_ui_map_world_hook_active.store(true, std::memory_order_release);
+    g_tp_sync_requested.store(true, std::memory_order_release);
+    g_mirror_sync_requested.store(true, std::memory_order_release);
+
+    nax::Logger::instance().info(
+        "Installed non-map UI-thread frame hook on obj=0x%llX (class='%s', hook_slot=%zu, slots=%zu, chained=%d, orig_vt=0x%llX); WorldMap/MiniMap vtables left untouched.",
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe.obj)),
+        probe.rtti_name[0] ? probe.rtti_name : "<unknown>",
+        probe.hooked_slot,
+        probe.slot_count,
+        probe.chained_from_other_asi ? 1 : 0,
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(probe.orig_vt)));
+    return true;
 }
 
 void QuestGameBridge::restore_ui_map_vtable_hooks() noexcept {
     std::lock_guard<std::mutex> lock(ui_map_hook_mutex_);
     g_ui_map_hooks_active.store(false, std::memory_order_release);
     g_ui_map_world_hook_active.store(false, std::memory_order_release);
+    g_active_ui_frame_obj.store(nullptr, std::memory_order_release);
 
-    // Enumerate currently registered live UIMapManager roots so we never touch a destroyed/reused address.
-    void* live_roots[kMaxUiMapHooks]{};
-    size_t live_root_count = 0;
-    if (!seh_enumerate_ui_map_roots(syms_, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
-        return;
-    }
-
-    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-        void* root = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-        uintptr_t* orig_vt = g_ui_map_slots[s].orig_vt.load(std::memory_order_acquire);
-        uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
-        if (!root || !orig_vt || !our_vt) {
+    for (size_t i = 0; i < kMaxUiFrameHooks; ++i) {
+        void* ctrl = g_ui_frame_slots[i].obj.load(std::memory_order_acquire);
+        uintptr_t* orig_vt = g_ui_frame_slots[i].orig_vt.load(std::memory_order_acquire);
+        uintptr_t* our_vt = g_ui_frame_slots[i].our_vt.load(std::memory_order_acquire);
+        if (!ctrl || !orig_vt || !our_vt) {
             continue;
         }
-        bool still_live = false;
-        for (size_t r = 0; r < live_root_count; ++r) {
-            if (live_roots[r] == root) {
-                still_live = true;
-                break;
-            }
-        }
-        if (!still_live) {
+        if (!seh_is_tracked_ui_frame_obj_alive(syms_, ctrl)) {
             continue;
         }
-        // Restore the original vtable pointer via CAS, keeping slot metadata intact so any
-        // thread already inside our trampoline forwards cleanly to orig_add_icon / orig_remove_icon.
-        seh_cas_restore_vtable(root, orig_vt, our_vt);
+        seh_cas_restore_vtable(ctrl, orig_vt, our_vt);
     }
 }
 
 void QuestGameBridge::reset_active_pin_on_reload() noexcept {
     reset_all_ui_map_drawn_states();
+    clear_pending_tp_locks();
     const bool was_ready = g_world_ready_atomic.exchange(false, std::memory_order_acq_rel);
     if (was_ready) {
         g_tooltip_reset_requested.store(true, std::memory_order_release);
+        g_reload_cleanup_requested.store(true, std::memory_order_release);
+        g_tp_sync_requested.store(true, std::memory_order_release);
         item_name_cache_.clear();
         gimmick_drop_cache_.clear();
         char_drop_cache_.clear();
-        // Queue mirrored icon removals for the UI thread (nax_qh_world_map_update_hook) instead of
-        // calling WorldMap::removeIcon from the simulation thread during teleport/reload teardown.
-        {
-            std::lock_guard<std::mutex> mlock(g_mirrored_icons_mutex);
-            for (const auto& e : g_mirrored_icons) {
-                if (e.mirrored_on_wm && g_pending_wm_mirror_removals.size() < kMaxPendingMirrorRemovals) {
-                    g_pending_wm_mirror_removals.push_back(PendingMirrorRemoval{e.texture_id, e.key, e.uid});
-                }
-            }
-            g_mirrored_icons.clear();
-        }
     }
     std::unique_lock<std::mutex> lock(pin_mutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
@@ -4605,6 +4730,8 @@ bool QuestGameBridge::ensure_vanilla_map_icon_backups_locked() {
                 tb.orig_tex1e = t1e;
                 tb.orig_tex20 = t20;
                 tb.is_sky_island = (t18 == 0xFFFFu && t1e != 0xFFFFu);
+                tb.is_open_world = (lname == "AbyssRuins_Field" || lname == "AbyssRuins_Field_DLC01" ||
+                                    lname == "AbyssRuins_AbyssIsland" || lname == "AbyssRuins_Housing");
                 tb.revealed = false;
                 vanilla_map_teleporter_backups_.push_back(tb);
             }
@@ -4688,7 +4815,11 @@ void QuestGameBridge::ensure_early_teleporter_kn_table_locked() {
             row.scene_idx = j;
             row.kn_idx = kn_idx;
             row.req_level = req_lvl;
+            row.x = x;
+            row.y = y;
+            row.z = z;
             row.is_sky_island = tb.is_sky_island;
+            row.is_open_world = tb.is_open_world;
             table->rows.push_back(row);
         }
     }
@@ -4731,44 +4862,15 @@ void QuestGameBridge::apply_vanilla_map_filters_locked(bool hide_memories, bool 
             mem_changed);
     }
 
-    // Reveal all 294 Abyss Nexus teleporters on the vanilla World Map & Minimap by setting +0x0B = 0
-    // while keeping native +0x18 (0x0100) and +0x1E (0x0101) untouched. Fail closed: never write +0x0B = 0
-    // unless both the immutable knowledge lookup table and the WorldMap vtable hook are active, so unenabled
-    // pads can never spawn as fast-travelable Blue icons if AOB resolution or WorldMap hooking fails.
-    const bool can_safely_reveal =
-        early_tp_kn_table_built_ && g_ui_map_world_hook_active.load(std::memory_order_acquire);
-    const bool effective_reveal = reveal_teleporters && can_safely_reveal;
-    g_reveal_teleporters_atomic.store(effective_reveal, std::memory_order_release);
-    if (reveal_teleporters && !can_safely_reveal) {
-        if (!g_logged_reveal_deferred.exchange(true, std::memory_order_acq_rel)) {
-            nax::Logger::instance().info(
-                "Deferring Abyss Nexus vanilla map reveal until WorldMap hook and lookup table are active (knTable=%d worldHook=%d).",
-                early_tp_kn_table_built_ ? 1 : 0,
-                g_ui_map_world_hook_active.load(std::memory_order_acquire) ? 1 : 0);
-        }
-    } else if (can_safely_reveal) {
-        g_logged_reveal_deferred.store(false, std::memory_order_release);
+    // Leave LevelGimmickSceneObjectInfo+0x0B at vanilla (1) so the engine natively spawns only
+    // already-unlocked Abyss Nexus pads in Blue (0x0100/0x0101). Unenabled pads are added solely
+    // as Grey/Disabled (0x0103/0x0104) with WorldMapIcon+0x2A6=0 on the UI thread inside
+    // nax_qh_ui_frame_update_hook, so unenabled pads can never spawn as fast-travelable Blue.
+    const bool prev_reveal = g_reveal_teleporters_atomic.exchange(reveal_teleporters, std::memory_order_acq_rel);
+    if (prev_reveal != reveal_teleporters) {
+        g_tp_sync_requested.store(true, std::memory_order_release);
     }
-
-    uint32_t tp_changed = 0;
-    for (auto& tb : vanilla_map_teleporter_backups_) {
-        if (tb.revealed == effective_reveal || !tb.info_ptr) {
-            continue;
-        }
-        const uint8_t vis0b = effective_reveal ? 0u : tb.orig_vis0b;
-        if (seh_write_level_gimmick_teleporter_icons(
-                tb.info_ptr, vis0b, tb.orig_tex16, tb.orig_tex18, tb.orig_tex1e, tb.orig_tex20)) {
-            tb.revealed = effective_reveal;
-            ++tp_changed;
-        }
-    }
-    if (tp_changed > 0) {
-        nax::Logger::instance().info(
-            "Vanilla World Map & Minimap Abyss Nexus teleporters %s (%u LevelGimmick rows updated).",
-            effective_reveal ? "revealed (Enabled=Blue 0x0100/0x0101, Missing=Disabled 0x0103/0x0104)"
-                             : "restored to vanilla (Enabled pads only)",
-            tp_changed);
-    }
+    g_logged_reveal_deferred.store(false, std::memory_order_release);
 }
 
 bool QuestGameBridge::prepare_vanilla_map_filters(bool hide_memories, bool reveal_teleporters) {
@@ -4784,10 +4886,7 @@ bool QuestGameBridge::prepare_vanilla_map_filters(bool hide_memories, bool revea
     if (!can_build_tp_table) {
         return true;
     }
-    if (!early_tp_kn_table_built_) {
-        return false;
-    }
-    return !reveal_teleporters || g_ui_map_world_hook_active.load(std::memory_order_acquire);
+    return early_tp_kn_table_built_;
 }
 
 void QuestGameBridge::apply_vanilla_map_filters(bool hide_memories, bool reveal_teleporters) {
@@ -4800,120 +4899,16 @@ void QuestGameBridge::apply_vanilla_map_filters(bool hide_memories, bool reveal_
 }
 
 void QuestGameBridge::sync_live_teleporter_map_icons(bool reveal_teleporters) {
-    if (g_server_shutdown.load(std::memory_order_acquire) || !syms_.fn_update_lg_map_icon) {
+    if (g_server_shutdown.load(std::memory_order_acquire)) {
         return;
     }
-    const TpKnLookupTable* tbl = g_tp_kn_table_ptr.load(std::memory_order_acquire);
-    if (!tbl || tbl->rows.empty()) {
-        return;
+    const bool prev_reveal = g_reveal_teleporters_atomic.exchange(reveal_teleporters, std::memory_order_acq_rel);
+    if (prev_reveal != reveal_teleporters) {
+        g_tp_sync_requested.store(true, std::memory_order_release);
     }
-
-    // Ensure WorldMap & MiniMap vtable hooks are installed before refreshing icons.
+    // Keep the non-map UI-thread frame hook active; all WorldMap & MiniMap icon additions,
+    // removals, and isTeleportable=0 locks execute exclusively on the UI thread.
     ensure_ui_map_vtable_hooks();
-    if (!g_ui_map_hooks_active.load(std::memory_order_acquire)) {
-        return;
-    }
-    if (reveal_teleporters && !g_ui_map_world_hook_active.load(std::memory_order_acquire)) {
-        return;
-    }
-
-    RawPlayerState ps{};
-    if (!seh_read_player_state(syms_, ps) || !ps.ready || !ps.self_player || !ps.self_comps) {
-        return;
-    }
-    const uint8_t* kn_arr = nullptr;
-    uint32_t kn_cnt = 0;
-    if (!seh_read_knowledge_learned_array(ps.self_comps, kn_arr, kn_cnt)) {
-        return;
-    }
-
-    g_reveal_teleporters_atomic.store(reveal_teleporters, std::memory_order_release);
-
-    // Re-enumerate currently live UIMapManager roots so we never touch an unregistered/destroyed root.
-    void* live_roots[kMaxUiMapHooks]{};
-    size_t live_root_count = 0;
-    if (!seh_enumerate_ui_map_roots(syms_, live_roots, kMaxUiMapHooks, live_root_count) || live_root_count == 0) {
-        return;
-    }
-
-    const size_t row_count = std::min<size_t>(tbl->rows.size(), kMaxTrackedTeleporterPads);
-    uint32_t refreshed_count = 0;
-    uint32_t removed_count = 0;
-
-    for (size_t s = 0; s < kMaxUiMapHooks; ++s) {
-        void* root = g_ui_map_slots[s].obj.load(std::memory_order_acquire);
-        const FnUiMapRemoveIcon orig_rem = resolve_live_ui_map_slot_fn(
-            &g_ui_map_slots[s], kUiMapVtableSlotRemoveIcon,
-            g_ui_map_slots[s].orig_remove_icon.load(std::memory_order_acquire),
-            reinterpret_cast<const void*>(&nax_qh_ui_map_remove_icon_hook));
-        uintptr_t* our_vt = g_ui_map_slots[s].our_vt.load(std::memory_order_acquire);
-        if (!root || !orig_rem || !our_vt) {
-            continue;
-        }
-        bool still_live = false;
-        for (size_t lr = 0; lr < live_root_count; ++lr) {
-            if (live_roots[lr] == root) {
-                still_live = true;
-                break;
-            }
-        }
-        if (!still_live) {
-            continue;
-        }
-        // Verify root's vtable is still intact before invoking native map icon methods.
-        if (seh_read_obj_vtable(root) != our_vt) {
-            continue;
-        }
-        for (size_t i = 0; i < row_count; ++i) {
-            const auto& row = tbl->rows[i];
-            const bool is_unlocked = seh_is_knowledge_learned_at_level(kn_arr, kn_cnt, row.kn_idx, row.req_level);
-            const uint8_t desired = is_unlocked
-                ? kTpDrawnStateEnabled
-                : (reveal_teleporters ? kTpDrawnStateDisabled : kTpDrawnStateHidden);
-
-            const uint8_t cur_drawn = g_ui_map_slots[s].drawn_states[i].load(std::memory_order_acquire);
-            if (cur_drawn == desired) {
-                continue;
-            }
-
-            if (desired == kTpDrawnStateHidden) {
-                // Remove any disabled (or stray enabled) icon for this missing pad when Reveal is turned OFF.
-                seh_call_remove_map_icon(orig_rem, root, kTexAbyssRuinsDisabled, row.lg_idx, row.scene_idx);
-                seh_call_remove_map_icon(orig_rem, root, kTexAbyssRuinsSkyDisabled, row.lg_idx, row.scene_idx);
-                seh_call_remove_map_icon(orig_rem, root, kTexAbyssRuinsEnabled, row.lg_idx, row.scene_idx);
-                seh_call_remove_map_icon(orig_rem, root, kTexAbyssRuinsSkyEnabled, row.lg_idx, row.scene_idx);
-                g_ui_map_slots[s].drawn_states[i].store(kTpDrawnStateHidden, std::memory_order_release);
-                ++removed_count;
-            } else {
-                // Re-run Crimson Desert's native updateLevelGimmickIcon so our addIcon hook removes the opposite
-                // texture and spawns the exact native Blue (0x0100/0x0101) or Grey/Disabled (0x0103/0x0104) icon.
-                g_ui_map_slots[s].drawn_states[i].store(kTpDrawnStatePending, std::memory_order_release);
-                if (seh_call_update_lg_map_icon(
-                        syms_.fn_update_lg_map_icon, root, ps.self_player, row.lg_idx, row.scene_idx, 1u)) {
-                    const uint8_t post_state = g_ui_map_slots[s].drawn_states[i].load(std::memory_order_acquire);
-                    if (post_state == desired) {
-                        ++refreshed_count;
-                    } else if (post_state == kTpDrawnStatePending || post_state == kTpDrawnStateHidden) {
-                        // Engine returned early or removed an intentionally hidden phased pad (Quest/Housing/DLC/BossRush);
-                        // settle to desired so we do not re-invoke updateLevelGimmickIcon every snapshot tick.
-                        g_ui_map_slots[s].drawn_states[i].store(desired, std::memory_order_release);
-                    }
-                    // If post_state == kTpDrawnStateUnknown (NotReady in hook), leave it Unknown so the next tick retries.
-                } else {
-                    g_ui_map_slots[s].drawn_states[i].store(cur_drawn, std::memory_order_release);
-                }
-            }
-        }
-    }
-
-    if (refreshed_count > 0 || removed_count > 0) {
-        nax::Logger::instance().info(
-            "Synchronized live Abyss Nexus map icons (reveal=%d, refreshed=%u, removed=%u, lockedNonTeleportable=%u).",
-            reveal_teleporters ? 1 : 0,
-            refreshed_count,
-            removed_count,
-            g_non_teleportable_icons_locked.load(std::memory_order_relaxed));
-    }
 }
 
 void QuestGameBridge::set_minimap_mirror_options(bool enable_mirror, bool german) noexcept {
@@ -4929,7 +4924,7 @@ void QuestGameBridge::sync_mirrored_minimap_icons(bool enable_mirror) {
 
     ensure_ui_map_vtable_hooks();
     // Delegate all WorldMap/MiniMap container seeding, addIcon, removeIcon, and +0x2A8 writes
-    // exclusively to the UI thread inside nax_qh_world_map_update_hook to avoid cross-thread races.
+    // exclusively to the UI thread inside nax_qh_ui_frame_update_hook to avoid cross-thread races.
     if (enable_mirror) {
         g_mirror_disable_requested.store(false, std::memory_order_release);
         g_mirror_sync_requested.store(true, std::memory_order_release);

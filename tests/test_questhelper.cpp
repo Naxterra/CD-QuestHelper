@@ -1,5 +1,6 @@
 #include "qh_config.h"
 #include "qh_model.h"
+#include "qh_vtable_chain.h"
 
 #include <windows.h>
 
@@ -1039,6 +1040,156 @@ void dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely() 
     CHECK(!c4.valid);
 }
 
+void uimap_vtable_probe_counts_full_table_when_sibling_mod_patches_arbitrary_slot() {
+    using namespace nax::qh;
+    constexpr uintptr_t kExeBase = 0x140000000ULL;
+    constexpr uintptr_t kExeEnd = 0x148000000ULL;
+    constexpr uintptr_t kModHookAddr = 0x7FF912340000ULL;
+    constexpr uintptr_t kRdataColAddr = 0x149000000ULL;
+
+    std::vector<uintptr_t> vt(kUiMapMinVtableSlots + 4, 0);
+    for (size_t i = 0; i < kUiMapMinVtableSlots; ++i) {
+        vt[i] = kExeBase + 0x1000ULL + i * 0x10ULL;
+    }
+    // Simulate a sibling ASI mod patching arbitrary .rdata slots (e.g. slot 75 at +0x258)
+    // plus slot 173 (findIcon) and slot 36 (update), followed by a non-executable RTTI COL* pointer.
+    vt[75] = kModHookAddr + 0x100ULL;
+    vt[kUiMapVtableSlotFindIcon] = kModHookAddr + 0x200ULL;
+    vt[kUiMapVtableSlotUpdate] = kModHookAddr + 0x300ULL;
+    vt[kUiMapMinVtableSlots] = kRdataColAddr;
+
+    size_t exe_slots = 0;
+    const size_t count = count_ui_map_vtable_slots(
+        vt.data(), vt.size(),
+        [&](uintptr_t p) noexcept { return p >= kExeBase && p < kExeEnd; },
+        [&](uintptr_t p) noexcept { return p >= kModHookAddr && p < kModHookAddr + 0x10000ULL; },
+        exe_slots);
+    CHECK(count == kUiMapMinVtableSlots);
+    CHECK(exe_slots == kUiMapMinVtableSlots - 3);
+}
+
+void uimap_vtable_sync_mirrors_later_rdata_patches_without_clobbering_our_hooks() {
+    using namespace nax::qh;
+    constexpr uintptr_t kExeBase = 0x140000000ULL;
+    constexpr uintptr_t kOurUpd = 0x7FF800010000ULL;
+    constexpr uintptr_t kOurAdd = 0x7FF800020000ULL;
+    constexpr uintptr_t kOurRem = 0x7FF800030000ULL;
+    constexpr uintptr_t kSiblingSlot75 = 0x7FF922220000ULL;
+    constexpr uintptr_t kSiblingFind = 0x7FF922230000ULL;
+    constexpr uintptr_t kSiblingUpd = 0x7FF922240000ULL;
+
+    std::vector<uintptr_t> orig_vt(kUiMapMinVtableSlots, 0);
+    for (size_t i = 0; i < kUiMapMinVtableSlots; ++i) {
+        orig_vt[i] = kExeBase + 0x2000ULL + i * 0x10ULL;
+    }
+    std::vector<uintptr_t> our_vt = orig_vt;
+    our_vt[kUiMapVtableSlotUpdate] = kOurUpd;
+    our_vt[kUiMapVtableSlotAddIcon] = kOurAdd;
+    our_vt[kUiMapVtableSlotRemoveIcon] = kOurRem;
+
+    // Sibling mod loads later and patches .rdata slot 75 (+0x258), slot 173 (findIcon), and slot 36 (update).
+    orig_vt[75] = kSiblingSlot75;
+    orig_vt[kUiMapVtableSlotFindIcon] = kSiblingFind;
+    orig_vt[kUiMapVtableSlotUpdate] = kSiblingUpd;
+    // Also verify null or self-hook pointers in non-hooked slots are ignored safely.
+    orig_vt[10] = 0;
+    orig_vt[11] = kOurAdd;
+
+    const size_t updated = sync_non_hooked_ui_map_vtable_slots(
+        orig_vt.data(), our_vt.data(), kUiMapMinVtableSlots,
+        kOurUpd, kOurAdd, kOurRem);
+    CHECK(updated == 2);
+    CHECK(our_vt[75] == kSiblingSlot75);
+    CHECK(our_vt[kUiMapVtableSlotFindIcon] == kSiblingFind);
+    CHECK(our_vt[kUiMapVtableSlotUpdate] == kOurUpd);
+    CHECK(our_vt[kUiMapVtableSlotAddIcon] == kOurAdd);
+    CHECK(our_vt[kUiMapVtableSlotRemoveIcon] == kOurRem);
+    CHECK(our_vt[10] == kExeBase + 0x2000ULL + 10 * 0x10ULL);
+    CHECK(our_vt[11] == kExeBase + 0x2000ULL + 11 * 0x10ULL);
+}
+
+void uimap_vtable_chain_detection_recognizes_sibling_heap_clone_containing_our_hooks() {
+    using namespace nax::qh;
+    constexpr uintptr_t kExeBase = 0x140000000ULL;
+    constexpr uintptr_t kOurWmUpd = 0x7FF800010000ULL;
+    constexpr uintptr_t kOurMmUpd = 0x7FF800015000ULL;
+    constexpr uintptr_t kOurAdd = 0x7FF800020000ULL;
+    constexpr uintptr_t kOurRem = 0x7FF800030000ULL;
+
+    std::vector<uintptr_t> vt(kUiMapMinVtableSlots, kExeBase + 0x1000ULL);
+    CHECK(!ui_map_vtable_contains_our_hooks(
+        vt.data(), vt.size(), kOurWmUpd, kOurMmUpd, kOurAdd, kOurRem));
+
+    // Sibling mod clones our heap vtable and replaces slot 75, leaving our hooks in slots 36/174/175.
+    vt[kUiMapVtableSlotUpdate] = kOurWmUpd;
+    vt[kUiMapVtableSlotAddIcon] = kOurAdd;
+    vt[kUiMapVtableSlotRemoveIcon] = kOurRem;
+    vt[75] = 0x7FF933330000ULL;
+    CHECK(ui_map_vtable_contains_our_hooks(
+        vt.data(), vt.size(), kOurWmUpd, kOurMmUpd, kOurAdd, kOurRem));
+
+    // Even if sibling replaces update (slot 36) to wrap our update hook, our add/remove hooks still identify the chain.
+    vt[kUiMapVtableSlotUpdate] = 0x7FF944440000ULL;
+    CHECK(ui_map_vtable_contains_our_hooks(
+        vt.data(), vt.size(), kOurWmUpd, kOurMmUpd, kOurAdd, kOurRem));
+}
+
+void non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables() {
+    using namespace nax::qh;
+    int wm_obj = 1, mm_obj = 2, other_obj = 3;
+    uintptr_t wm_vt[2] = {0x1401, 0x1402};
+    uintptr_t mm_vt[2] = {0x1403, 0x1404};
+    uintptr_t other_vt[2] = {0x1405, 0x1406};
+
+    CHECK(!is_non_map_ui_frame_candidate(&wm_obj, wm_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    CHECK(!is_non_map_ui_frame_candidate(&mm_obj, mm_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    // Even a different instance sharing WorldMap or MiniMap's vtable must be rejected.
+    CHECK(!is_non_map_ui_frame_candidate(&other_obj, wm_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    CHECK(!is_non_map_ui_frame_candidate(&other_obj, mm_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    CHECK(!is_non_map_ui_frame_candidate(nullptr, other_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    CHECK(!is_non_map_ui_frame_candidate(&other_obj, nullptr, &wm_obj, wm_vt, &mm_obj, mm_vt));
+    // Distinct non-map UI control with distinct vtable is accepted.
+    CHECK(is_non_map_ui_frame_candidate(&other_obj, other_vt, &wm_obj, wm_vt, &mm_obj, mm_vt));
+
+    // RTTI class guard unconditionally rejects WorldMap, MiniMap, UIMapManager, and empty names
+    // even if MiniMap was not yet discovered in g_ui_map_managers.
+    CHECK(is_forbidden_map_rtti_name(nullptr));
+    CHECK(is_forbidden_map_rtti_name(""));
+    CHECK(is_forbidden_map_rtti_name(".?AVUIGamePlayControlRootWorldMap@uiCommonScript@pa@@"));
+    CHECK(is_forbidden_map_rtti_name(".?AVUIGamePlayControlRootMiniMap@uiCommonScript@pa@@"));
+    CHECK(is_forbidden_map_rtti_name(".?AVUIMapManager@uiCommonScript@pa@@"));
+    CHECK(!is_forbidden_map_rtti_name(".?AVUIGamePlayControlCommonRoot@uiCommonScript@pa@@"));
+    CHECK(!is_forbidden_map_rtti_name(".?AVUIGamePlayControlRootAlertSystem@uiCommonScript@pa@@"));
+}
+
+void single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook() {
+    using namespace nax::qh;
+    constexpr uintptr_t kExeBase = 0x140000000ULL;
+    constexpr uintptr_t kOurHook = 0x7FF800050000ULL;
+    constexpr uintptr_t kSiblingSlot10 = 0x7FF955550000ULL;
+    constexpr uintptr_t kSiblingSlot36 = 0x7FF966660000ULL;
+
+    std::vector<uintptr_t> orig_vt(64, 0);
+    for (size_t i = 0; i < orig_vt.size(); ++i) {
+        orig_vt[i] = kExeBase + 0x3000ULL + i * 0x10ULL;
+    }
+    std::vector<uintptr_t> our_vt = orig_vt;
+    our_vt[kUiMapVtableSlotUpdate] = kOurHook;
+
+    orig_vt[10] = kSiblingSlot10;
+    orig_vt[kUiMapVtableSlotUpdate] = kSiblingSlot36;
+    orig_vt[12] = 0;
+    orig_vt[13] = kOurHook;
+
+    const size_t updated = sync_single_hooked_vtable_slots(
+        orig_vt.data(), our_vt.data(), orig_vt.size(), kUiMapVtableSlotUpdate, kOurHook);
+    CHECK(updated == 1);
+    CHECK(our_vt[10] == kSiblingSlot10);
+    CHECK(our_vt[kUiMapVtableSlotUpdate] == kOurHook);
+    CHECK(our_vt[12] == kExeBase + 0x3000ULL + 12 * 0x10ULL);
+    CHECK(our_vt[13] == kExeBase + 0x3000ULL + 13 * 0x10ULL);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1083,6 +1234,11 @@ int main(int argc, char** argv) {
     run_test("nearby_word_boundaries_reject_substring_false_positives_and_housing_chests", nearby_word_boundaries_reject_substring_false_positives_and_housing_chests);
     run_test("config_ui_scale_percent_defaults_clamps_and_round_trips", config_ui_scale_percent_defaults_clamps_and_round_trips);
     run_test("dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely", dynamic_quest_landmark_fallback_matches_step_quest_desc_and_stage_safely);
+    run_test("uimap_vtable_probe_counts_full_table_when_sibling_mod_patches_arbitrary_slot", uimap_vtable_probe_counts_full_table_when_sibling_mod_patches_arbitrary_slot);
+    run_test("uimap_vtable_sync_mirrors_later_rdata_patches_without_clobbering_our_hooks", uimap_vtable_sync_mirrors_later_rdata_patches_without_clobbering_our_hooks);
+    run_test("uimap_vtable_chain_detection_recognizes_sibling_heap_clone_containing_our_hooks", uimap_vtable_chain_detection_recognizes_sibling_heap_clone_containing_our_hooks);
+    run_test("non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables", non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables);
+    run_test("single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook", single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

@@ -255,6 +255,13 @@ def run_all(exe_path: str) -> int:
         o_gim = find_unique(code, cva, "0F B7 53 48 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 E8 ?? ?? ?? ?? 48 8B 18 8B 40 08 48 8D 3C C3")
         assert_writable(rip_rel(code, cva, o_gim + 4, 3, 7), "g_gimmick_info_mgr")
 
+        o_post_ui = find_unique(code, cva, "48 8B 8F ?? ?? 00 00 C5 CA 59 8F ?? ?? 00 00 48 8B 01 FF 90 ?? ?? 00 00")
+        assert_in_code(cva + o_post_ui, "post_ui_main_thread_vcall")
+        post_ui_obj_off = struct.unpack_from("<I", code, o_post_ui + 3)[0]
+        post_ui_vt_off = struct.unpack_from("<I", code, o_post_ui + 20)[0]
+        assert 0x100 <= post_ui_obj_off < 0x4000 and (post_ui_obj_off % 8) == 0, f"unexpected post_ui_obj_off=0x{post_ui_obj_off:X}"
+        assert 8 <= post_ui_vt_off < 0x1000 and (post_ui_vt_off % 8) == 0, f"unexpected post_ui_vt_off=0x{post_ui_vt_off:X}"
+
         # Verify loading-screen guard 1 (game_client+0x60 -> loading_mgr+0x254 in 1..24), guard 2 (comps+0x1A0 -> tf+0x3DC),
         # and ClientQuestManager mission-state hash table base (+0x60 -> cnt +0x64, entries +0x78).
         assert bytes.fromhex("488B48600FB68154020000FEC83C17") in code, "loading_mgr+0x254 guard not found in code"

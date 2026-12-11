@@ -62,6 +62,8 @@ struct ResolvedQuestSymbols {
     uintptr_t fn_wm_set_tooltip_mode = 0;
     uintptr_t fn_ui_set_rich_text = 0;
     uintptr_t fn_ui_remove_class = 0;
+    uint32_t world_sys_ui_frame_obj_offset = 0;
+    uint32_t ui_frame_vtable_slot = 0;
 
     bool can_read_quests() const noexcept {
         return g_game_client != nullptr &&
@@ -159,8 +161,10 @@ public:
     // Chains symmetrically with NaxAutoLoot.asi using CAS + zero-sentinel vtables.
     bool ensure_tick_vtable_hook(SimulationTickFn hook_fn, std::atomic<SimulationTickFn>& out_orig_fn);
 
-    // Install zero-code-patch heap vtable hooks on live UIMapManager instances (WorldMap & MiniMap)
-    // to differentiate enabled (Blue) vs missing (Grey/Disabled) Abyss Nexus teleporter map icons.
+    // Install a zero-code-patch heap vtable hook on the post-UI main-thread frame singleton
+    // ([(*g_game_client)+0x20] + world_sys_ui_frame_obj_offset, vtable slot ui_frame_vtable_slot),
+    // with fallback to a non-map UIControlRootManager control, so WorldMap and MiniMap vtable
+    // pointers stay permanently intact for sibling map mods (DesertLink Live Map, Simple Cinematic Travel).
     bool ensure_ui_map_vtable_hooks();
     void restore_ui_map_vtable_hooks() noexcept;
 
@@ -246,6 +250,7 @@ private:
         uint16_t orig_tex1e = 0xFFFFu;
         uint16_t orig_tex20 = 0xFFFFu;
         bool is_sky_island = false;
+        bool is_open_world = false;
         bool revealed = false;
     };
     mutable std::mutex vanilla_map_mutex_;
