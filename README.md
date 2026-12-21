@@ -54,7 +54,7 @@
 Delete [font=Courier New]NaxQuestHelper.asi[/font], [font=Courier New]NaxQuestHelper.ini[/font], and [font=Courier New]NaxQuestHelper.log[/font] from your [font=Courier New]bin64\[/font] folder. If you have no other ASI mods installed, you can also remove [font=Courier New]winmm.dll[/font].
 
 [size=4][b]License[/b][/size]
-Licensed under the [b]Nax Source-Available License 1.0[/b]. See [font=Courier New]LICENSE[/font] and [font=Courier New]THIRD-PARTY-NOTICES.txt[/font].
+Licensed under the [b]Nax Source-Available License 1.1[/b]. See [font=Courier New]LICENSE[/font] and [font=Courier New]THIRD-PARTY-NOTICES.txt[/font].
 
 [line]
 
@@ -114,4 +114,4 @@ Licensed under the [b]Nax Source-Available License 1.0[/b]. See [font=Courier Ne
 Lösche [font=Courier New]NaxQuestHelper.asi[/font], [font=Courier New]NaxQuestHelper.ini[/font] und [font=Courier New]NaxQuestHelper.log[/font] aus dem Ordner [font=Courier New]bin64\[/font]. Falls keine anderen ASI-Mods installiert sind, kannst du auch [font=Courier New]winmm.dll[/font] entfernen.
 
 [size=4][b]Lizenz[/b][/size]
-Lizenziert unter der [b]Nax Source-Available License 1.0[/b]. Siehe [font=Courier New]LICENSE[/font] und [font=Courier New]THIRD-PARTY-NOTICES.txt[/font].
+Lizenziert unter der [b]Nax Source-Available License 1.1[/b]. Siehe [font=Courier New]LICENSE[/font] und [font=Courier New]THIRD-PARTY-NOTICES.txt[/font].
