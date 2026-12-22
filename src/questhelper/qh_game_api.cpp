@@ -4635,7 +4635,7 @@ void QuestGameBridge::build_memory_fragment_cache_once() {
             continue;
         }
         const std::string lname = read_pa_str(lnp);
-        if (lname != "Visione_Chip" && lname != "Visione_Chip_Sector") {
+        if (!is_hideable_learned_memory_level_gimmick(lname)) {
             continue;
         }
         const uint8_t* arr = nullptr;
@@ -4702,7 +4702,7 @@ bool QuestGameBridge::ensure_vanilla_map_icon_backups_locked() {
             continue;
         }
         const std::string lname = read_pa_str(lnp);
-        if (lname == "Visione_Chip" || lname == "Visione_Chip_Sector" || lname == "Visione_Chip_Boss") {
+        if (is_hideable_learned_memory_level_gimmick(lname)) {
             uint16_t tex18 = 0xFFFFu;
             uint16_t tex1e = 0xFFFFu;
             if (seh_read_level_gimmick_map_icons(lip, tex18, tex1e) &&

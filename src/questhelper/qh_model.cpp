@@ -1540,4 +1540,10 @@ bool match_dynamic_quest_landmark(
     return true;
 }
 
+bool is_hideable_learned_memory_level_gimmick(std::string_view level_gimmick_name) noexcept {
+    // Only hide one-time collectible Visione Memory Fragments (Visione_Chip and Visione_Chip_Sector).
+    // Never hide Visione_Chip_Boss, which renders repeatable boss rematch markers on the World Map and Minimap.
+    return level_gimmick_name == "Visione_Chip" || level_gimmick_name == "Visione_Chip_Sector";
+}
+
 } // namespace nax::qh

@@ -258,6 +258,7 @@ bool contains_word_icase(std::string_view haystack, std::string_view needle) noe
 std::vector<std::string> tokenize_identifier(std::string_view name);
 
 // Pure Memory Fragment and Bounty classification, filtering, and sorting
+bool is_hideable_learned_memory_level_gimmick(std::string_view level_gimmick_name) noexcept;
 WorldRegion classify_region_from_identifier(std::string_view identifier) noexcept;
 const char* region_display_name(WorldRegion region, bool german) noexcept;
 

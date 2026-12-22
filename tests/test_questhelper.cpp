@@ -1190,6 +1190,14 @@ void single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook(
     CHECK(our_vt[13] == kExeBase + 0x3000ULL + 13 * 0x10ULL);
 }
 
+void hide_learned_memories_filter_excludes_boss_rematch_memory_fragments() {
+    CHECK(nax::qh::is_hideable_learned_memory_level_gimmick("Visione_Chip"));
+    CHECK(nax::qh::is_hideable_learned_memory_level_gimmick("Visione_Chip_Sector"));
+    CHECK(!nax::qh::is_hideable_learned_memory_level_gimmick("Visione_Chip_Boss"));
+    CHECK(!nax::qh::is_hideable_learned_memory_level_gimmick("AbyssRuins_Field"));
+    CHECK(!nax::qh::is_hideable_learned_memory_level_gimmick(""));
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1239,6 +1247,7 @@ int main(int argc, char** argv) {
     run_test("uimap_vtable_chain_detection_recognizes_sibling_heap_clone_containing_our_hooks", uimap_vtable_chain_detection_recognizes_sibling_heap_clone_containing_our_hooks);
     run_test("non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables", non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables);
     run_test("single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook", single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook);
+    run_test("hide_learned_memories_filter_excludes_boss_rematch_memory_fragments", hide_learned_memories_filter_excludes_boss_rematch_memory_fragments);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;
