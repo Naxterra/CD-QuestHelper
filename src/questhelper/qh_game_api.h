@@ -204,7 +204,7 @@ public:
     void sync_live_teleporter_map_icons(bool reveal_teleporters);
 
     // Update live mirroring + tooltip language flags and synchronize mirrored Minimap-only icons on World Map.
-    void set_minimap_mirror_options(bool enable_mirror, bool german) noexcept;
+    void set_minimap_mirror_options(bool enable_mirror, UiLanguage lang) noexcept;
     void sync_mirrored_minimap_icons(bool enable_mirror);
 
     ActivePinStatus active_pin_status() const;

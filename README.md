@@ -4,7 +4,7 @@
 
 [size=4][b]Features[/b][/size]
 [list]
-[*][b]Active Quests First (F6, English & German):[/b] Press [b]F6[/b] in-game to open the Dark-Mode overlay and switch between English and German at any time. The default [b]Active[/b] view (and the [b]Main[/b], [b]Faction[/b], and [b]Side[/b] filters) shows only quests currently in your Quest Journal so you are never buried under unaccepted world triggers. Use the [b]World[/b] filter whenever you want to browse nearby unaccepted world encounters by distance.
+[*][b]Active Quests First (F6, English, German & Simplified Chinese):[/b] Press [b]F6[/b] in-game to open the Dark-Mode overlay and switch between English, German, and Simplified Chinese (中文) at any time. The default [b]Active[/b] view (and the [b]Main[/b], [b]Faction[/b], and [b]Side[/b] filters) shows only quests currently in your Quest Journal so you are never buried under unaccepted world triggers. Use the [b]World[/b] filter whenever you want to browse nearby unaccepted world encounters by distance.
 [*][b]Minimap Icons on the World Map with Hover Tooltips:[/b] Shows helpful Minimap-only icons directly on the main World Map, including dropped items, books and notes, NPC interaction markers, lootable corpses, ocean drop crates, treasure chests, Abyss treasure chests, wandering merchants, and quest or puzzle gimmicks such as power sources, batteries, switches, Tesla coils, and cores ([font=Courier New]ShowMinimapIconsOnWorldMap=1[/font] by default, toggleable live in Settings). Hovering any mirrored or puzzle icon opens Crimson Desert's own tooltip card with the item, NPC, or gimmick name plus its category, distance, compass direction, and height difference. Moving NPCs stay updated automatically and icons disappear cleanly as soon as you loot or leave them.
 [*][b]Visione Memory Fragment Tracker (Memories tab) & Map Cleanup:[/b] Lists all Visione Memory Fragments with region filters (Hernand, Pailune, Demeniss, Delesyia, Desert, Abyss, Archive), search, distance, compass direction, height indicators, and one-click map pinning. Defaults to [b]Unlearned Only[/b] and automatically hides already-learned Memory Fragment icons on both the World Map and Minimap ([font=Courier New]HideLearnedMemoriesOnMap=1[/font], toggleable live in Settings).
 [*][b]Regional Bounty Tracker (Bounties tab):[/b] Lists all 55 regional land Bounties across Hernand, Pailune, Demeniss, Delesyia, and Tommaso with live [b]ACTIVE[/b], [b]AVAILABLE[/b], and [b]COMPLETED[/b] status, region filters, bounty clues, exact outlaw locations, Constabulary/Jail turn-in locations, and one-click [b]Pin Outlaw Location[/b] and [b]Pin Turn-In Jail[/b] buttons.
@@ -19,8 +19,8 @@
 [size=4][b]Installation[/b][/size]
 [list=1]
 [*]Extract the archive into your Crimson Desert root folder so that [font=Courier New]NaxQuestHelper.asi[/font] and [font=Courier New]NaxQuestHelper.ini[/font] are placed inside [font=Courier New]bin64\[/font] next to [font=Courier New]CrimsonDesert.exe[/font].
-[*]If you do not already have an ASI loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font], download the [b]Main File[/b] ([font=Courier New]Nax-QuestHelper-v1.3.10.zip[/font]).
-[*]If you already have [font=Courier New]winmm.dll[/font] installed from another mod, download the [b]ASI Only[/b] file ([font=Courier New]Nax-QuestHelper-v1.3.10-ASI-Only.zip[/font]) and keep your existing [font=Courier New]winmm.dll[/font].
+[*]If you do not already have an ASI loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font], download the [b]Main File[/b] ([font=Courier New]Nax-QuestHelper-v1.3.11.zip[/font]).
+[*]If you already have [font=Courier New]winmm.dll[/font] installed from another mod, download the [b]ASI Only[/b] file ([font=Courier New]Nax-QuestHelper-v1.3.11-ASI-Only.zip[/font]) and keep your existing [font=Courier New]winmm.dll[/font].
 [*]Launch Crimson Desert normally through Steam and press [b]F6[/b] once you are in the world.
 [/list]
 
@@ -34,7 +34,7 @@
 
 [size=4][b]Configuration (NaxQuestHelper.ini)[/b][/size]
 [list]
-[*][font=Courier New]Language[/font]: [font=Courier New]en[/font] or [font=Courier New]de[/font] (also toggleable in the overlay header).
+[*][font=Courier New]Language[/font]: [font=Courier New]en[/font], [font=Courier New]de[/font], or [font=Courier New]zh[/font] (also switchable live in the overlay header).
 [*][font=Courier New]ShowWorldEncounters[/font]: [font=Courier New]0[/font] (default, active journal quests only) or [font=Courier New]1[/font] (include unaccepted world encounters).
 [*][font=Courier New]ShowChallenges[/font]: [font=Courier New]0[/font] (default, hide world challenges/mini-games) or [font=Courier New]1[/font].
 [*][font=Courier New]ShowCompletedSteps[/font]: [font=Courier New]1[/font] (default) or [font=Courier New]0[/font].
@@ -64,7 +64,7 @@ Licensed under the [b]Nax Source-Available License 1.1[/b]. See [font=Courier Ne
 
 [size=4][b]Funktionen[/b][/size]
 [list]
-[*][b]Aktive Quests zuerst (F6, Deutsch & Englisch):[/b] Drücke im Spiel [b]F6[/b], um das Dark-Mode-Overlay zu öffnen und jederzeit zwischen Deutsch und Englisch zu wechseln. Standardmäßig zeigen die Ansicht [b]Aktiv[/b] sowie die Filter [b]Haupt[/b], [b]Fraktion[/b] und [b]Neben[/b] nur Quests aus deinem aktuellen Quest-Journal. Über den Filter [b]Welt[/b] kannst du jederzeit nach Entfernung sortierte Welt-Ereignisse in deiner Nähe anzeigen.
+[*][b]Aktive Quests zuerst (F6, Deutsch, Englisch & Chinesisch):[/b] Drücke im Spiel [b]F6[/b], um das Dark-Mode-Overlay zu öffnen und jederzeit zwischen Deutsch, Englisch und vereinfachtem Chinesisch (中文) zu wechseln. Standardmäßig zeigen die Ansicht [b]Aktiv[/b] sowie die Filter [b]Haupt[/b], [b]Fraktion[/b] und [b]Neben[/b] nur Quests aus deinem aktuellen Quest-Journal. Über den Filter [b]Welt[/b] kannst du jederzeit nach Entfernung sortierte Welt-Ereignisse in deiner Nähe anzeigen.
 [*][b]Minikarten-Symbole auf der Weltkarte mit Hover-Tooltips:[/b] Zeigt nützliche reine Minikarten-Symbole direkt auf der Haupt-Weltkarte an, darunter abgelegte Gegenstände, Bücher und Notizen, NPC-Interaktionssymbole, plünderbare Leichen, Treibgut-Kisten, Schatztruhen, Abyss-Schatztruhen, Wanderhändler sowie Quest- und Rätselobjekte wie Energiequellen, Batterien, Schalter, Tesla-Spulen und Kerne ([font=Courier New]ShowMinimapIconsOnWorldMap=1[/font] standardmäßig aktiv, live in den Einstellungen umschaltbar). Beim Überfahren mit der Maus erscheint die spielinterne Tooltip-Karte mit Gegenstands-, NPC- oder Objektnamen samt Kategorie, Entfernung, Himmelsrichtung und Höhenunterschied. Bewegliche NPCs werden automatisch aktualisiert und aufgehobene Objekte verschwinden sofort wieder.
 [*][b]Visione-Erinnerungsfragmente (Erinnerungen-Tab) & saubere Karte:[/b] Listet alle Visione-Erinnerungsfragmente mit Regionsfiltern (Hernand, Pailune, Demeniss, Delesyia, Wüste, Abyss, Archiv), Suche, Entfernung, Himmelsrichtung, Höhenangabe und Ein-Klick-Pin auf. Zeigt standardmäßig [b]Nur ungelernte[/b] und blendet bereits gelernte Erinnerungen automatisch auf Weltkarte und Minikarte aus ([font=Courier New]HideLearnedMemoriesOnMap=1[/font], live in den Einstellungen umschaltbar).
 [*][b]Regionale Kopfgelder (Kopfgelder-Tab):[/b] Listet alle 55 regionalen Kopfgelder in Hernand, Pailune, Demeniss, Delesyia und Tommaso mit Live-Status ([b]AKTIV[/b], [b]OFFEN[/b], [b]ERLEDIGT[/b]), Regionsfiltern, Steckbrief-Hinweisen, exakten Banditen-Positionen, Wache-/Gefängnis-Abgabeorten sowie Ein-Klick-Buttons für [b]Bandit markieren[/b] und [b]Abgabe markieren[/b].
@@ -79,8 +79,8 @@ Licensed under the [b]Nax Source-Available License 1.1[/b]. See [font=Courier Ne
 [size=4][b]Installation (Deutsch)[/b][/size]
 [list=1]
 [*]Entpacke das Archiv in deinen Crimson-Desert-Hauptordner, sodass [font=Courier New]NaxQuestHelper.asi[/font] und [font=Courier New]NaxQuestHelper.ini[/font] im Ordner [font=Courier New]bin64\[/font] neben [font=Courier New]CrimsonDesert.exe[/font] liegen.
-[*]Falls du noch keinen ASI-Loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font] installiert hast, lade die [b]Hauptdatei[/b] ([font=Courier New]Nax-QuestHelper-v1.3.10.zip[/font]) herunter.
-[*]Falls du bereits [font=Courier New]winmm.dll[/font] durch eine andere Mod installiert hast, lade die Datei [b]ASI Only[/b] ([font=Courier New]Nax-QuestHelper-v1.3.10-ASI-Only.zip[/font]) herunter und behalte deine vorhandene [font=Courier New]winmm.dll[/font].
+[*]Falls du noch keinen ASI-Loader ([font=Courier New]winmm.dll[/font]) in [font=Courier New]bin64\[/font] installiert hast, lade die [b]Hauptdatei[/b] ([font=Courier New]Nax-QuestHelper-v1.3.11.zip[/font]) herunter.
+[*]Falls du bereits [font=Courier New]winmm.dll[/font] durch eine andere Mod installiert hast, lade die Datei [b]ASI Only[/b] ([font=Courier New]Nax-QuestHelper-v1.3.11-ASI-Only.zip[/font]) herunter und behalte deine vorhandene [font=Courier New]winmm.dll[/font].
 [*]Starte Crimson Desert wie gewohnt über Steam und drücke im Spiel [b]F6[/b].
 [/list]
 
@@ -94,7 +94,7 @@ Licensed under the [b]Nax Source-Available License 1.1[/b]. See [font=Courier Ne
 
 [size=4][b]Konfiguration (NaxQuestHelper.ini)[/b][/size]
 [list]
-[*][font=Courier New]Language[/font]: [font=Courier New]en[/font] oder [font=Courier New]de[/font] (auch in der Kopfzeile des Overlays umschaltbar).
+[*][font=Courier New]Language[/font]: [font=Courier New]en[/font], [font=Courier New]de[/font] oder [font=Courier New]zh[/font] (auch in der Kopfzeile des Overlays umschaltbar).
 [*][font=Courier New]ShowWorldEncounters[/font]: [font=Courier New]0[/font] (Standard, nur aktive Journal-Quests) oder [font=Courier New]1[/font] (auch unangenommene Welt-Ereignisse anzeigen).
 [*][font=Courier New]ShowChallenges[/font]: [font=Courier New]0[/font] (Standard, Herausforderungen/Minispiele ausblenden) oder [font=Courier New]1[/font].
 [*][font=Courier New]ShowCompletedSteps[/font]: [font=Courier New]1[/font] (Standard) oder [font=Courier New]0[/font].

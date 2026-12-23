@@ -219,7 +219,7 @@ std::unique_ptr<TpKnLookupTable> g_tp_kn_table_owner;
 std::atomic<const TpKnLookupTable*> g_tp_kn_table_ptr{nullptr};
 std::atomic<bool> g_reveal_teleporters_atomic{true};
 std::atomic<bool> g_mirror_minimap_icons_atomic{true};
-std::atomic<bool> g_ui_language_german_atomic{false};
+std::atomic<uint8_t> g_ui_language_atomic{static_cast<uint8_t>(UiLanguage::English)};
 std::atomic<bool> g_world_ready_atomic{false};
 std::atomic<bool> g_tp_sync_requested{false};
 std::atomic<bool> g_mirror_sync_requested{false};
@@ -1946,7 +1946,7 @@ void resolve_mirrored_icon_tooltip(
     float icon_x,
     float icon_y,
     float icon_z,
-    bool german,
+    UiLanguage lang,
     std::string& out_title,
     std::string& out_desc);
 
@@ -2511,12 +2511,12 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
 
     if (!same_hovered_icon ||
         (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
-        const bool german = g_ui_language_german_atomic.load(std::memory_order_acquire);
+        const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
         std::string title;
         std::string desc;
         resolve_mirrored_icon_tooltip(
             g_server_syms, hov_tex, matched_uid, hov_key.lg_idx,
-            hov_pos[0], hov_pos[1], hov_pos[2], german, title, desc);
+            hov_pos[0], hov_pos[1], hov_pos[2], lang, title, desc);
         if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str())) {
             g_last_hovered_mirrored_icon = hovered;
             g_last_hovered_mirrored_tex = hov_tex;
@@ -3555,7 +3555,7 @@ void resolve_mirrored_icon_tooltip(
     float icon_x,
     float icon_y,
     float icon_z,
-    bool german,
+    UiLanguage lang,
     std::string& out_title,
     std::string& out_desc) {
 
@@ -3638,9 +3638,9 @@ void resolve_mirrored_icon_tooltip(
     }
 
     if (out_title.empty()) {
-        out_title = minimap_icon_category_label(tex_id, german);
+        out_title = minimap_icon_category_label(tex_id, lang);
     }
-    out_desc = build_minimap_tooltip_description(tex_id, german, ps.px, ps.py, ps.pz, tx, ty, tz);
+    out_desc = build_minimap_tooltip_description(tex_id, lang, ps.px, ps.py, ps.pz, tx, ty, tz);
 }
 
 void push_pin_feedback_lockfree(const ServerPinFeedbackItem& item) noexcept {
@@ -4911,9 +4911,9 @@ void QuestGameBridge::sync_live_teleporter_map_icons(bool reveal_teleporters) {
     ensure_ui_map_vtable_hooks();
 }
 
-void QuestGameBridge::set_minimap_mirror_options(bool enable_mirror, bool german) noexcept {
+void QuestGameBridge::set_minimap_mirror_options(bool enable_mirror, UiLanguage lang) noexcept {
     g_mirror_minimap_icons_atomic.store(enable_mirror, std::memory_order_release);
-    g_ui_language_german_atomic.store(german, std::memory_order_release);
+    g_ui_language_atomic.store(static_cast<uint8_t>(lang), std::memory_order_release);
 }
 
 void QuestGameBridge::sync_mirrored_minimap_icons(bool enable_mirror) {
@@ -5346,7 +5346,7 @@ void QuestGameBridge::build_teleporter_cache_once() {
 
 void QuestGameBridge::sync_background_map_state(const QuestHelperConfig& cfg) {
     ensure_ui_map_vtable_hooks();
-    set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language == UiLanguage::German);
+    set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language);
     apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
     sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
     sync_mirrored_minimap_icons(cfg.show_minimap_icons_on_world_map);
@@ -5667,7 +5667,7 @@ bool QuestGameBridge::capture_quest_snapshot(
 
     // 3b. Ensure UIMapManager hooks are active before applying vanilla map filters and refreshing live icons.
     ensure_ui_map_vtable_hooks();
-    set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language == UiLanguage::German);
+    set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language);
     apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
     sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
     sync_mirrored_minimap_icons(cfg.show_minimap_icons_on_world_map);
@@ -5797,7 +5797,15 @@ bool QuestGameBridge::capture_quest_snapshot(
         if (seh_get_actor_container(ps.actor_mgr, actor_arr, total_loaded)) {
             out_snapshot.total_loaded_actors = total_loaded;
 
-            const bool de = (cfg.language == UiLanguage::German);
+            const UiLanguage lang = cfg.language;
+            auto pick_lang = [&](const char* en, const char* de_str, const char* zh) -> const char* {
+                switch (lang) {
+                    case UiLanguage::German:  return de_str;
+                    case UiLanguage::Chinese: return zh;
+                    case UiLanguage::English:
+                    default:                  return en;
+                }
+            };
             struct SearchCriterion {
                 std::vector<std::string> tokens;
                 std::vector<uint16_t> req_item_idxs;
@@ -5831,7 +5839,7 @@ bool QuestGameBridge::capture_quest_snapshot(
             const bool filter_active = manual_query || (focus_entry_ptr != nullptr);
 
             if (manual_query) {
-                out_snapshot.nearby_filter_label = (de ? "Suche: " : "Search: ") + nearby_search_query;
+                out_snapshot.nearby_filter_label = std::string(pick_lang("Search: ", "Suche: ", "搜索: ")) + nearby_search_query;
                 SearchCriterion c{};
                 c.tokens = tokenize_identifier(nearby_search_query);
                 if (c.tokens.empty()) {
@@ -5851,7 +5859,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                     criteria.push_back(std::move(c));
                 }
             } else if (focus_entry_ptr) {
-                out_snapshot.nearby_filter_label = "Quest: " + focus_entry_ptr->title;
+                out_snapshot.nearby_filter_label = std::string(pick_lang("Quest: ", "Quest: ", "任务: ")) + focus_entry_ptr->title;
                 std::unordered_set<std::string> seen_labels;
                 for (const auto& step : focus_entry_ptr->steps) {
                     for (const auto& req : step.required_items) {
@@ -6063,7 +6071,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                         internal_name,
                         display_name,
                         drop_display_names,
-                        de);
+                        lang);
                     if (dec.matched) {
                         matched_for = dec.matched_for;
                         resolved_kind = dec.kind;
@@ -6076,7 +6084,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                             if (std::find(eff_drop_idxs.begin(), eff_drop_idxs.end(), req_idx) != eff_drop_idxs.end()) {
                                 const auto& iname = get_cached_item_name(req_idx);
                                 const std::string& lbl = iname.display_name.empty() ? crit.label : iname.display_name;
-                                matched_for = (de ? "Beute: " : "Drops: ") + lbl;
+                                matched_for = std::string(pick_lang("Drops: ", "Beute: ", "掉落: ")) + lbl;
                                 break;
                             }
                         }
@@ -6092,7 +6100,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                                     : (contains_icase(iname.display_name, tok) || contains_icase(iname.internal_name, tok));
                                 if (hit) {
                                     const std::string& lbl = iname.display_name.empty() ? crit.label : iname.display_name;
-                                    matched_for = (de ? "Beute: " : "Drops: ") + lbl;
+                                    matched_for = std::string(pick_lang("Drops: ", "Beute: ", "掉落: ")) + lbl;
                                     break;
                                 }
                             }
@@ -6108,7 +6116,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                             if (hit) {
                                 matched_for = crit.label;
                                 if (!drop_display_names.empty()) {
-                                    matched_for += "  (" + format_drop_summary(drop_display_names, de) + ")";
+                                    matched_for += "  (" + format_drop_summary(drop_display_names, lang) + ")";
                                 }
                                 break;
                             }
@@ -6132,7 +6140,7 @@ bool QuestGameBridge::capture_quest_snapshot(
                             }
                         }
                         if (near_quest_area) {
-                            matched_for = de ? "Quest-Raetselobjekt" : "Quest Puzzle Object";
+                            matched_for = pick_lang("Quest Puzzle Object", "Quest-Raetselobjekt", "任务解谜机关");
                             resolved_kind = NearbyTargetKind::Gatherable;
                             have_resolved_kind = true;
                         }

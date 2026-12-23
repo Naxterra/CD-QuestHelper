@@ -1,5 +1,7 @@
 #pragma once
 
+#include "qh_config.h"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -260,7 +262,7 @@ std::vector<std::string> tokenize_identifier(std::string_view name);
 // Pure Memory Fragment and Bounty classification, filtering, and sorting
 bool is_hideable_learned_memory_level_gimmick(std::string_view level_gimmick_name) noexcept;
 WorldRegion classify_region_from_identifier(std::string_view identifier) noexcept;
-const char* region_display_name(WorldRegion region, bool german) noexcept;
+const char* region_display_name(WorldRegion region, UiLanguage lang) noexcept;
 
 std::vector<size_t> filter_and_sort_memory_fragments(
     const std::vector<MemoryFragmentEntry>& fragments,
@@ -274,7 +276,7 @@ std::vector<size_t> filter_and_sort_bounties(
     bool show_completed,
     std::string_view search_query);
 
-const char* teleporter_kind_display_name(TeleporterKind kind, bool german) noexcept;
+const char* teleporter_kind_display_name(TeleporterKind kind, UiLanguage lang) noexcept;
 
 std::vector<size_t> filter_and_sort_teleporters(
     const std::vector<TeleporterEntry>& teleporters,
@@ -343,10 +345,10 @@ inline constexpr uint16_t kTexGimmickTokamakBattery = 0x0154u;  // Gimmick_Antum
 bool is_puzzle_gimmick_minimap_texture(uint16_t texture_id) noexcept;
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
 const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id) noexcept;
-const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept;
+const char* minimap_icon_category_label(uint16_t texture_id, UiLanguage lang) noexcept;
 std::string build_minimap_tooltip_description(
     uint16_t texture_id,
-    bool german,
+    UiLanguage lang,
     float player_x,
     float player_y,
     float player_z,
@@ -361,7 +363,7 @@ bool is_crop_or_gather_resource(std::string_view internal_name, std::string_view
 bool is_puzzle_or_quest_gimmick(std::string_view internal_name, std::string_view display_name) noexcept;
 bool is_merchant_npc(std::string_view internal_name, std::string_view display_name) noexcept;
 void expand_search_synonyms(std::string_view text, std::vector<std::string>& out_tokens);
-std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german);
+std::string format_drop_summary(const std::vector<std::string>& drop_names, UiLanguage lang);
 
 struct NearbyAllResourcesDecision {
     bool matched = false;
@@ -377,7 +379,7 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
     std::string_view internal_name,
     std::string_view display_name,
     const std::vector<std::string>& drop_display_names,
-    bool german);
+    UiLanguage lang);
 
 struct NamedLandmarkEntry {
     float x = 0.0f;

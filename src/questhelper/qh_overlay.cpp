@@ -451,24 +451,16 @@ void QuestOverlay::run_ui_loop() {
         }
     };
 
-    font_title_ = CreateFontW(20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    font_section_ = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    font_bold_ = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    font_body_ = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    font_small_ = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-
     uint8_t opacity = 242;
     uint16_t scale_pct = kDefaultUiScalePercent;
+    UiLanguage init_lang = UiLanguage::English;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         opacity = cfg_.overlay_opacity;
         scale_pct = cfg_.ui_scale_percent;
+        init_lang = cfg_.language;
     }
+    recreate_fonts_for_language(init_lang);
     compute_scaled_window_size(nullptr, scale_pct, current_win_w_, current_win_h_);
     applied_scale_percent_ = scale_pct;
     applied_opacity_ = opacity;
@@ -558,8 +550,32 @@ void QuestOverlay::compute_scaled_window_size(HWND hwnd, uint16_t scale_percent,
     out_h = h;
 }
 
+void QuestOverlay::recreate_fonts_for_language(UiLanguage lang) noexcept {
+    if (font_title_) { DeleteObject(font_title_); font_title_ = nullptr; }
+    if (font_section_) { DeleteObject(font_section_); font_section_ = nullptr; }
+    if (font_bold_) { DeleteObject(font_bold_); font_bold_ = nullptr; }
+    if (font_body_) { DeleteObject(font_body_); font_body_ = nullptr; }
+    if (font_small_) { DeleteObject(font_small_); font_small_ = nullptr; }
+
+    const wchar_t* face = (lang == UiLanguage::Chinese) ? L"Microsoft YaHei UI" : L"Segoe UI";
+    font_title_ = CreateFontW(20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    font_section_ = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    font_bold_ = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    font_body_ = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    font_small_ = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+    applied_font_lang_ = lang;
+}
+
 void QuestOverlay::apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept {
     if (!hwnd) return;
+    if (cfg.language != applied_font_lang_) {
+        recreate_fonts_for_language(cfg.language);
+    }
     if (cfg.overlay_opacity != applied_opacity_) {
         applied_opacity_ = cfg.overlay_opacity;
         SetLayeredWindowAttributes(hwnd, 0, applied_opacity_, LWA_ALPHA);
@@ -1058,7 +1074,7 @@ void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
         (active_tab_ == 2) ? bounty_search_utf8_ :
         (active_tab_ == 3) ? teleporter_search_utf8_ :
         (active_tab_ == 4) ? nearby_search_utf8_ : quest_search_utf8_;
-    if (target_str.size() >= 48) {
+    if (target_str.size() >= 96) {
         return;
     }
     char utf8[8]{};
@@ -1104,7 +1120,13 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 set_visible_on_ui_thread(false);
                 return;
             case kHitLang:
-                cfg_copy.language = (cfg_copy.language == UiLanguage::English) ? UiLanguage::German : UiLanguage::English;
+                if (cfg_copy.language == UiLanguage::English) {
+                    cfg_copy.language = UiLanguage::German;
+                } else if (cfg_copy.language == UiLanguage::German) {
+                    cfg_copy.language = UiLanguage::Chinese;
+                } else {
+                    cfg_copy.language = UiLanguage::English;
+                }
                 commit_config_change(cfg_copy, true);
                 return;
             case kHitRefresh:
@@ -1481,9 +1503,22 @@ void QuestOverlay::paint(HWND hwnd) {
         cfg_copy = cfg_;
         snap_copy = snapshot_;
     }
-    const bool de = (cfg_copy.language == UiLanguage::German);
-    auto tr = [&](const wchar_t* en, const wchar_t* ger) -> std::wstring {
-        return de ? ger : en;
+    const UiLanguage lang = cfg_copy.language;
+    auto tr = [&](const wchar_t* en, const wchar_t* ger, const wchar_t* zh) -> std::wstring {
+        switch (lang) {
+            case UiLanguage::German:  return ger;
+            case UiLanguage::Chinese: return zh;
+            case UiLanguage::English:
+            default:                  return en;
+        }
+    };
+    auto tr_u8 = [&](const char* en, const char* ger, const char* zh) -> const char* {
+        switch (lang) {
+            case UiLanguage::German:  return ger;
+            case UiLanguage::Chinese: return zh;
+            case UiLanguage::English:
+            default:                  return en;
+        }
     };
 
     // Main background + border
@@ -1508,12 +1543,12 @@ void QuestOverlay::paint(HWND hwnd) {
 
     // Player coordinates badge
     std::wstring status_txt = snap_copy.world_ready
-        ? utf8_to_wide("Pos " + format_coords(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z))
-        : tr(L"Waiting for game world...", L"Warte auf Spielwelt...");
+        ? (tr(L"Pos ", L"Pos ", L"坐标 ") + utf8_to_wide(format_coords(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)))
+        : tr(L"Waiting for game world...", L"Warte auf Spielwelt...", L"等待进入游戏世界...");
     draw_text_line(hdc, font_small_, RECT{240, 8, 520, kHeaderHeight}, status_txt,
         snap_copy.world_ready ? kColMuted : kColGold);
 
-    // Header buttons: Clear Pin (if pinned), Refresh, EN/DE, Close
+    // Header buttons: Clear Pin (if pinned), Refresh, EN/DE/中文, Close
     RECT rc_close{kWinWidth - 40, 10, kWinWidth - 12, 36};
     draw_round_box(hdc, rc_close, kColBtn, kColBorder, 4);
     draw_text_line(hdc, font_bold_, rc_close, L"X", kColText, DT_CENTER);
@@ -1521,18 +1556,18 @@ void QuestOverlay::paint(HWND hwnd) {
 
     RECT rc_lang{kWinWidth - 94, 10, kWinWidth - 48, 36};
     draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 4);
-    draw_text_line(hdc, font_bold_, rc_lang, de ? L"DE" : L"EN", kColGold, DT_CENTER);
+    draw_text_line(hdc, font_bold_, rc_lang, tr(L"EN", L"DE", L"中文"), kColGold, DT_CENTER);
     add_hit(rc_lang, kHitLang);
 
     RECT rc_ref{kWinWidth - 186, 10, kWinWidth - 102, 36};
     draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 4);
-    draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis."), kColText, DT_CENTER);
+    draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis.", L"刷新"), kColText, DT_CENTER);
     add_hit(rc_ref, kHitRefresh);
 
     if (snap_copy.active_pin.has_mod_pin) {
         RECT rc_clr{kWinWidth - 294, 10, kWinWidth - 194, 36};
         draw_round_box(hdc, rc_clr, kColBtnAccent, kColBorderAcc, 4);
-        draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen"), kColText, DT_CENTER);
+        draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen", L"清除标记"), kColText, DT_CENTER);
         add_hit(rc_clr, kHitClearPin);
     }
 
@@ -1549,12 +1584,12 @@ void QuestOverlay::paint(HWND hwnd) {
         : 0u;
 
     std::wstring tab_labels[6];
-    tab_labels[0] = tr(L"Quests", L"Quests");
-    tab_labels[1] = tr(L"Memories", L"Erinnerungen") + (snap_copy.memory_fragments_ready ? (L" (" + std::to_wstring(mem_remaining) + L")") : L"");
-    tab_labels[2] = tr(L"Bounties", L"Kopfgelder") + (snap_copy.bounties_ready ? (L" (" + std::to_wstring(bty_remaining) + L")") : L"");
-    tab_labels[3] = tr(L"Teleporters", L"Teleporter") + (snap_copy.teleporters_ready ? (L" (" + std::to_wstring(tp_remaining) + L")") : L"");
-    tab_labels[4] = tr(L"Nearby", L"In der Naehe");
-    tab_labels[5] = tr(L"Settings", L"Einstellungen");
+    tab_labels[0] = tr(L"Quests", L"Quests", L"任务");
+    tab_labels[1] = tr(L"Memories", L"Erinnerungen", L"记忆碎片") + (snap_copy.memory_fragments_ready ? (L" (" + std::to_wstring(mem_remaining) + L")") : L"");
+    tab_labels[2] = tr(L"Bounties", L"Kopfgelder", L"悬赏") + (snap_copy.bounties_ready ? (L" (" + std::to_wstring(bty_remaining) + L")") : L"");
+    tab_labels[3] = tr(L"Teleporters", L"Teleporter", L"传送点") + (snap_copy.teleporters_ready ? (L" (" + std::to_wstring(tp_remaining) + L")") : L"");
+    tab_labels[4] = tr(L"Nearby", L"In der Naehe", L"附近目标");
+    tab_labels[5] = tr(L"Settings", L"Einstellungen", L"设置");
 
     const int tab_widths[6] = {78, 134, 126, 146, 94, 96};
     int tx = kPad;
@@ -1570,7 +1605,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
     // Active Pin status strip on right side of tab bar
     if (snap_copy.active_pin.has_mod_pin) {
-        std::wstring pin_str = tr(L"Pin: ", L"Pin: ") + utf8_to_wide(snap_copy.active_pin.label);
+        std::wstring pin_str = tr(L"Pin: ", L"Pin: ", L"标记: ") + utf8_to_wide(snap_copy.active_pin.label);
         draw_text_line(hdc, font_small_, RECT{tx + 4, tab_y, kWinWidth - kPad, tab_y + kTabHeight}, pin_str, kColGold, DT_RIGHT);
     }
 
@@ -1591,13 +1626,16 @@ void QuestOverlay::paint(HWND hwnd) {
         const wchar_t* cat_de[5] = {
             cfg_copy.show_world_encounters ? L"Alle" : L"Aktiv", L"Haupt", L"Frakt.", L"Neben", L"Welt"
         };
+        const wchar_t* cat_zh[5] = {
+            cfg_copy.show_world_encounters ? L"全部" : L"进行中", L"主线", L"阵营", L"支线", L"世界"
+        };
         int cx = left_x;
         for (int c = 0; c < 5; ++c) {
             const int cw = (c == 2 || c == 4) ? 68 : 60;
             RECT crc{cx, body_y, cx + cw, body_y + 24};
             const bool sel = (category_filter_ == cat_vals[c]);
             draw_round_box(hdc, crc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
-            draw_text_line(hdc, font_small_, crc, de ? cat_de[c] : cat_en[c], sel ? kColText : kColMuted, DT_CENTER);
+            draw_text_line(hdc, font_small_, crc, tr(cat_en[c], cat_de[c], cat_zh[c]), sel ? kColText : kColMuted, DT_CENTER);
             add_hit(crc, kHitCategory, static_cast<int>(cat_vals[c]));
             cx += cw + 5;
         }
@@ -1607,7 +1645,7 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = quest_search_utf8_.empty()
-            ? tr(L"Search quests or items...", L"Quests oder Gegenstaende suchen...")
+            ? tr(L"Search quests or items...", L"Quests oder Gegenstaende suchen...", L"搜索任务或物品...")
             : utf8_to_wide(quest_search_utf8_) + (search_focused_ ? L"|" : L"");
         draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
             s_txt, quest_search_utf8_.empty() ? kColDim : kColText);
@@ -1631,8 +1669,8 @@ void QuestOverlay::paint(HWND hwnd) {
 
         if (filtered_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_panel,
-                snap_copy.world_ready ? tr(L"No matching active quests.", L"Keine passenden aktiven Quests.")
-                                      : tr(L"Load into the world to inspect quests.", L"Welt laden, um Quests anzuzeigen."),
+                snap_copy.world_ready ? tr(L"No matching active quests.", L"Keine passenden aktiven Quests.", L"没有匹配的进行中任务。")
+                                      : tr(L"Load into the world to inspect quests.", L"Welt laden, um Quests anzuzeigen.", L"进入游戏世界后查看任务。"),
                 kColMuted, DT_CENTER);
         } else {
             for (int r = 0; r < visible_rows; ++r) {
@@ -1683,7 +1721,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (!sel_q) {
             draw_text_line(hdc, font_body_, det_panel,
                 tr(L"Select a quest on the left to inspect all steps and objective locations.",
-                   L"Links eine Quest waehlen, um alle Schritte und Zielorte zu sehen."),
+                   L"Links eine Quest waehlen, um alle Schritte und Zielorte zu sehen.",
+                   L"在左侧选择一个任务以查看完整步骤和目标位置。"),
                 kColMuted, DT_CENTER);
         } else {
             RECT det_clip{det_panel.left + 2, det_panel.top + 2, det_panel.right - 2, det_panel.bottom - 2};
@@ -1711,7 +1750,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
             // Section header: Objective Steps
             draw_text_line(hdc, font_section_, RECT{inner_l, y, inner_r, y + 22},
-                tr(L"Objective Steps (Full Chain)", L"Quest-Schritte (Vollstaendige Kette)"), kColText);
+                tr(L"Objective Steps (Full Chain)", L"Quest-Schritte (Vollstaendige Kette)", L"任务步骤（完整流程）"), kColText);
             y += 26;
 
             for (size_t s = 0; s < sel_q->steps.size(); ++s) {
@@ -1731,14 +1770,14 @@ void QuestOverlay::paint(HWND hwnd) {
                 const COLORREF cbrd = (st.status == StepStatus::Active) ? kColBorderAcc : kColBorder;
                 draw_round_box(hdc, card, cfill, cbrd, 5);
 
-                const wchar_t* badge = (st.status == StepStatus::Active)
-                    ? (de ? L"[AKTIV]" : L"[NOW]")
-                    : (st.status == StepStatus::Completed ? (de ? L"[FERTIG]" : L"[DONE]") : (de ? L"[NAECH.]" : L"[NEXT]"));
+                const std::wstring badge = (st.status == StepStatus::Active)
+                    ? tr(L"[NOW]", L"[AKTIV]", L"[当前]")
+                    : (st.status == StepStatus::Completed ? tr(L"[DONE]", L"[FERTIG]", L"[完成]") : tr(L"[NEXT]", L"[NAECH.]", L"[后续]"));
                 const COLORREF badge_col = (st.status == StepStatus::Active)
                     ? kColGold
                     : (st.status == StepStatus::Completed ? kColGreen : kColBlue);
 
-                std::wstring line1 = std::wstring(badge) + L" " + std::to_wstring(s + 1) + L". " + utf8_to_wide(st.objective_text);
+                std::wstring line1 = badge + L" " + std::to_wstring(s + 1) + L". " + utf8_to_wide(st.objective_text);
                 const int pin_btn_w = st.coord.valid ? 74 : 0;
                 draw_text_line(hdc, font_bold_, RECT{card.left + 10, card.top + 5, card.right - pin_btn_w - 14, card.top + 24},
                     line1, (st.status == StepStatus::Completed) ? kColMuted : kColText);
@@ -1769,13 +1808,13 @@ void QuestOverlay::paint(HWND hwnd) {
                     RECT clipped_pin_rc{};
                     if (IntersectRect(&clipped_pin_rc, &pin_rc, &det_clip) && !IsRectEmpty(&clipped_pin_rc)) {
                         draw_round_box(hdc, pin_rc, kColBtnAccent, kColBorderAcc, 4);
-                        draw_text_line(hdc, font_small_, pin_rc, tr(L"Set Pin", L"Pin setzen"), kColText, DT_CENTER);
+                        draw_text_line(hdc, font_small_, pin_rc, tr(L"Set Pin", L"Pin setzen", L"标记位置"), kColText, DT_CENTER);
                         add_hit(clipped_pin_rc, kHitPinStep, static_cast<int>(s), sel_q->mission_key, st.mission_key);
                     }
                 } else {
                     std::wstring fallback_info = !st.coord.stage_name.empty()
-                        ? (tr(L"Dynamic stage: ", L"Dynamische Zone: ") + utf8_to_wide(st.coord.stage_name) + tr(L" (use Nearby Finder)", L" (Naehe-Suche nutzen)"))
-                        : tr(L"No static waypoint (check items / Nearby Finder)", L"Kein fester Wegpunkt (Items / Naehe-Suche pruefen)");
+                        ? (tr(L"Dynamic stage: ", L"Dynamische Zone: ", L"动态区域: ") + utf8_to_wide(st.coord.stage_name) + tr(L" (use Nearby Finder)", L" (Naehe-Suche nutzen)", L"（请使用附近目标查找）"))
+                        : tr(L"No static waypoint (check items / Nearby Finder)", L"Kein fester Wegpunkt (Items / Naehe-Suche pruefen)", L"无固定路径点（请查看物品或附近目标）");
                     draw_text_line(hdc, font_small_, RECT{card.left + 10, card.top + 24, card.right - 10, card.top + 42},
                         fallback_info, kColDim);
                 }
@@ -1787,7 +1826,7 @@ void QuestOverlay::paint(HWND hwnd) {
                     char cnt_buf[64];
                     std::snprintf(cnt_buf, sizeof(cnt_buf), "%llu / %u",
                         static_cast<unsigned long long>(req.owned_count), req.required_count);
-                    std::wstring rline = tr(L"Required: ", L"Benoetigt: ") + utf8_to_wide(req.display_name) +
+                    std::wstring rline = tr(L"Required: ", L"Benoetigt: ", L"需要: ") + utf8_to_wide(req.display_name) +
                                          L"  (" + utf8_to_wide(cnt_buf) + L")";
                     draw_text_line(hdc, font_bold_, RECT{card.left + 14, iy, card.right - 10, iy + 18},
                         rline, have_enough ? kColGreen : kColGold);
@@ -1819,7 +1858,7 @@ void QuestOverlay::paint(HWND hwnd) {
             draw_round_box(hdc, act_pin, sel_q->best_coord.valid ? kColBtnAccent : kColCard,
                 sel_q->best_coord.valid ? kColBorderAcc : kColBorder, 5);
             draw_text_line(hdc, font_bold_, act_pin,
-                tr(L"Pin Best Objective", L"Bestes Ziel markieren"),
+                tr(L"Pin Best Objective", L"Bestes Ziel markieren", L"标记最佳目标"),
                 sel_q->best_coord.valid ? kColText : kColDim, DT_CENTER);
             if (sel_q->best_coord.valid) {
                 add_hit(act_pin, kHitPinBest, 0, sel_q->mission_key);
@@ -1827,12 +1866,12 @@ void QuestOverlay::paint(HWND hwnd) {
 
             RECT act_near{act_pin.right + 10, act_y, act_pin.right + 190, act_y + action_bar_h};
             draw_round_box(hdc, act_near, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_near, tr(L"Find Nearby Targets", L"Ziele in der Naehe"), kColText, DT_CENTER);
+            draw_text_line(hdc, font_bold_, act_near, tr(L"Find Nearby Targets", L"Ziele in der Naehe", L"查找附近目标"), kColText, DT_CENTER);
             add_hit(act_near, kHitFindNearby);
 
             RECT act_clr{act_near.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
             draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen", L"清除模组标记"),
                 snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
             if (snap_copy.active_pin.has_mod_pin) {
                 add_hit(act_clr, kHitClearPin);
@@ -1854,7 +1893,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT rrc{rx, body_y, rx + rw, body_y + 24};
             const bool sel = (memory_region_filter_ == kMemRegions[i]);
             draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
-            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kMemRegions[i], de)),
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kMemRegions[i], lang)),
                 sel ? kColText : kColMuted, DT_CENTER);
             add_hit(rrc, kHitMemoryRegion, static_cast<int>(kMemRegions[i]));
             rx += rw + 4;
@@ -1864,7 +1903,7 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_round_box(hdc, tog_rc, memory_show_learned_ ? kColPanel : kColCardSel,
             memory_show_learned_ ? kColBorder : kColGreen, 4);
         draw_text_line(hdc, font_small_, tog_rc,
-            memory_show_learned_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Unlearned Only", L"Nur ungelernt"),
+            memory_show_learned_ ? tr(L"Showing All", L"Alle zeigen", L"显示全部") : tr(L"Unlearned Only", L"Nur ungelernt", L"仅未学习"),
             memory_show_learned_ ? kColMuted : kColGreen, DT_CENTER);
         add_hit(tog_rc, kHitMemoryToggleLearned);
 
@@ -1872,7 +1911,7 @@ void QuestOverlay::paint(HWND hwnd) {
         std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
             snap_copy.memory_learned_count,
             snap_copy.memory_fragments.size(),
-            de ? "gelernt" : "learned");
+            tr_u8("learned", "gelernt", "已学习"));
         draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
             utf8_to_wide(prog_buf), kColGold, DT_RIGHT);
 
@@ -1882,7 +1921,7 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = memory_search_utf8_.empty()
-            ? tr(L"Search memory fragments...", L"Erinnerungsfragmente suchen...")
+            ? tr(L"Search memory fragments...", L"Erinnerungsfragmente suchen...", L"搜索记忆碎片...")
             : utf8_to_wide(memory_search_utf8_) + (search_focused_ ? L"|" : L"");
         draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
             s_txt, memory_search_utf8_.empty() ? kColDim : kColText);
@@ -1925,8 +1964,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (filtered_memory_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
                 snap_copy.memory_fragments_ready
-                    ? tr(L"No matching memory fragments.", L"Keine passenden Erinnerungsfragmente.")
-                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                    ? tr(L"No matching memory fragments.", L"Keine passenden Erinnerungsfragmente.", L"没有匹配的记忆碎片。")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten...", L"等待世界数据..."),
                 kColMuted, DT_CENTER);
         } else {
             for (int r = 0; r < vis_rows; ++r) {
@@ -1944,7 +1983,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 92, rrc.top + 22},
                     utf8_to_wide(mf.title), mf.is_learned ? kColMuted : kColText);
 
-                std::string sub = std::string(region_display_name(mf.region, de));
+                std::string sub = std::string(region_display_name(mf.region, lang));
                 if (!mf.group_label.empty()) {
                     sub += " - " + mf.group_label;
                 }
@@ -1953,7 +1992,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
                 if (mf.is_learned) {
                     draw_text_line(hdc, font_bold_, RECT{rrc.right - 88, rrc.top + 4, rrc.right - 8, rrc.bottom - 4},
-                        tr(L"LEARNED", L"GELERNT"), kColGreen, DT_RIGHT);
+                        tr(L"LEARNED", L"GELERNT", L"已学习"), kColGreen, DT_RIGHT);
                 } else {
                     std::string dstr = format_distance(mf.distance_m);
                     if (!mf.compass_dir.empty()) dstr += " " + mf.compass_dir;
@@ -1973,7 +2012,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (!sel_mf) {
             draw_text_line(hdc, font_body_, det_rc,
                 tr(L"Select a Memory Fragment on the left to view its location and pin it on the map.",
-                   L"Links ein Erinnerungsfragment auswaehlen, um Position und Pin anzuzeigen."),
+                   L"Links ein Erinnerungsfragment auswaehlen, um Position und Pin anzuzeigen.",
+                   L"在左侧选择一个记忆碎片以查看位置并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
             HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
@@ -1986,11 +2026,11 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT badge{det_rc.right - 114, y + 2, det_rc.right - 14, y + 24};
             draw_round_box(hdc, badge, sel_mf->is_learned ? kColGreen : kColBtnAccent, kColBorder, 4);
             draw_text_line(hdc, font_small_, badge,
-                sel_mf->is_learned ? tr(L"LEARNED", L"GELERNT") : tr(L"UNLEARNED", L"UNGELERNT"),
+                sel_mf->is_learned ? tr(L"LEARNED", L"GELERNT", L"已学习") : tr(L"UNLEARNED", L"UNGELERNT", L"未学习"),
                 sel_mf->is_learned ? RGB(14, 24, 18) : kColText, DT_CENTER);
             y += 32;
 
-            std::string meta = std::string(region_display_name(sel_mf->region, de));
+            std::string meta = std::string(region_display_name(sel_mf->region, lang));
             if (!sel_mf->group_label.empty()) meta += "  |  " + sel_mf->group_label;
             draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
                 utf8_to_wide(meta), kColBlue);
@@ -2008,7 +2048,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT loc_card{det_rc.left + 14, y, det_rc.right - 14, y + loc_card_h};
             draw_round_box(hdc, loc_card, kColCard, kColBorder, 5);
             draw_text_line(hdc, font_section_, RECT{loc_card.left + 12, loc_card.top + 8, loc_card.right - 12, loc_card.top + 28},
-                tr(L"World Location", L"Weltposition"), kColGold);
+                tr(L"World Location", L"Weltposition", L"世界位置"), kColGold);
             const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
                 ? format_elevation_delta(snap_copy.player_y, sel_mf->y)
                 : std::string{};
@@ -2018,7 +2058,8 @@ void QuestOverlay::paint(HWND hwnd) {
                 utf8_to_wide(loc_line), kColText);
             draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 56, loc_card.right - 12, loc_card.top + 76},
                 tr(L"Automatically hides once learned in-game (live Knowledge sync).",
-                   L"Wird automatisch ausgeblendet, sobald es im Spiel gelernt wurde."),
+                   L"Wird automatisch ausgeblendet, sobald es im Spiel gelernt wurde.",
+                   L"在游戏中学习后自动隐藏（实时知识同步）。"),
                 kColMuted);
 
             SelectClipRgn(hdc, nullptr);
@@ -2028,12 +2069,12 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT act_pin{right_x, act_y, right_x + 240, act_y + action_bar_h};
             draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
             draw_text_line(hdc, font_bold_, act_pin,
-                tr(L"Pin Memory on Map & Compass", L"Erinnerung auf Karte markieren"), kColText, DT_CENTER);
+                tr(L"Pin Memory on Map & Compass", L"Erinnerung auf Karte markieren", L"在地图和罗盘上标记"), kColText, DT_CENTER);
             add_hit(act_pin, kHitPinMemory, 0, sel_mf->knowledge_key);
 
             RECT act_clr{act_pin.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
             draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen", L"清除模组标记"),
                 snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
             if (snap_copy.active_pin.has_mod_pin) {
                 add_hit(act_clr, kHitClearPin);
@@ -2054,7 +2095,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT rrc{rx, body_y, rx + rw, body_y + 24};
             const bool sel = (bounty_region_filter_ == kBountyRegions[i]);
             draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
-            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kBountyRegions[i], de)),
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kBountyRegions[i], lang)),
                 sel ? kColText : kColMuted, DT_CENTER);
             add_hit(rrc, kHitBountyRegion, static_cast<int>(kBountyRegions[i]));
             rx += rw + 5;
@@ -2064,7 +2105,7 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_round_box(hdc, tog_rc, bounty_show_completed_ ? kColPanel : kColCardSel,
             bounty_show_completed_ ? kColBorder : kColGreen, 4);
         draw_text_line(hdc, font_small_, tog_rc,
-            bounty_show_completed_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Hide Completed", L"Erledigte ausbl."),
+            bounty_show_completed_ ? tr(L"Showing All", L"Alle zeigen", L"显示全部") : tr(L"Hide Completed", L"Erledigte ausbl.", L"隐藏已完成"),
             bounty_show_completed_ ? kColMuted : kColGreen, DT_CENTER);
         add_hit(tog_rc, kHitBountyToggleCompleted);
 
@@ -2072,7 +2113,7 @@ void QuestOverlay::paint(HWND hwnd) {
         std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
             snap_copy.bounty_completed_count,
             snap_copy.bounties.size(),
-            de ? "erledigt" : "completed");
+            tr_u8("completed", "erledigt", "已完成"));
         draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
             utf8_to_wide(prog_buf), kColGold, DT_RIGHT);
 
@@ -2082,7 +2123,7 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = bounty_search_utf8_.empty()
-            ? tr(L"Search bounties or outlaws...", L"Kopfgelder oder Banditen suchen...")
+            ? tr(L"Search bounties or outlaws...", L"Kopfgelder oder Banditen suchen...", L"搜索悬赏或通缉犯...")
             : utf8_to_wide(bounty_search_utf8_) + (search_focused_ ? L"|" : L"");
         draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
             s_txt, bounty_search_utf8_.empty() ? kColDim : kColText);
@@ -2124,8 +2165,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (filtered_bounty_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
                 snap_copy.bounties_ready
-                    ? tr(L"No matching bounties.", L"Keine passenden Kopfgelder.")
-                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                    ? tr(L"No matching bounties.", L"Keine passenden Kopfgelder.", L"没有匹配的悬赏。")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten...", L"等待世界数据..."),
                 kColMuted, DT_CENTER);
         } else {
             for (int r = 0; r < vis_rows; ++r) {
@@ -2143,9 +2184,9 @@ void QuestOverlay::paint(HWND hwnd) {
                 draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 92, rrc.top + 22},
                     utf8_to_wide(b.title), (b.status == BountyStatus::Completed) ? kColMuted : kColText);
 
-                const std::wstring st_tag = (b.status == BountyStatus::Active) ? tr(L"[ACTIVE] ", L"[AKTIV] ")
-                    : ((b.status == BountyStatus::Completed) ? tr(L"[DONE] ", L"[ERLEDIGT] ") : std::wstring{});
-                std::wstring sub = st_tag + utf8_to_wide(region_display_name(b.region, de));
+                const std::wstring st_tag = (b.status == BountyStatus::Active) ? tr(L"[ACTIVE] ", L"[AKTIV] ", L"[进行中] ")
+                    : ((b.status == BountyStatus::Completed) ? tr(L"[DONE] ", L"[ERLEDIGT] ", L"[已完成] ") : std::wstring{});
+                std::wstring sub = st_tag + utf8_to_wide(region_display_name(b.region, lang));
                 draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 92, rrc.bottom - 2},
                     sub, (b.status == BountyStatus::Active) ? kColGreen : kColMuted);
 
@@ -2166,7 +2207,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (!sel_b) {
             draw_text_line(hdc, font_body_, det_rc,
                 tr(L"Select a Bounty on the left to see the outlaw location and pin it on your map.",
-                   L"Links ein Kopfgeld auswaehlen, um den Aufenthaltsort des Banditen zu markieren."),
+                   L"Links ein Kopfgeld auswaehlen, um den Aufenthaltsort des Banditen zu markieren.",
+                   L"在左侧选择一个悬赏以查看通缉犯位置并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
             HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
@@ -2179,8 +2221,8 @@ void QuestOverlay::paint(HWND hwnd) {
             const COLORREF bcol = (sel_b->status == BountyStatus::Active) ? kColGreen
                 : ((sel_b->status == BountyStatus::Completed) ? kColBtn : kColGold);
             const COLORREF btxt = (sel_b->status == BountyStatus::Completed) ? kColMuted : RGB(18, 20, 26);
-            const std::wstring bstr = (sel_b->status == BountyStatus::Active) ? tr(L"ACTIVE", L"AKTIV")
-                : ((sel_b->status == BountyStatus::Completed) ? tr(L"COMPLETED", L"ERLEDIGT") : tr(L"AVAILABLE", L"OFFEN"));
+            const std::wstring bstr = (sel_b->status == BountyStatus::Active) ? tr(L"ACTIVE", L"AKTIV", L"进行中")
+                : ((sel_b->status == BountyStatus::Completed) ? tr(L"COMPLETED", L"ERLEDIGT", L"已完成") : tr(L"AVAILABLE", L"OFFEN", L"可接取"));
             RECT badge{det_rc.right - 114, y + 2, det_rc.right - 14, y + 24};
             draw_round_box(hdc, badge, bcol, kColBorder, 4);
             draw_text_line(hdc, font_small_, badge, bstr, btxt, DT_CENTER);
@@ -2188,7 +2230,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
             std::string reg_line = !sel_b->region_title.empty()
                 ? sel_b->region_title
-                : std::string(region_display_name(sel_b->region, de));
+                : std::string(region_display_name(sel_b->region, lang));
             draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
                 utf8_to_wide(reg_line), kColBlue);
             y += 28;
@@ -2205,7 +2247,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT out_card{det_rc.left + 14, y, det_rc.right - 14, y + 66};
             draw_round_box(hdc, out_card, kColCard, kColBorderAcc, 5);
             draw_text_line(hdc, font_section_, RECT{out_card.left + 12, out_card.top + 8, out_card.right - 12, out_card.top + 28},
-                tr(L"Outlaw Location", L"Aufenthaltsort des Banditen"), kColGold);
+                tr(L"Outlaw Location", L"Aufenthaltsort des Banditen", L"通缉犯位置"), kColGold);
             const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
                 ? format_elevation_delta(snap_copy.player_y, sel_b->outlaw_coord.y)
                 : std::string{};
@@ -2220,7 +2262,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 RECT turn_card{det_rc.left + 14, y, det_rc.right - 14, y + 62};
                 draw_round_box(hdc, turn_card, kColCard, kColBorder, 5);
                 draw_text_line(hdc, font_bold_, RECT{turn_card.left + 12, turn_card.top + 8, turn_card.right - 12, turn_card.top + 26},
-                    tr(L"Bounty Turn-In (Constabulary / Jail)", L"Abgabeort (Wache / Gefaengnis)"), kColMuted);
+                    tr(L"Bounty Turn-In (Constabulary / Jail)", L"Abgabeort (Wache / Gefaengnis)", L"悬赏交付点（警备所 / 监狱）"), kColMuted);
                 const float tdist = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
                     ? horizontal_distance(snap_copy.player_x, snap_copy.player_z, sel_b->turnin_coord.x, sel_b->turnin_coord.z)
                     : -1.0f;
@@ -2237,13 +2279,13 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT act_pin{right_x, act_y, right_x + 200, act_y + action_bar_h};
             draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
             draw_text_line(hdc, font_bold_, act_pin,
-                tr(L"Pin Outlaw Location", L"Bandit markieren"), kColText, DT_CENTER);
+                tr(L"Pin Outlaw Location", L"Bandit markieren", L"标记通缉犯位置"), kColText, DT_CENTER);
             add_hit(act_pin, kHitPinBountyOutlaw, 0, sel_b->mission_key);
 
             RECT act_turn{act_pin.right + 8, act_y, act_pin.right + 178, act_y + action_bar_h};
             draw_round_box(hdc, act_turn, sel_b->turnin_coord.valid ? kColBtn : kColCard, kColBorder, 5);
             draw_text_line(hdc, font_bold_, act_turn,
-                tr(L"Pin Turn-In Jail", L"Abgabe markieren"),
+                tr(L"Pin Turn-In Jail", L"Abgabe markieren", L"标记交付点"),
                 sel_b->turnin_coord.valid ? kColText : kColDim, DT_CENTER);
             if (sel_b->turnin_coord.valid) {
                 add_hit(act_turn, kHitPinBountyTurnin, 0, sel_b->mission_key);
@@ -2251,7 +2293,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
             RECT act_clr{act_turn.right + 8, act_y, right_x + right_w, act_y + action_bar_h};
             draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Pin", L"Pin loeschen"),
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Pin", L"Pin loeschen", L"清除标记"),
                 snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
             if (snap_copy.active_pin.has_mod_pin) {
                 add_hit(act_clr, kHitClearPin);
@@ -2272,7 +2314,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT rrc{rx, body_y, rx + rw, body_y + 24};
             const bool sel = (teleporter_region_filter_ == kTpRegions[i]);
             draw_round_box(hdc, rrc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
-            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kTpRegions[i], de)),
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(kTpRegions[i], lang)),
                 sel ? kColText : kColMuted, DT_CENTER);
             add_hit(rrc, kHitTeleporterRegion, static_cast<int>(kTpRegions[i]));
             rx += rw + 4;
@@ -2282,7 +2324,7 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_round_box(hdc, tog_rc, teleporter_show_unlocked_ ? kColPanel : kColCardSel,
             teleporter_show_unlocked_ ? kColBorder : kColGold, 4);
         draw_text_line(hdc, font_small_, tog_rc,
-            teleporter_show_unlocked_ ? tr(L"Showing All", L"Alle zeigen") : tr(L"Missing Only", L"Nur fehlende"),
+            teleporter_show_unlocked_ ? tr(L"Showing All", L"Alle zeigen", L"显示全部") : tr(L"Missing Only", L"Nur fehlende", L"仅未激活"),
             teleporter_show_unlocked_ ? kColText : kColGold, DT_CENTER);
         add_hit(tog_rc, kHitTeleporterToggleUnlocked);
 
@@ -2290,7 +2332,7 @@ void QuestOverlay::paint(HWND hwnd) {
         std::snprintf(prog_buf, sizeof(prog_buf), "%u / %zu %s",
             snap_copy.teleporter_unlocked_count,
             snap_copy.teleporters.size(),
-            de ? "aktiviert" : "acquired");
+            tr_u8("acquired", "aktiviert", "已激活"));
         draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
             utf8_to_wide(prog_buf), kColGreen, DT_RIGHT);
 
@@ -2300,7 +2342,7 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = teleporter_search_utf8_.empty()
-            ? tr(L"Search teleporters or landmarks...", L"Teleporter oder Orte suchen...")
+            ? tr(L"Search teleporters or landmarks...", L"Teleporter oder Orte suchen...", L"搜索传送点或地标...")
             : utf8_to_wide(teleporter_search_utf8_) + (search_focused_ ? L"|" : L"");
         draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
             s_txt, teleporter_search_utf8_.empty() ? kColDim : kColText);
@@ -2342,8 +2384,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (filtered_teleporter_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
                 snap_copy.teleporters_ready
-                    ? tr(L"No matching Abyss Nexus teleporters.", L"Keine passenden Abyss-Nexus-Teleporter.")
-                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten..."),
+                    ? tr(L"No matching Abyss Nexus teleporters.", L"Keine passenden Abyss-Nexus-Teleporter.", L"没有匹配的深渊枢纽传送点。")
+                    : tr(L"Waiting for world data...", L"Warte auf Weltdaten...", L"等待世界数据..."),
                 kColMuted, DT_CENTER);
         } else {
             for (int r = 0; r < vis_rows; ++r) {
@@ -2362,21 +2404,21 @@ void QuestOverlay::paint(HWND hwnd) {
                 draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 100, rrc.top + 22},
                     utf8_to_wide(tp.title), tp.is_unlocked ? kColGreen : kColText);
 
-                std::string sub = std::string(region_display_name(tp.region, de)) +
-                    " - " + teleporter_kind_display_name(tp.kind, de);
+                std::string sub = std::string(region_display_name(tp.region, lang)) +
+                    " - " + teleporter_kind_display_name(tp.kind, lang);
                 draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 100, rrc.bottom - 2},
                     utf8_to_wide(sub), kColMuted);
 
                 if (tp.is_unlocked) {
                     draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
-                        tr(L"ACQUIRED", L"AKTIVIERT"), kColGreen, DT_RIGHT);
+                        tr(L"ACQUIRED", L"AKTIVIERT", L"已激活"), kColGreen, DT_RIGHT);
                     std::string dstr = format_distance(tp.distance_m);
                     if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
                     draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
                         utf8_to_wide(dstr), kColMuted, DT_RIGHT);
                 } else {
                     draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
-                        tr(L"MISSING", L"FEHLT"), kColGold, DT_RIGHT);
+                        tr(L"MISSING", L"FEHLT", L"未激活"), kColGold, DT_RIGHT);
                     std::string dstr = format_distance(tp.distance_m);
                     if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
                     draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
@@ -2395,7 +2437,8 @@ void QuestOverlay::paint(HWND hwnd) {
         if (!sel_tp) {
             draw_text_line(hdc, font_body_, det_rc,
                 tr(L"Select an Abyss Nexus teleporter on the left to inspect its status and pin it on the map.",
-                   L"Links einen Abyss-Nexus-Teleporter auswaehlen, um Status und Position anzuzeigen."),
+                   L"Links einen Abyss-Nexus-Teleporter auswaehlen, um Status und Position anzuzeigen.",
+                   L"在左侧选择一个深渊枢纽传送点以查看状态并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
             HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
@@ -2408,12 +2451,12 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT badge{det_rc.right - 118, y + 2, det_rc.right - 14, y + 24};
             draw_round_box(hdc, badge, sel_tp->is_unlocked ? kColGreen : kColBtnAccent, kColBorder, 4);
             draw_text_line(hdc, font_small_, badge,
-                sel_tp->is_unlocked ? tr(L"ACQUIRED", L"AKTIVIERT") : tr(L"MISSING", L"FEHLT"),
+                sel_tp->is_unlocked ? tr(L"ACQUIRED", L"AKTIVIERT", L"已激活") : tr(L"MISSING", L"FEHLT", L"未激活"),
                 sel_tp->is_unlocked ? RGB(14, 24, 18) : kColText, DT_CENTER);
             y += 32;
 
-            std::string meta = std::string(region_display_name(sel_tp->region, de)) +
-                "  |  " + teleporter_kind_display_name(sel_tp->kind, de);
+            std::string meta = std::string(region_display_name(sel_tp->region, lang)) +
+                "  |  " + teleporter_kind_display_name(sel_tp->kind, lang);
             draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
                 utf8_to_wide(meta), kColBlue);
             y += 30;
@@ -2422,7 +2465,7 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT loc_card{det_rc.left + 14, y, det_rc.right - 14, y + 92};
             draw_round_box(hdc, loc_card, kColCard, kColBorder, 5);
             draw_text_line(hdc, font_section_, RECT{loc_card.left + 12, loc_card.top + 8, loc_card.right - 12, loc_card.top + 28},
-                tr(L"Teleporter Coordinates", L"Teleporter-Koordinaten"), kColGold);
+                tr(L"Teleporter Coordinates", L"Teleporter-Koordinaten", L"传送点坐标"), kColGold);
             const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
                 ? format_elevation_delta(snap_copy.player_y, sel_tp->y)
                 : std::string{};
@@ -2432,9 +2475,11 @@ void QuestOverlay::paint(HWND hwnd) {
                 utf8_to_wide(loc_line), kColText);
             std::wstring status_hint = sel_tp->is_unlocked
                 ? tr(L"Acquired: Shown as a Blue Abyss Nexus icon on your World Map (double-click on map to fast travel).",
-                     L"Aktiviert: Wird als blaues Abyss-Nexus-Symbol auf der Weltkarte angezeigt (Schnellreise verfuegbar).")
+                     L"Aktiviert: Wird als blaues Abyss-Nexus-Symbol auf der Weltkarte angezeigt (Schnellreise verfuegbar).",
+                     L"已激活：在世界地图上显示为蓝色深渊枢纽图标（可在地图上双击快速旅行）。")
                 : tr(L"Missing: Stand in the center of the Abyss Nexus pad to sync it permanently.",
-                     L"Fehlt: Stelle dich in die Mitte der Abyss-Nexus-Plattform, um sie dauerhaft zu aktivieren.");
+                     L"Fehlt: Stelle dich in die Mitte der Abyss-Nexus-Plattform, um sie dauerhaft zu aktivieren.",
+                     L"未激活：站在深渊枢纽平台中央即可永久同步激活。");
             draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 58, loc_card.right - 12, loc_card.top + 82},
                 status_hint, sel_tp->is_unlocked ? kColGreen : kColMuted);
             y += 106;
@@ -2443,13 +2488,15 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT map_card{det_rc.left + 14, y, det_rc.right - 14, y + 96};
             draw_round_box(hdc, map_card, kColCard, cfg_copy.reveal_teleporters_on_map ? kColBlue : kColBorder, 5);
             draw_text_line(hdc, font_section_, RECT{map_card.left + 12, map_card.top + 8, map_card.right - 12, map_card.top + 28},
-                tr(L"World Map & Minimap Legend", L"Weltkarte & Minikarte Legende"), kColBlue);
+                tr(L"World Map & Minimap Legend", L"Weltkarte & Minikarte Legende", L"世界地图与小地图说明"), kColBlue);
             draw_text_wrapped(hdc, font_small_, RECT{map_card.left + 12, map_card.top + 32, map_card.right - 12, map_card.bottom - 8},
                 cfg_copy.reveal_teleporters_on_map
                     ? tr(L"Map Reveal is ON: Enabled Abyss Nexus pads show in Blue (fast-travel ready), and not-yet-enabled pads show as Grey/Disabled Abyss Nexus icons with fast travel locked on both World Map and Minimap (flips to Blue live when activated).",
-                         L"Karten-Anzeige ist AN: Aktivierte Abyss-Nexus-Punkte erscheinen in Blau (Schnellreise), noch nicht aktivierte als graue/deaktivierte Abyss-Nexus-Symbole ohne Schnellreise auf Weltkarte und Minikarte (wechselt live zu Blau).")
+                         L"Karten-Anzeige ist AN: Aktivierte Abyss-Nexus-Punkte erscheinen in Blau (Schnellreise), noch nicht aktivierte als graue/deaktivierte Abyss-Nexus-Symbole ohne Schnellreise auf Weltkarte und Minikarte (wechselt live zu Blau).",
+                         L"地图显示已开启：已激活的深渊枢纽显示为蓝色（可快速旅行），未激活的显示为灰色锁定图标，同时显示在世界地图和小地图上（激活后实时变为蓝色）。")
                     : tr(L"Map Reveal is OFF: Only enabled Blue Abyss Nexus pads appear on your map. Turn on 'Show Missing Teleporters on Map' in Settings to reveal unactivated pads as Grey/Disabled icons.",
-                         L"Karten-Anzeige ist AUS: Nur aktivierte blaue Abyss-Nexus-Punkte erscheinen auf der Karte. Aktiviere die Option in Einstellungen fuer graue Symbole fehlender Punkte."),
+                         L"Karten-Anzeige ist AUS: Nur aktivierte blaue Abyss-Nexus-Punkte erscheinen auf der Karte. Aktiviere die Option in Einstellungen fuer graue Symbole fehlender Punkte.",
+                         L"地图显示已关闭：地图上仅显示已激活的蓝色深渊枢纽。可在设置中开启“在地图上显示未激活传送点”，以灰色图标显示未激活位置。"),
                 kColText);
 
             SelectClipRgn(hdc, nullptr);
@@ -2459,12 +2506,12 @@ void QuestOverlay::paint(HWND hwnd) {
             RECT act_pin{right_x, act_y, right_x + 250, act_y + action_bar_h};
             draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
             draw_text_line(hdc, font_bold_, act_pin,
-                tr(L"Pin Teleporter on Map & Compass", L"Teleporter auf Karte markieren"), kColText, DT_CENTER);
+                tr(L"Pin Teleporter on Map & Compass", L"Teleporter auf Karte markieren", L"在地图和罗盘上标记"), kColText, DT_CENTER);
             add_hit(act_pin, kHitPinTeleporter, 0, sel_tp->knowledge_key);
 
             RECT act_clr{act_pin.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
             draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen"),
+            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen", L"清除模组标记"),
                 snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
             if (snap_copy.active_pin.has_mod_pin) {
                 add_hit(act_clr, kHitClearPin);
@@ -2476,7 +2523,8 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = nearby_search_utf8_.empty()
             ? tr(L"Filter actors or drops (e.g. barley, meat, iron, boar)...",
-                 L"Akteure/Beute filtern (z.B. barley, meat, iron, boar)...")
+                 L"Akteure/Beute filtern (z.B. barley, meat, iron, boar)...",
+                 L"筛选目标或掉落物（如 大麦、肉、铁矿、野猪）...")
             : utf8_to_wide(nearby_search_utf8_) + (search_focused_ ? L"|" : L"");
         draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
             s_txt, nearby_search_utf8_.empty() ? kColDim : kColText);
@@ -2491,12 +2539,17 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT all_rc{sc_rc.right + 10, body_y, sc_rc.right + 165, body_y + 28};
         draw_round_box(hdc, all_rc, all_resources_mode ? kColBtnAccent : kColBtn,
             all_resources_mode ? kColBorderAcc : kColBorder, 4);
-        draw_text_line(hdc, font_small_, all_rc, tr(L"Scan All Resources", L"Alle Ressourcen"), kColText, DT_CENTER);
+        draw_text_line(hdc, font_small_, all_rc, tr(L"Scan All Resources", L"Alle Ressourcen", L"扫描全部资源"), kColText, DT_CENTER);
         add_hit(all_rc, kHitNearbyAll);
 
-        char stat_buf[128];
-        std::snprintf(stat_buf, sizeof(stat_buf), "Loaded: %u  |  Matches: %zu  |  Radius: %.0fm",
-            snap_copy.total_loaded_actors, snap_copy.nearby_matches.size(), cfg_copy.resource_scan_radius_meters);
+        char stat_buf[160];
+        if (lang == UiLanguage::Chinese) {
+            std::snprintf(stat_buf, sizeof(stat_buf), "已加载: %u  |  匹配: %zu  |  半径: %.0fm",
+                snap_copy.total_loaded_actors, snap_copy.nearby_matches.size(), cfg_copy.resource_scan_radius_meters);
+        } else {
+            std::snprintf(stat_buf, sizeof(stat_buf), "Loaded: %u  |  Matches: %zu  |  Radius: %.0fm",
+                snap_copy.total_loaded_actors, snap_copy.nearby_matches.size(), cfg_copy.resource_scan_radius_meters);
+        }
         draw_text_line(hdc, font_small_, RECT{all_rc.right + 12, body_y, kWinWidth - kPad, body_y + 28},
             utf8_to_wide(stat_buf), kColMuted, DT_RIGHT);
 
@@ -2504,7 +2557,7 @@ void QuestOverlay::paint(HWND hwnd) {
         if (!snap_copy.nearby_filter_label.empty()) {
             RECT filt_rc{kPad, body_y + 34, kWinWidth - kPad, body_y + 56};
             draw_round_box(hdc, filt_rc, kColCard, kColBorder, 4);
-            std::string filt_txt = (de ? "Aktiver Filter: " : "Active Filter: ") + snap_copy.nearby_filter_label;
+            std::string filt_txt = std::string(tr_u8("Active Filter: ", "Aktiver Filter: ", "当前筛选: ")) + snap_copy.nearby_filter_label;
             draw_text_line(hdc, font_small_, RECT{filt_rc.left + 8, filt_rc.top, filt_rc.right - 8, filt_rc.bottom},
                 utf8_to_wide(filt_txt), kColGold);
             list_top_y = body_y + 62;
@@ -2522,19 +2575,21 @@ void QuestOverlay::paint(HWND hwnd) {
             const int mid_y = (list_rc.top + list_rc.bottom) / 2;
             if (!snap_copy.nearby_filter_label.empty()) {
                 std::wstring line1 = utf8_to_wide(
-                    (de ? "Keine geladenen Treffer fuer [" : "0 loaded matches for [") +
+                    std::string(tr_u8("0 loaded matches for [", "Keine geladenen Treffer fuer [", "在游戏加载范围（~120米）内未找到 [")) +
                     snap_copy.nearby_filter_label +
-                    (de ? "] im Streaming-Bereich (~120m)." : "] within game streaming range (~120m)."));
+                    std::string(tr_u8("] within game streaming range (~120m).", "] im Streaming-Bereich (~120m).", "] 的匹配目标。")));
                 draw_text_line(hdc, font_bold_, RECT{list_rc.left + 16, mid_y - 24, list_rc.right - 16, mid_y},
                     line1, kColGold, DT_CENTER);
                 draw_text_line(hdc, font_body_, RECT{list_rc.left + 16, mid_y + 2, list_rc.right - 16, mid_y + 28},
                     tr(L"Click 'Scan All Resources' to list all loaded crops, wildlife, chests, and NPCs nearby, or move closer.",
-                       L"Klicke 'Alle Ressourcen' fuer alle geladenen Pflanzen, Wildtiere, Truhen und NPCs in der Naehe."),
+                       L"Klicke 'Alle Ressourcen' fuer alle geladenen Pflanzen, Wildtiere, Truhen und NPCs in der Naehe.",
+                       L"点击“扫描全部资源”列出附近所有已加载的作物、野生动物、宝箱和NPC，或靠近目标区域。"),
                     kColMuted, DT_CENTER);
             } else {
                 draw_text_line(hdc, font_body_, list_rc,
                     tr(L"No gatherables, crops, wildlife, chests, or unique NPCs are currently streamed in around you.",
-                       L"Derzeit keine Ressourcen, Pflanzen, Wildtiere, Truhen oder einzigartigen NPCs in Reichweite geladen."),
+                       L"Derzeit keine Ressourcen, Pflanzen, Wildtiere, Truhen oder einzigartigen NPCs in Reichweite geladen.",
+                       L"当前周围没有已加载的采集物、作物、野生动物、宝箱或特殊NPC。"),
                     kColMuted, DT_CENTER);
             }
         } else {
@@ -2545,10 +2600,10 @@ void QuestOverlay::paint(HWND hwnd) {
                 RECT rrc{list_rc.left + 8, list_rc.top + 6 + r * row_h, list_rc.right - 8, list_rc.top + 6 + r * row_h + row_h - 4};
                 draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
 
-                const wchar_t* ktag = (m.kind == NearbyTargetKind::Loot) ? L"[LOOT]"
-                    : (m.kind == NearbyTargetKind::Gatherable ? L"[GATHER]"
-                    : (m.kind == NearbyTargetKind::Wildlife ? L"[WILD]"
-                    : (m.kind == NearbyTargetKind::Enemy ? L"[ENEMY]" : L"[NPC]")));
+                const std::wstring ktag = (m.kind == NearbyTargetKind::Loot) ? tr(L"[LOOT]", L"[LOOT]", L"[战利品]")
+                    : (m.kind == NearbyTargetKind::Gatherable ? tr(L"[GATHER]", L"[GATHER]", L"[采集]")
+                    : (m.kind == NearbyTargetKind::Wildlife ? tr(L"[WILD]", L"[WILD]", L"[野生]")
+                    : (m.kind == NearbyTargetKind::Enemy ? tr(L"[ENEMY]", L"[ENEMY]", L"[敌人]") : L"[NPC]")));
                 const COLORREF kcol = (m.kind == NearbyTargetKind::Loot) ? kColGold
                     : (m.kind == NearbyTargetKind::Gatherable ? kColGreen
                     : (m.kind == NearbyTargetKind::Wildlife ? RGB(90, 210, 185)
@@ -2569,12 +2624,12 @@ void QuestOverlay::paint(HWND hwnd) {
 
                 RECT prc{rrc.right - 92, rrc.top + 7, rrc.right - 8, rrc.bottom - 7};
                 draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
-                draw_text_line(hdc, font_small_, prc, tr(L"Set Pin", L"Pin setzen"), kColText, DT_CENTER);
+                draw_text_line(hdc, font_small_, prc, tr(L"Set Pin", L"Pin setzen", L"标记位置"), kColText, DT_CENTER);
                 add_hit(prc, kHitPinNearby, 0, m.actor_key);
             }
         }
     } else {
-        // Tab 2: Settings & Hotkeys
+        // Tab 5: Settings & Hotkeys
         RECT left_card{kPad, body_y, kPad + 440, body_y + body_h};
         RECT right_card{left_card.right + 12, body_y, kWinWidth - kPad, body_y + body_h};
         draw_round_box(hdc, left_card, kColPanel, kColBorder, 6);
@@ -2582,36 +2637,38 @@ void QuestOverlay::paint(HWND hwnd) {
 
         int y = left_card.top + 10;
         draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
-            tr(L"General & Native Map Pins", L"Allgemein & Karten-Pins"), kColText);
+            tr(L"General & Native Map Pins", L"Allgemein & Karten-Pins", L"常规与原生地图标记"), kColText);
         y += 22;
 
-        struct ToggleDef { int id; const wchar_t* en; const wchar_t* de; bool val; };
+        struct ToggleDef { int id; const wchar_t* en; const wchar_t* de; const wchar_t* zh; bool val; };
         ToggleDef toggles[9] = {
-            {0, L"Use Native Trace Waypoint (Compass + Map)", L"Nativen Kompass-Wegpunkt nutzen (Karte + Kompass)", cfg_copy.pin_use_trace_waypoint},
-            {1, L"Replace Previous Mod Pin Automatically", L"Vorherigen Mod-Pin automatisch ersetzen", cfg_copy.replace_previous_mod_pin},
-            {6, L"Hide Learned Memories on Vanilla Map & Minimap", L"Gelernte Erinnerungen auf Karte ausblenden", cfg_copy.hide_learned_memories_on_map},
-            {7, L"Show Missing Teleporters on Map (Blue vs Grey)", L"Fehlende Teleporter auf Karte (Blau vs Grau)", cfg_copy.reveal_teleporters_on_map},
-            {8, L"Mirror Minimap Icons on World Map (with Tooltips)", L"Minikarten-Symbole auf Weltkarte (mit Tooltip)", cfg_copy.show_minimap_icons_on_world_map},
-            {5, L"Include Unaccepted World Quests in Main List", L"Nicht angenommene Welt-Quests in Hauptliste", cfg_copy.show_world_encounters},
-            {2, L"Include World Challenges & Mini-Games", L"Herausforderungen & Minispiele anzeigen", cfg_copy.show_challenges},
-            {3, L"Show Completed Steps in Quest Chain", L"Abgeschlossene Schritte in Kette anzeigen", cfg_copy.show_completed_steps},
-            {4, L"Audio Feedback Chimes", L"Akustisches Feedback", cfg_copy.audio_feedback},
+            {0, L"Use Native Trace Waypoint (Compass + Map)", L"Nativen Kompass-Wegpunkt nutzen (Karte + Kompass)", L"使用原生追踪路径点（罗盘 + 地图）", cfg_copy.pin_use_trace_waypoint},
+            {1, L"Replace Previous Mod Pin Automatically", L"Vorherigen Mod-Pin automatisch ersetzen", L"自动替换上一个模组标记", cfg_copy.replace_previous_mod_pin},
+            {6, L"Hide Learned Memories on Vanilla Map & Minimap", L"Gelernte Erinnerungen auf Karte ausblenden", L"在世界地图与小地图隐藏已学习记忆碎片", cfg_copy.hide_learned_memories_on_map},
+            {7, L"Show Missing Teleporters on Map (Blue vs Grey)", L"Fehlende Teleporter auf Karte (Blau vs Grau)", L"在地图显示未激活传送点（蓝/灰区分）", cfg_copy.reveal_teleporters_on_map},
+            {8, L"Mirror Minimap Icons on World Map (with Tooltips)", L"Minikarten-Symbole auf Weltkarte (mit Tooltip)", L"在世界地图同步显示小地图图标（带悬停提示）", cfg_copy.show_minimap_icons_on_world_map},
+            {5, L"Include Unaccepted World Quests in Main List", L"Nicht angenommene Welt-Quests in Hauptliste", L"在主列表中包含未接取的世界任务", cfg_copy.show_world_encounters},
+            {2, L"Include World Challenges & Mini-Games", L"Herausforderungen & Minispiele anzeigen", L"显示世界挑战与小游戏", cfg_copy.show_challenges},
+            {3, L"Show Completed Steps in Quest Chain", L"Abgeschlossene Schritte in Kette anzeigen", L"在任务流程中显示已完成步骤", cfg_copy.show_completed_steps},
+            {4, L"Audio Feedback Chimes", L"Akustisches Feedback", L"操作提示音", cfg_copy.audio_feedback},
         };
         for (const auto& t : toggles) {
             RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 26};
             draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
             draw_text_line(hdc, font_small_, RECT{rrc.left + 12, rrc.top, rrc.right - 68, rrc.bottom},
-                de ? t.de : t.en, kColText);
+                tr(t.en, t.de, t.zh), kColText);
             RECT pill{rrc.right - 56, rrc.top + 3, rrc.right - 10, rrc.bottom - 3};
             draw_round_box(hdc, pill, t.val ? kColGreen : kColBtn, kColBorder, 9);
-            draw_text_line(hdc, font_small_, pill, t.val ? L"ON" : L"OFF", t.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
+            draw_text_line(hdc, font_small_, pill,
+                t.val ? tr(L"ON", L"ON", L"开") : tr(L"OFF", L"OFF", L"关"),
+                t.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
             add_hit(rrc, kHitToggleSetting, t.id);
             y += 29;
         }
 
         y += 6;
         draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
-            tr(L"Nearby Resource Scan Radius", L"Scan-Radius fuer Ressourcen"), kColText);
+            tr(L"Nearby Resource Scan Radius", L"Scan-Radius fuer Ressourcen", L"附近资源扫描半径"), kColText);
         y += 22;
 
         static constexpr float kRadii[5] = {100.0f, 200.0f, 300.0f, 500.0f, 1000.0f};
@@ -2628,7 +2685,7 @@ void QuestOverlay::paint(HWND hwnd) {
         y += 34;
 
         draw_text_line(hdc, font_section_, RECT{left_card.left + 14, y, left_card.right - 14, y + 20},
-            tr(L"Map Pin Color Index (0..7)", L"Karten-Pin Farbindex (0..7)"), kColText);
+            tr(L"Map Pin Color Index (0..7)", L"Karten-Pin Farbindex (0..7)", L"地图标记颜色索引 (0..7)"), kColText);
         y += 22;
         int col_x = left_card.left + 14;
         for (int i = 0; i < 8; ++i) {
@@ -2643,29 +2700,29 @@ void QuestOverlay::paint(HWND hwnd) {
         // Right card: Hotkeys
         int hy = right_card.top + 14;
         draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
-            tr(L"Hotkeys (Click to Rebind)", L"Tastenkuerzel (Klicken zum Aendern)"), kColText);
+            tr(L"Hotkeys (Click to Rebind)", L"Tastenkuerzel (Klicken zum Aendern)", L"快捷键（点击重新绑定）"), kColText);
         hy += 30;
 
-        struct HkDef { int id; const wchar_t* en; const wchar_t* de; uint32_t vk; };
+        struct HkDef { int id; const wchar_t* en; const wchar_t* de; const wchar_t* zh; uint32_t vk; };
         HkDef hks[4] = {
-            {0, L"Toggle QuestHelper Menu", L"QuestHelper Menue umschalten", cfg_copy.hotkey_menu},
-            {1, L"Refresh Quests & Nearby Scan", L"Quests & Naehe aktualisieren", cfg_copy.hotkey_refresh},
-            {2, L"Pin Selected Quest Objective", L"Ausgewaehltes Ziel markieren", cfg_copy.hotkey_pin_best},
-            {3, L"Clear Active Mod Pin", L"Aktiven Mod-Pin loeschen", cfg_copy.hotkey_clear_pin},
+            {0, L"Toggle QuestHelper Menu", L"QuestHelper Menue umschalten", L"打开/关闭 QuestHelper 界面", cfg_copy.hotkey_menu},
+            {1, L"Refresh Quests & Nearby Scan", L"Quests & Naehe aktualisieren", L"刷新任务与附近扫描", cfg_copy.hotkey_refresh},
+            {2, L"Pin Selected Quest Objective", L"Ausgewaehltes Ziel markieren", L"标记已选任务目标", cfg_copy.hotkey_pin_best},
+            {3, L"Clear Active Mod Pin", L"Aktiven Mod-Pin loeschen", L"清除当前模组标记", cfg_copy.hotkey_clear_pin},
         };
         for (const auto& hk : hks) {
             RECT hrc{right_card.left + 14, hy, right_card.right - 14, hy + 40};
             const bool cap = (capturing_hotkey_idx_ == hk.id);
             draw_round_box(hdc, hrc, cap ? kColCardSel : kColCard, cap ? kColGold : kColBorder, 5);
             draw_text_line(hdc, font_body_, RECT{hrc.left + 12, hrc.top, hrc.right - 126, hrc.bottom},
-                de ? hk.de : hk.en, kColText);
+                tr(hk.en, hk.de, hk.zh), kColText);
             RECT kbox{hrc.right - 118, hrc.top + 7, hrc.right - 10, hrc.bottom - 7};
             draw_round_box(hdc, kbox, cap ? kColBtnAccent : kColInputBg, cap ? kColGold : kColBorder, 4);
             const uint32_t live_mods = cap ? nax::hk::current_sync_modifiers() : 0u;
             std::wstring kval = cap
                 ? (live_mods != 0u
                     ? (nax::hk::format_modifier_prefix_w(live_mods) + L"...")
-                    : tr(L"Press key...", L"Taste druecken..."))
+                    : tr(L"Press key...", L"Taste druecken...", L"请按键..."))
                 : hotkey_name_w(hk.vk);
             draw_text_line(hdc, font_bold_, kbox, kval, cap ? kColGold : kColText, DT_CENTER);
             add_hit(hrc, kHitHotkeyRow, hk.id);
@@ -2673,7 +2730,7 @@ void QuestOverlay::paint(HWND hwnd) {
         }
 
         hy += 6;
-        const std::wstring scale_hdr = tr(L"UI & Font Scale (", L"UI- & Schriftgroesse (") +
+        const std::wstring scale_hdr = tr(L"UI & Font Scale (", L"UI- & Schriftgroesse (", L"界面与字体缩放 (") +
                                        std::to_wstring(cfg_copy.ui_scale_percent) + L"%)";
         draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
             scale_hdr, kColText);
@@ -2694,7 +2751,8 @@ void QuestOverlay::paint(HWND hwnd) {
 
         draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 86},
             tr(L"Tip: Press Escape to cancel rebinding. Press Delete or Backspace to unbind optional hotkeys. Mouse 3, 4, and 5 are supported. Settings save atomically to NaxQuestHelper.ini.",
-               L"Tipp: Escape bricht das Belegen ab. Entf oder Ruecktaste loescht optionale Tasten. Maus 3, 4 und 5 werden unterstuetzt. Aenderungen werden atomar in NaxQuestHelper.ini gespeichert."),
+               L"Tipp: Escape bricht das Belegen ab. Entf oder Ruecktaste loescht optionale Tasten. Maus 3, 4 und 5 werden unterstuetzt. Aenderungen werden atomar in NaxQuestHelper.ini gespeichert.",
+               L"提示：按 Esc 取消绑定，按 Delete 或 Backspace 清除可选快捷键。支持鼠标侧键（中键/侧键4/5），设置会自动原子保存到 NaxQuestHelper.ini。"),
             kColMuted);
     }
 

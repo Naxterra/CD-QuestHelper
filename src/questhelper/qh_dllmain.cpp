@@ -166,7 +166,7 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
         g_desired_hide_memories.store(g_cfg.hide_learned_memories_on_map, std::memory_order_release);
         g_desired_reveal_teleporters.store(g_cfg.reveal_teleporters_on_map, std::memory_order_release);
         g_bridge.set_minimap_mirror_options(
-            g_cfg.show_minimap_icons_on_world_map, g_cfg.language == nax::qh::UiLanguage::German);
+            g_cfg.show_minimap_icons_on_world_map, g_cfg.language);
         if (saved_mtime.dwLowDateTime != 0 || saved_mtime.dwHighDateTime != 0) {
             g_ini_mtime = saved_mtime;
         }
@@ -176,7 +176,7 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
         g_desired_hide_memories.store(g_cfg.hide_learned_memories_on_map, std::memory_order_release);
         g_desired_reveal_teleporters.store(g_cfg.reveal_teleporters_on_map, std::memory_order_release);
         g_bridge.set_minimap_mirror_options(
-            g_cfg.show_minimap_icons_on_world_map, g_cfg.language == nax::qh::UiLanguage::German);
+            g_cfg.show_minimap_icons_on_world_map, g_cfg.language);
     }
 
     // 2. Drain confirmed native map pin updates from the lock-free server SPSC ring buffer.
@@ -352,7 +352,7 @@ DWORD WINAPI bootstrap_thread(LPVOID param) {
     g_desired_hide_memories.store(g_cfg.hide_learned_memories_on_map, std::memory_order_release);
     g_desired_reveal_teleporters.store(g_cfg.reveal_teleporters_on_map, std::memory_order_release);
     g_bridge.set_minimap_mirror_options(
-        g_cfg.show_minimap_icons_on_world_map, g_cfg.language == nax::qh::UiLanguage::German);
+        g_cfg.show_minimap_icons_on_world_map, g_cfg.language);
 
     bool logged_ready = false;
     bool ui_map_hooks_ready = g_bridge.ensure_ui_map_vtable_hooks();

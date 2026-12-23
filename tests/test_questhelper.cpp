@@ -751,8 +751,9 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexGimmickMapEgg));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexKnowledgeBoardpaper));
     CHECK(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexKnowledgeBoardpaper) != nullptr);
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, false)) == "Knowledge / Book");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, true)) == "Wissen / Buch");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, nax::qh::UiLanguage::English)) == "Knowledge / Book");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, nax::qh::UiLanguage::German)) == "Wissen / Buch");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexKnowledgeBoardpaper, nax::qh::UiLanguage::Chinese)) == "知识 / 书籍");
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexRequestBoard));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcPatrigio));
     CHECK(nax::qh::is_mirrorable_minimap_texture(nax::qh::kTexNpcWanderingMerchant));
@@ -793,10 +794,12 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
           "MapIcon_Mission_StandStone");
     CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(0x00E6u)) ==
           "MapIcon_Gimmick_Object(Bell_00)");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, false)) ==
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, nax::qh::UiLanguage::English)) ==
           "Power Source / Battery");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, true)) ==
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, nax::qh::UiLanguage::German)) ==
           "Energiequelle / Batterie");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexGimmickKuKuBattery, nax::qh::UiLanguage::Chinese)) ==
+          "能源 / 电池");
 
     // Puzzle gimmick classification and synonym expansion for repair/kiln/power/fuel quests.
     CHECK(nax::qh::is_puzzle_or_quest_gimmick("Gimmick_KuKu_Battery_01", "KuKu Battery"));
@@ -814,26 +817,33 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
     CHECK(std::find(kiln_toks.begin(), kiln_toks.end(), "kuku") != kiln_toks.end());
     CHECK(std::find(kiln_toks.begin(), kiln_toks.end(), "part") == kiln_toks.end());
     const auto puzzle_dec = nax::qh::classify_nearby_all_resources(
-        true, false, false, false, "GimmickKuKuBattery_01", "KuKu Battery", {}, false);
+        true, false, false, false, "GimmickKuKuBattery_01", "KuKu Battery", {}, nax::qh::UiLanguage::English);
     CHECK(puzzle_dec.matched);
     CHECK(puzzle_dec.kind == nax::qh::NearbyTargetKind::Gatherable);
 }
 
 void minimap_tooltip_description_includes_localized_category_distance_and_elevation() {
     const std::string en = nax::qh::build_minimap_tooltip_description(
-        nax::qh::kTexDropItem, false, 100.0f, 50.0f, 100.0f, 100.0f, 44.0f, 110.0f);
+        nax::qh::kTexDropItem, nax::qh::UiLanguage::English, 100.0f, 50.0f, 100.0f, 100.0f, 44.0f, 110.0f);
     CHECK(en.find("Dropped Item") != std::string::npos);
     CHECK(en.find("10 m") != std::string::npos);
     CHECK(en.find("6m") != std::string::npos);
 
     const std::string de = nax::qh::build_minimap_tooltip_description(
-        nax::qh::kTexDialogInteraction, true, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        nax::qh::kTexDialogInteraction, nax::qh::UiLanguage::German, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     CHECK(de == "Interaktion / Gespraech");
 
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, false)) == "Treasure Chest");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, true)) == "Schatztruhe");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexNpcWanderingMerchant, false)) == "Wandering Merchant");
-    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexRequestBoard, true)) == "Auftragsbrett");
+    const std::string zh = nax::qh::build_minimap_tooltip_description(
+        nax::qh::kTexDropItem, nax::qh::UiLanguage::Chinese, 100.0f, 50.0f, 100.0f, 100.0f, 44.0f, 110.0f);
+    CHECK(zh.find("掉落物品") != std::string::npos);
+    CHECK(zh.find("10 m") != std::string::npos);
+
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, nax::qh::UiLanguage::English)) == "Treasure Chest");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, nax::qh::UiLanguage::German)) == "Schatztruhe");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexTreasureBox, nax::qh::UiLanguage::Chinese)) == "宝箱");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexNpcWanderingMerchant, nax::qh::UiLanguage::English)) == "Wandering Merchant");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexRequestBoard, nax::qh::UiLanguage::German)) == "Auftragsbrett");
+    CHECK(std::string(nax::qh::minimap_icon_category_label(nax::qh::kTexRequestBoard, nax::qh::UiLanguage::Chinese)) == "委托板");
 }
 
 void nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_ids() {
@@ -864,38 +874,38 @@ void nearby_clutter_prop_filter_and_friendly_gimmick_name_formatter_clean_raw_id
 void nearby_all_resources_classifies_crops_wildlife_drops_and_excludes_housing_and_villagers() {
     // Non-housing gimmick with a Barley drop table is matched as Gatherable even if internal name is opaque.
     const auto crop = nax::qh::classify_nearby_all_resources(
-        true, false, false, false, "Gimmick_FieldProp_042", "Field Prop", {"Barley"}, false);
+        true, false, false, false, "Gimmick_FieldProp_042", "Field Prop", {"Barley"}, nax::qh::UiLanguage::English);
     CHECK(crop.matched);
     CHECK(crop.kind == nax::qh::NearbyTargetKind::Gatherable);
     CHECK(crop.matched_for == "Drops: Barley");
 
     // Housing furniture gimmick with a drop table must not flood Scan All Resources.
     const auto housing = nax::qh::classify_nearby_all_resources(
-        true, false, true, false, "Gimmick_House_Chair_01", "Chair", {"Wooden Chair"}, false);
+        true, false, true, false, "Gimmick_House_Chair_01", "Chair", {"Wooden Chair"}, nax::qh::UiLanguage::English);
     CHECK(!housing.matched);
 
     // Huntable wild boar dropping Tough Meat is classified as Wildlife with drop summary.
     const auto boar = nax::qh::classify_nearby_all_resources(
-        false, false, false, false, "ANI_WildBoar_01", "Wild Boar", {"Tough Meat", "Boar Hide"}, false);
+        false, false, false, false, "ANI_WildBoar_01", "Wild Boar", {"Tough Meat", "Boar Hide"}, nax::qh::UiLanguage::English);
     CHECK(boar.matched);
     CHECK(boar.kind == nax::qh::NearbyTargetKind::Wildlife);
     CHECK(boar.matched_for == "Drops: Tough Meat, Boar Hide");
 
     // Catchable critter is classified as Wildlife even without keyword match.
     const auto critter = nax::qh::classify_nearby_all_resources(
-        false, false, false, true, "CRI_Ambient_07", "Golden Flutter", {"Golden Flutter"}, true);
+        false, false, false, true, "CRI_Ambient_07", "Golden Flutter", {"Golden Flutter"}, nax::qh::UiLanguage::German);
     CHECK(critter.matched);
     CHECK(critter.kind == nax::qh::NearbyTargetKind::Wildlife);
     CHECK(critter.matched_for == "Beute: Golden Flutter");
 
     // Ordinary villager NPC without Unique_ or Merchant role is excluded from Scan All Resources.
     const auto villager = nax::qh::classify_nearby_all_resources(
-        false, false, false, false, "NPC_Hernand_Villager_12", "Townsman", {}, false);
+        false, false, false, false, "NPC_Hernand_Villager_12", "Townsman", {}, nax::qh::UiLanguage::English);
     CHECK(!villager.matched);
 
     // Merchant NPC is included cleanly.
     const auto merchant = nax::qh::classify_nearby_all_resources(
-        false, false, false, false, "NPC_Hernand_Blacksmith_01", "Blacksmith", {}, false);
+        false, false, false, false, "NPC_Hernand_Blacksmith_01", "Blacksmith", {}, nax::qh::UiLanguage::English);
     CHECK(merchant.matched);
     CHECK(merchant.kind == nax::qh::NearbyTargetKind::Npc);
     CHECK(merchant.matched_for == "Merchant");
@@ -952,11 +962,11 @@ void nearby_word_boundaries_reject_substring_false_positives_and_housing_chests(
 
     // Housing chests/boxes must be excluded in Scan All Resources.
     const auto housing_chest = nax::qh::classify_nearby_all_resources(
-        true, false, true, false, "Gimmick_Housing_Chest_01", "Storage Chest", {}, false);
+        true, false, true, false, "Gimmick_Housing_Chest_01", "Storage Chest", {}, nax::qh::UiLanguage::English);
     CHECK(!housing_chest.matched);
 
     const auto world_chest = nax::qh::classify_nearby_all_resources(
-        true, false, false, false, "Gimmick_Treasure_Chest_01", "Treasure Chest", {}, false);
+        true, false, false, false, "Gimmick_Treasure_Chest_01", "Treasure Chest", {}, nax::qh::UiLanguage::English);
     CHECK(world_chest.matched);
     CHECK(world_chest.kind == nax::qh::NearbyTargetKind::Loot);
 }
@@ -1198,6 +1208,38 @@ void hide_learned_memories_filter_excludes_boss_rematch_memory_fragments() {
     CHECK(!nax::qh::is_hideable_learned_memory_level_gimmick(""));
 }
 
+void chinese_language_config_labels_and_search_synonyms_work() {
+    nax::qh::UiLanguage lang{};
+    CHECK(nax::qh::parse_language_value("zh", lang) && lang == nax::qh::UiLanguage::Chinese);
+    CHECK(nax::qh::parse_language_value("zh-CN", lang) && lang == nax::qh::UiLanguage::Chinese);
+    CHECK(nax::qh::parse_language_value("chinese", lang) && lang == nax::qh::UiLanguage::Chinese);
+    CHECK(nax::qh::parse_language_value("中文", lang) && lang == nax::qh::UiLanguage::Chinese);
+    CHECK(std::string(nax::qh::language_code(nax::qh::UiLanguage::Chinese)) == "zh");
+
+    auto cfg = nax::qh::default_config();
+    nax::qh::parse_config_string("[General]\nLanguage=zh-CN\n", cfg);
+    CHECK(cfg.language == nax::qh::UiLanguage::Chinese);
+    const std::string ini = nax::qh::serialize_config(cfg);
+    CHECK(ini.find("Language=zh\n") != std::string::npos);
+
+    CHECK(std::string(nax::qh::region_display_name(nax::qh::WorldRegion::All, nax::qh::UiLanguage::Chinese)) == "全部");
+    CHECK(std::string(nax::qh::region_display_name(nax::qh::WorldRegion::CrimsonDesert, nax::qh::UiLanguage::Chinese)) == "红色沙漠");
+    CHECK(std::string(nax::qh::teleporter_kind_display_name(nax::qh::TeleporterKind::SkyIsland, nax::qh::UiLanguage::Chinese)) == "浮空岛");
+    CHECK(nax::qh::format_drop_summary({"大麦"}, nax::qh::UiLanguage::Chinese) == "掉落: 大麦");
+
+    const auto zh_merchant = nax::qh::classify_nearby_all_resources(
+        false, false, false, false, "NPC_Hernand_Blacksmith_01", "铁匠", {}, nax::qh::UiLanguage::Chinese);
+    CHECK(zh_merchant.matched);
+    CHECK(zh_merchant.matched_for == "商人");
+
+    std::vector<std::string> zh_toks;
+    nax::qh::expand_search_synonyms("大麦", zh_toks);
+    CHECK(std::find(zh_toks.begin(), zh_toks.end(), "barley") != zh_toks.end());
+    std::vector<std::string> zh_bat;
+    nax::qh::expand_search_synonyms("电池", zh_bat);
+    CHECK(std::find(zh_bat.begin(), zh_bat.end(), "battery") != zh_bat.end());
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1248,6 +1290,7 @@ int main(int argc, char** argv) {
     run_test("non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables", non_map_ui_frame_candidate_rejects_worldmap_and_minimap_objects_and_vtables);
     run_test("single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook", single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook);
     run_test("hide_learned_memories_filter_excludes_boss_rematch_memory_fragments", hide_learned_memories_filter_excludes_boss_rematch_memory_fragments);
+    run_test("chinese_language_config_labels_and_search_synonyms_work", chinese_language_config_labels_and_search_synonyms_work);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

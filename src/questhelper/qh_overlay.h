@@ -73,6 +73,7 @@ private:
     void set_visible_on_ui_thread(bool show);
     void compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept;
     void apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept;
+    void recreate_fonts_for_language(UiLanguage lang) noexcept;
     POINT client_to_logical(int px, int py) const noexcept;
     void position_near_game_window();
     bool is_current_position_on_screen() const noexcept;
@@ -144,6 +145,7 @@ private:
     int current_win_h_ = 620;
     uint16_t applied_scale_percent_ = kDefaultUiScalePercent;
     uint8_t applied_opacity_ = 242;
+    UiLanguage applied_font_lang_ = UiLanguage::English;
 };
 
 } // namespace nax::qh

@@ -6,12 +6,13 @@
 
 namespace nax::qh {
 
-inline constexpr const char* kQuestHelperVersionA = "v1.3.10";
-inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.3.10";
+inline constexpr const char* kQuestHelperVersionA = "v1.3.11";
+inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.3.11";
 
 enum class UiLanguage : uint8_t {
     English = 0,
     German = 1,
+    Chinese = 2,
 };
 
 enum class ConfigLoadStatus {

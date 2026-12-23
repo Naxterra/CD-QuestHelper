@@ -301,7 +301,12 @@ bool parse_hotkey_value(std::string_view raw, uint32_t& out_vk) noexcept {
 }
 
 const char* language_code(UiLanguage lang) noexcept {
-    return (lang == UiLanguage::German) ? "de" : "en";
+    switch (lang) {
+        case UiLanguage::German:  return "de";
+        case UiLanguage::Chinese: return "zh";
+        case UiLanguage::English:
+        default:                  return "en";
+    }
 }
 
 bool parse_language_value(std::string_view raw, UiLanguage& out_lang) noexcept {
@@ -312,6 +317,12 @@ bool parse_language_value(std::string_view raw, UiLanguage& out_lang) noexcept {
     }
     if (low == "de" || low == "deu" || low == "ger" || low == "german" || low == "deutsch") {
         out_lang = UiLanguage::German;
+        return true;
+    }
+    if (low == "zh" || low == "zh-cn" || low == "zh_cn" || low == "zh-hans" || low == "zh_hans" ||
+        low == "cn" || low == "chs" || low == "zho" || low == "chinese" ||
+        low == "\xE4\xB8\xAD\xE6\x96\x87" || low == "\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87") {
+        out_lang = UiLanguage::Chinese;
         return true;
     }
     return false;

@@ -388,18 +388,29 @@ WorldRegion classify_region_from_identifier(std::string_view identifier) noexcep
     return WorldRegion::All;
 }
 
-const char* region_display_name(WorldRegion region, bool german) noexcept {
-    switch (region) {
-        case WorldRegion::All:           return german ? "Alle" : "All";
-        case WorldRegion::Hernand:       return "Hernand";
-        case WorldRegion::Pailune:       return "Pailune";
-        case WorldRegion::Demeniss:      return "Demeniss";
-        case WorldRegion::Delesyia:      return "Delesyia";
-        case WorldRegion::CrimsonDesert: return german ? "W\xC3\xBCste" : "Desert";
-        case WorldRegion::Abyss:         return "Abyss";
-        case WorldRegion::Archive:       return german ? "Archiv" : "Archive";
+namespace {
+inline const char* pick_lang_str(UiLanguage lang, const char* en, const char* de, const char* zh) noexcept {
+    switch (lang) {
+        case UiLanguage::German:  return de;
+        case UiLanguage::Chinese: return zh;
+        case UiLanguage::English:
+        default:                  return en;
     }
-    return german ? "Alle" : "All";
+}
+} // namespace
+
+const char* region_display_name(WorldRegion region, UiLanguage lang) noexcept {
+    switch (region) {
+        case WorldRegion::All:           return pick_lang_str(lang, "All", "Alle", "全部");
+        case WorldRegion::Hernand:       return pick_lang_str(lang, "Hernand", "Hernand", "赫南德");
+        case WorldRegion::Pailune:       return pick_lang_str(lang, "Pailune", "Pailune", "帕伊卢内");
+        case WorldRegion::Demeniss:      return pick_lang_str(lang, "Demeniss", "Demeniss", "德梅尼斯");
+        case WorldRegion::Delesyia:      return pick_lang_str(lang, "Delesyia", "Delesyia", "德莱西亚");
+        case WorldRegion::CrimsonDesert: return pick_lang_str(lang, "Desert", "W\xC3\xBCste", "红色沙漠");
+        case WorldRegion::Abyss:         return pick_lang_str(lang, "Abyss", "Abyss", "深渊");
+        case WorldRegion::Archive:       return pick_lang_str(lang, "Archive", "Archiv", "档案");
+    }
+    return pick_lang_str(lang, "All", "Alle", "全部");
 }
 
 std::vector<size_t> filter_and_sort_memory_fragments(
@@ -425,7 +436,9 @@ std::vector<size_t> filter_and_sort_memory_fragments(
                 contains_icase(mf.description, search_query) ||
                 contains_icase(mf.group_label, search_query) ||
                 contains_icase(mf.internal_name, search_query) ||
-                contains_icase(region_display_name(mf.region, false), search_query);
+                contains_icase(region_display_name(mf.region, UiLanguage::English), search_query) ||
+                contains_icase(region_display_name(mf.region, UiLanguage::German), search_query) ||
+                contains_icase(region_display_name(mf.region, UiLanguage::Chinese), search_query);
             if (!matched) {
                 continue;
             }
@@ -484,7 +497,9 @@ std::vector<size_t> filter_and_sort_bounties(
                 contains_icase(b.description, search_query) ||
                 contains_icase(b.region_title, search_query) ||
                 contains_icase(b.internal_name, search_query) ||
-                contains_icase(region_display_name(b.region, false), search_query);
+                contains_icase(region_display_name(b.region, UiLanguage::English), search_query) ||
+                contains_icase(region_display_name(b.region, UiLanguage::German), search_query) ||
+                contains_icase(region_display_name(b.region, UiLanguage::Chinese), search_query);
             if (!matched) {
                 continue;
             }
@@ -533,15 +548,15 @@ std::vector<size_t> filter_and_sort_bounties(
     return out;
 }
 
-const char* teleporter_kind_display_name(TeleporterKind kind, bool german) noexcept {
+const char* teleporter_kind_display_name(TeleporterKind kind, UiLanguage lang) noexcept {
     switch (kind) {
-        case TeleporterKind::Field:     return german ? "Feld-Nexus" : "Field Nexus";
-        case TeleporterKind::SkyIsland: return german ? "Himmelsinsel" : "Sky Island";
-        case TeleporterKind::Housing:   return german ? "Unterkunft" : "Housing";
-        case TeleporterKind::Quest:     return german ? "Quest-Insel" : "Quest Island";
-        case TeleporterKind::BossRush:  return "Boss Rush";
+        case TeleporterKind::Field:     return pick_lang_str(lang, "Field Nexus", "Feld-Nexus", "野外传送点");
+        case TeleporterKind::SkyIsland: return pick_lang_str(lang, "Sky Island", "Himmelsinsel", "浮空岛");
+        case TeleporterKind::Housing:   return pick_lang_str(lang, "Housing", "Unterkunft", "住宅");
+        case TeleporterKind::Quest:     return pick_lang_str(lang, "Quest Island", "Quest-Insel", "任务岛屿");
+        case TeleporterKind::BossRush:  return pick_lang_str(lang, "Boss Rush", "Boss Rush", "首领连战");
     }
-    return german ? "Feld-Nexus" : "Field Nexus";
+    return pick_lang_str(lang, "Field Nexus", "Feld-Nexus", "野外传送点");
 }
 
 std::vector<size_t> filter_and_sort_teleporters(
@@ -566,8 +581,12 @@ std::vector<size_t> filter_and_sort_teleporters(
                 contains_icase(tp.title, search_query) ||
                 contains_icase(tp.near_landmark, search_query) ||
                 contains_icase(tp.internal_name, search_query) ||
-                contains_icase(region_display_name(tp.region, false), search_query) ||
-                contains_icase(teleporter_kind_display_name(tp.kind, false), search_query);
+                contains_icase(region_display_name(tp.region, UiLanguage::English), search_query) ||
+                contains_icase(region_display_name(tp.region, UiLanguage::German), search_query) ||
+                contains_icase(region_display_name(tp.region, UiLanguage::Chinese), search_query) ||
+                contains_icase(teleporter_kind_display_name(tp.kind, UiLanguage::English), search_query) ||
+                contains_icase(teleporter_kind_display_name(tp.kind, UiLanguage::German), search_query) ||
+                contains_icase(teleporter_kind_display_name(tp.kind, UiLanguage::Chinese), search_query);
             if (!matched) {
                 continue;
             }
@@ -795,64 +814,64 @@ const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id)
     return nullptr;
 }
 
-const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexcept {
+const char* minimap_icon_category_label(uint16_t texture_id, UiLanguage lang) noexcept {
     switch (texture_id) {
         case kTexDeadBodyLootable:
         case kTexDeadBodyLootableSub:
-            return german ? "Pluenderbare Leiche" : "Lootable Corpse";
+            return pick_lang_str(lang, "Lootable Corpse", "Pluenderbare Leiche", "可搜刮尸体");
         case kTexTreasureBox:
-            return german ? "Schatztruhe" : "Treasure Chest";
+            return pick_lang_str(lang, "Treasure Chest", "Schatztruhe", "宝箱");
         case kTexDropItem:
-            return german ? "Abgelegter Gegenstand" : "Dropped Item";
+            return pick_lang_str(lang, "Dropped Item", "Abgelegter Gegenstand", "掉落物品");
         case kTexOceanDropBox:
-            return german ? "Treibgut-Kiste" : "Ocean Drop Crate";
+            return pick_lang_str(lang, "Ocean Drop Crate", "Treibgut-Kiste", "海上漂流箱");
         case kTexSomethingItem00:
-            return german ? "Fundstueck" : "Ground Item";
+            return pick_lang_str(lang, "Ground Item", "Fundstueck", "地面物品");
         case kTexAbyssTreasureBox:
-            return german ? "Abyss-Schatztruhe" : "Abyss Treasure Chest";
+            return pick_lang_str(lang, "Abyss Treasure Chest", "Abyss-Schatztruhe", "深渊宝箱");
         case kTexAbyssTreasureBoxOpened:
-            return german ? "Geoeffnete Abyss-Truhe" : "Opened Abyss Chest";
+            return pick_lang_str(lang, "Opened Abyss Chest", "Geoeffnete Abyss-Truhe", "已开启深渊宝箱");
         case kTexPositionFishingSpot:
-            return german ? "Angelplatz" : "Fishing Spot";
+            return pick_lang_str(lang, "Fishing Spot", "Angelplatz", "钓鱼点");
         case kTexDialogIcon:
-            return german ? "Gespraech" : "NPC Dialogue";
+            return pick_lang_str(lang, "NPC Dialogue", "Gespraech", "NPC对话");
         case kTexDialogInteraction:
-            return german ? "Interaktion / Gespraech" : "Interaction / Dialogue";
+            return pick_lang_str(lang, "Interaction / Dialogue", "Interaktion / Gespraech", "交互 / 对话");
         case kTexGimmickItemBackPack:
-            return german ? "Beutel / Vorrat" : "Item Stash";
+            return pick_lang_str(lang, "Item Stash", "Beutel / Vorrat", "物资袋");
         case kTexMapSignUnknown:
-            return german ? "Unbekannter Ort" : "Unknown Point of Interest";
+            return pick_lang_str(lang, "Unknown Point of Interest", "Unbekannter Ort", "未知兴趣点");
         case kTexMapSignExclamation:
-            return german ? "Wichtiger Hinweis" : "Point of Interest";
+            return pick_lang_str(lang, "Point of Interest", "Wichtiger Hinweis", "重要提示点");
         case kTexGimmickMapEgg:
-            return german ? "Sammel-Ei" : "Collectible Egg";
+            return pick_lang_str(lang, "Collectible Egg", "Sammel-Ei", "可收集蛋");
         case kTexKnowledgeBoardpaper:
-            return german ? "Wissen / Buch" : "Knowledge / Book";
+            return pick_lang_str(lang, "Knowledge / Book", "Wissen / Buch", "知识 / 书籍");
         case kTexRequestBoard:
-            return german ? "Auftragsbrett" : "Request Board";
+            return pick_lang_str(lang, "Request Board", "Auftragsbrett", "委托板");
         case kTexNpcPatrigio:
-            return german ? "Patrigio (Geheimhaendler)" : "Patrigio (Night Vendor)";
+            return pick_lang_str(lang, "Patrigio (Night Vendor)", "Patrigio (Geheimhaendler)", "帕特里吉奥（秘密商人）");
         case kTexNpcWanderingMerchant:
-            return german ? "Wanderhaendler" : "Wandering Merchant";
+            return pick_lang_str(lang, "Wandering Merchant", "Wanderhaendler", "流浪商人");
         case kTexNpcSmuggler:
-            return german ? "Schmuggler" : "Smuggler";
+            return pick_lang_str(lang, "Smuggler", "Schmuggler", "走私商");
         case kTexNpcLegendary:
-            return german ? "Legendaerer Haendler" : "Legendary Merchant";
+            return pick_lang_str(lang, "Legendary Merchant", "Legendaerer Haendler", "传奇商人");
         case kTexNpcSecret:
-            return german ? "Geheimhaendler" : "Secret Merchant";
+            return pick_lang_str(lang, "Secret Merchant", "Geheimhaendler", "秘密商人");
         case kTexNpcRare:
-            return german ? "Seltener Haendler" : "Rare Merchant";
+            return pick_lang_str(lang, "Rare Merchant", "Seltener Haendler", "稀有商人");
         case 0x00E7u:
         case 0x00EAu:
         case 0x013Eu:
         case 0x0149u:
         case 0x0154u:
-            return german ? "Energiequelle / Batterie" : "Power Source / Battery";
+            return pick_lang_str(lang, "Power Source / Battery", "Energiequelle / Batterie", "能源 / 电池");
         case 0x00E8u:
         case 0x00E9u:
         case 0x00EBu:
         case 0x00ECu:
-            return german ? "Batterie-Steckplatz" : "Battery Slot";
+            return pick_lang_str(lang, "Battery Slot", "Batterie-Steckplatz", "电池插槽");
         case 0x00E3u:
         case 0x00E4u:
         case 0x00E5u:
@@ -860,14 +879,14 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
         case 0x012Cu:
         case 0x012Du:
         case 0x013Bu:
-            return german ? "Raetsel-Schalter / Steuerung" : "Puzzle Switch / Control";
+            return pick_lang_str(lang, "Puzzle Switch / Control", "Raetsel-Schalter / Steuerung", "解谜开关 / 控制器");
         case 0x00DAu:
         case 0x00DBu:
         case 0x00DCu:
         case 0x00DDu:
         case 0x00DEu:
         case 0x00DFu:
-            return german ? "Tesla-Spule" : "Tesla Coil";
+            return pick_lang_str(lang, "Tesla Coil", "Tesla-Spule", "特斯拉线圈");
         case 0x00E0u:
         case 0x00E1u:
         case 0x00E2u:
@@ -876,18 +895,18 @@ const char* minimap_icon_category_label(uint16_t texture_id, bool german) noexce
         case 0x0151u:
         case 0x0155u:
         case 0x0164u:
-            return german ? "Raetsel-Kern / Bauteil" : "Puzzle Core / Part";
+            return pick_lang_str(lang, "Puzzle Core / Part", "Raetsel-Kern / Bauteil", "解谜核心 / 零件");
         default:
             if (is_puzzle_gimmick_minimap_texture(texture_id)) {
-                return german ? "Quest- / Raetselobjekt" : "Quest / Puzzle Object";
+                return pick_lang_str(lang, "Quest / Puzzle Object", "Quest- / Raetselobjekt", "任务 / 解谜机关");
             }
-            return german ? "Minikarten-Markierung" : "Minimap Marker";
+            return pick_lang_str(lang, "Minimap Marker", "Minikarten-Markierung", "小地图标记");
     }
 }
 
 std::string build_minimap_tooltip_description(
     uint16_t texture_id,
-    bool german,
+    UiLanguage lang,
     float player_x,
     float player_y,
     float player_z,
@@ -895,7 +914,7 @@ std::string build_minimap_tooltip_description(
     float target_y,
     float target_z) {
 
-    std::string desc = minimap_icon_category_label(texture_id, german);
+    std::string desc = minimap_icon_category_label(texture_id, lang);
     if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
         const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
         const char* dir = bearing_to_compass(compute_bearing_deg(player_x, player_z, target_x, target_z));
@@ -1182,7 +1201,8 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
         out_tokens.emplace_back(tok);
     };
     if (contains_word_icase(text, "wood") || contains_word_icase(text, "timber") ||
-        contains_word_icase(text, "lumber") || contains_word_icase(text, "holz")) {
+        contains_word_icase(text, "lumber") || contains_word_icase(text, "holz") ||
+        contains_icase(text, "木")) {
         add_unique("tree");
         add_unique("lumber");
         add_unique("wood");
@@ -1191,7 +1211,8 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
     if (contains_word_icase(text, "iron") || contains_word_icase(text, "ore") ||
         contains_word_icase(text, "stone") || contains_word_icase(text, "copper") ||
         contains_word_icase(text, "silver") || contains_word_icase(text, "gold") ||
-        contains_word_icase(text, "erz") || contains_word_icase(text, "eisen")) {
+        contains_word_icase(text, "erz") || contains_word_icase(text, "eisen") ||
+        contains_icase(text, "矿") || contains_icase(text, "铁")) {
         add_unique("ore");
         add_unique("mine");
         add_unique("rock");
@@ -1199,14 +1220,16 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
     }
     if (contains_word_icase(text, "herb") || contains_word_icase(text, "plant") ||
         contains_word_icase(text, "flower") || contains_word_icase(text, "kraut") ||
-        contains_word_icase(text, "kraeuter") || contains_word_icase(text, "blume")) {
+        contains_word_icase(text, "kraeuter") || contains_word_icase(text, "blume") ||
+        contains_icase(text, "草") || contains_icase(text, "花")) {
         add_unique("herb");
         add_unique("flower");
         add_unique("plant");
     }
     if (contains_word_icase(text, "barley") || contains_word_icase(text, "wheat") ||
         contains_word_icase(text, "grain") || contains_word_icase(text, "crop") ||
-        contains_word_icase(text, "gerste") || contains_word_icase(text, "weizen")) {
+        contains_word_icase(text, "gerste") || contains_word_icase(text, "weizen") ||
+        contains_icase(text, "麦") || contains_icase(text, "谷")) {
         add_unique("barley");
         add_unique("wheat");
         add_unique("grain");
@@ -1218,7 +1241,9 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
     if (contains_word_icase(text, "meat") || contains_word_icase(text, "fleisch") ||
         contains_word_icase(text, "hide") || contains_word_icase(text, "leather") ||
         contains_word_icase(text, "pelt") || contains_word_icase(text, "fur") ||
-        contains_word_icase(text, "bone") || contains_word_icase(text, "tallow")) {
+        contains_word_icase(text, "bone") || contains_word_icase(text, "tallow") ||
+        contains_icase(text, "肉") || contains_icase(text, "皮") || contains_icase(text, "野猪") ||
+        contains_icase(text, "鹿") || contains_icase(text, "狼")) {
         add_unique("boar");
         add_unique("deer");
         add_unique("stag");
@@ -1242,7 +1267,10 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
         contains_word_icase(text, "tokamak") || contains_word_icase(text, "switch") ||
         contains_word_icase(text, "mechanism") || contains_word_icase(text, "energie") ||
         contains_word_icase(text, "batterie") || contains_word_icase(text, "brennstoff") ||
-        contains_word_icase(text, "reparatur") || contains_word_icase(text, "ofen")) {
+        contains_word_icase(text, "reparatur") || contains_word_icase(text, "ofen") ||
+        contains_icase(text, "电池") || contains_icase(text, "能源") ||
+        contains_icase(text, "核心") || contains_icase(text, "开关") ||
+        contains_icase(text, "线圈")) {
         add_unique("battery");
         add_unique("kuku");
         add_unique("power");
@@ -1259,11 +1287,11 @@ void expand_search_synonyms(std::string_view text, std::vector<std::string>& out
     }
 }
 
-std::string format_drop_summary(const std::vector<std::string>& drop_names, bool german) {
+std::string format_drop_summary(const std::vector<std::string>& drop_names, UiLanguage lang) {
     if (drop_names.empty()) {
         return {};
     }
-    std::string res = german ? "Beute: " : "Drops: ";
+    std::string res = pick_lang_str(lang, "Drops: ", "Beute: ", "掉落: ");
     const size_t lim = (drop_names.size() < 2u) ? drop_names.size() : 2u;
     for (size_t i = 0; i < lim; ++i) {
         if (i > 0) {
@@ -1286,15 +1314,15 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
     std::string_view internal_name,
     std::string_view display_name,
     const std::vector<std::string>& drop_display_names,
-    bool german) {
+    UiLanguage lang) {
     NearbyAllResourcesDecision out{};
     if (has_direct_item) {
         out.matched = true;
         out.kind = NearbyTargetKind::Loot;
-        out.matched_for = german ? "Gegenstand (Boden)" : "Dropped Item";
+        out.matched_for = pick_lang_str(lang, "Dropped Item", "Gegenstand (Boden)", "掉落物品");
         return out;
     }
-    const std::string drop_str = format_drop_summary(drop_display_names, german);
+    const std::string drop_str = format_drop_summary(drop_display_names, lang);
     if (is_gimmick) {
         if (is_housing_gimmick) {
             return out;
@@ -1304,7 +1332,7 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
             contains_word_icase(internal_name, "box_")) {
             out.matched = true;
             out.kind = NearbyTargetKind::Loot;
-            out.matched_for = drop_str.empty() ? (german ? "Truhe" : "Treasure") : drop_str;
+            out.matched_for = drop_str.empty() ? pick_lang_str(lang, "Treasure", "Truhe", "宝箱") : drop_str;
             return out;
         }
         if (!drop_display_names.empty()) {
@@ -1316,13 +1344,13 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
         if (is_puzzle_or_quest_gimmick(internal_name, display_name)) {
             out.matched = true;
             out.kind = NearbyTargetKind::Gatherable;
-            out.matched_for = german ? "Raetsel / Energiequelle" : "Puzzle / Power Source";
+            out.matched_for = pick_lang_str(lang, "Puzzle / Power Source", "Raetsel / Energiequelle", "解谜 / 能源");
             return out;
         }
         if (is_crop_or_gather_resource(internal_name, display_name)) {
             out.matched = true;
             out.kind = NearbyTargetKind::Gatherable;
-            out.matched_for = german ? "Ressource" : "Resource";
+            out.matched_for = pick_lang_str(lang, "Resource", "Ressource", "资源");
             return out;
         }
         return out;
@@ -1333,7 +1361,7 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
     if (wildlife) {
         out.matched = true;
         out.kind = NearbyTargetKind::Wildlife;
-        out.matched_for = drop_str.empty() ? (german ? "Wildtier" : "Wildlife") : drop_str;
+        out.matched_for = drop_str.empty() ? pick_lang_str(lang, "Wildlife", "Wildtier", "野生动物") : drop_str;
         return out;
     }
     if (contains_icase(internal_name, "MON_") && !drop_display_names.empty()) {
@@ -1345,13 +1373,13 @@ NearbyAllResourcesDecision classify_nearby_all_resources(
     if (contains_icase(internal_name, "Unique_")) {
         out.matched = true;
         out.kind = NearbyTargetKind::Npc;
-        out.matched_for = german ? "Einzigartiger NSC" : "Unique NPC";
+        out.matched_for = pick_lang_str(lang, "Unique NPC", "Einzigartiger NSC", "特殊NPC");
         return out;
     }
     if (is_merchant_npc(internal_name, display_name)) {
         out.matched = true;
         out.kind = NearbyTargetKind::Npc;
-        out.matched_for = german ? "Haendler" : "Merchant";
+        out.matched_for = pick_lang_str(lang, "Merchant", "Haendler", "商人");
         return out;
     }
     return out;
