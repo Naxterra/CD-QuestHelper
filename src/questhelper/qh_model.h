@@ -52,6 +52,12 @@ enum class QuestLifecycleStatus : uint8_t {
     Completed = 2,
 };
 
+enum class QuestSortMode : uint8_t {
+    Distance = 0,
+    Name = 1,
+    Recent = 2,
+};
+
 enum class StepStatus : uint8_t {
     Upcoming = 0,
     Active = 1,
@@ -299,7 +305,8 @@ std::vector<size_t> filter_and_sort_quests(
     QuestCategory category_filter,
     bool show_world_encounters,
     bool show_challenges,
-    std::string_view search_query);
+    std::string_view search_query,
+    QuestSortMode sort_mode = QuestSortMode::Recent);
 
 // Case-insensitive UTF-8/ASCII substring match
 bool contains_icase(std::string_view haystack, std::string_view needle) noexcept;

@@ -75,6 +75,7 @@ enum HitKind : int {
     kHitSelectTeleporter = 30,
     kHitPinTeleporter = 31,
     kHitUiScalePreset = 32,
+    kHitSortMode = 33,
 };
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -267,13 +268,14 @@ void QuestOverlay::try_sync_external_config(const QuestHelperConfig& cfg) noexce
     }
 }
 
-void QuestOverlay::try_publish_snapshot(const QuestWorldSnapshot& snapshot) noexcept {
+void QuestOverlay::try_publish_snapshot(QuestWorldSnapshot&& snapshot) noexcept {
     try {
+        auto next_snap = std::make_shared<const QuestWorldSnapshot>(std::move(snapshot));
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (!lock.owns_lock()) {
             return;
         }
-        snapshot_ = snapshot;
+        snapshot_ = std::move(next_snap);
         HWND h = hwnd_.load(std::memory_order_acquire);
         if (h && visible_.load(std::memory_order_acquire)) {
             PostMessageW(h, kMsgRepaint, 0, 0);
@@ -284,11 +286,12 @@ void QuestOverlay::try_publish_snapshot(const QuestWorldSnapshot& snapshot) noex
 
 void QuestOverlay::try_clear_for_unload() noexcept {
     try {
+        auto empty_snap = std::make_shared<const QuestWorldSnapshot>();
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (!lock.owns_lock()) {
             return;
         }
-        snapshot_ = QuestWorldSnapshot{};
+        snapshot_ = std::move(empty_snap);
         pending_pin_cmd_ = PinCommand{};
         HWND h = hwnd_.load(std::memory_order_acquire);
         if (h && visible_.load(std::memory_order_acquire)) {
@@ -363,13 +366,17 @@ bool QuestOverlay::try_trigger_pin_selected_from_hotkey() noexcept {
         if (!lock.owns_lock()) {
             return false;
         }
-        const QuestEntry* target = find_quest_by_key(snapshot_, focus_mission_key_);
+        const auto snap_ptr = snapshot_;
+        if (!snap_ptr) {
+            return false;
+        }
+        const QuestEntry* target = find_quest_by_key(*snap_ptr, focus_mission_key_);
         if (!target) {
             const auto ranked = filter_and_sort_quests(
-                snapshot_.quests, QuestCategory::All, cfg_.show_world_encounters, cfg_.show_challenges, "");
+                snap_ptr->quests, QuestCategory::All, cfg_.show_world_encounters, cfg_.show_challenges, "");
             for (size_t idx : ranked) {
-                if (idx < snapshot_.quests.size() && snapshot_.quests[idx].best_coord.valid) {
-                    target = &snapshot_.quests[idx];
+                if (idx < snap_ptr->quests.size() && snap_ptr->quests[idx].best_coord.valid) {
+                    target = &snap_ptr->quests[idx];
                     break;
                 }
             }
@@ -783,8 +790,24 @@ void QuestOverlay::commit_config_change(const QuestHelperConfig& new_cfg, bool p
 }
 
 void QuestOverlay::refresh_filtered_indices(const QuestHelperConfig& cfg_copy, const QuestWorldSnapshot& snap_copy) {
+    if (cached_filter_snap_ptr_ == &snap_copy &&
+        cached_filter_cat_ == category_filter_ &&
+        cached_filter_sort_ == quest_sort_mode_ &&
+        cached_filter_world_ == cfg_copy.show_world_encounters &&
+        cached_filter_chall_ == cfg_copy.show_challenges &&
+        cached_filter_search_ == quest_search_utf8_) {
+        return;
+    }
+    cached_filter_snap_ptr_ = &snap_copy;
+    cached_filter_cat_ = category_filter_;
+    cached_filter_sort_ = quest_sort_mode_;
+    cached_filter_world_ = cfg_copy.show_world_encounters;
+    cached_filter_chall_ = cfg_copy.show_challenges;
+    cached_filter_search_ = quest_search_utf8_;
+
     filtered_indices_ = filter_and_sort_quests(
-        snap_copy.quests, category_filter_, cfg_copy.show_world_encounters, cfg_copy.show_challenges, quest_search_utf8_);
+        snap_copy.quests, category_filter_, cfg_copy.show_world_encounters, cfg_copy.show_challenges,
+        quest_search_utf8_, quest_sort_mode_);
 
     bool sel_exists = false;
     for (size_t idx : filtered_indices_) {
@@ -829,7 +852,7 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         }
         case WM_TIMER:
-            if (wp == kTimerRefreshId && visible_.load(std::memory_order_acquire)) {
+            if (wp == kTimerRefreshId && visible_.load(std::memory_order_acquire) && capturing_hotkey_idx_ >= 0) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -1104,12 +1127,14 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
     POINT pt{x, y};
 
     QuestHelperConfig cfg_copy{};
-    QuestWorldSnapshot snap_copy{};
+    std::shared_ptr<const QuestWorldSnapshot> snap_ptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cfg_copy = cfg_;
-        snap_copy = snapshot_;
+        snap_ptr = snapshot_;
     }
+    static const QuestWorldSnapshot kEmptySnap{};
+    const QuestWorldSnapshot& snap_copy = snap_ptr ? *snap_ptr : kEmptySnap;
 
     for (auto it = hit_rects_.rbegin(); it != hit_rects_.rend(); ++it) {
         if (!PtInRect(&it->rc, pt)) {
@@ -1342,6 +1367,19 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 }
                 return;
             }
+            case kHitSortMode: {
+                if (quest_sort_mode_ == QuestSortMode::Distance) {
+                    quest_sort_mode_ = QuestSortMode::Name;
+                } else if (quest_sort_mode_ == QuestSortMode::Name) {
+                    quest_sort_mode_ = QuestSortMode::Recent;
+                } else {
+                    quest_sort_mode_ = QuestSortMode::Distance;
+                }
+                list_scroll_ = 0;
+                if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
             case kHitHotkeyRow: {
                 capturing_hotkey_idx_ = it->arg1;
                 capturing_hotkey_.store(true, std::memory_order_release);
@@ -1503,12 +1541,14 @@ void QuestOverlay::paint(HWND hwnd) {
 
     // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
     QuestHelperConfig cfg_copy{};
-    QuestWorldSnapshot snap_copy{};
+    std::shared_ptr<const QuestWorldSnapshot> snap_ptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cfg_copy = cfg_;
-        snap_copy = snapshot_;
+        snap_ptr = snapshot_;
     }
+    static const QuestWorldSnapshot kEmptySnap{};
+    const QuestWorldSnapshot& snap_copy = snap_ptr ? *snap_ptr : kEmptySnap;
     const UiLanguage lang = cfg_copy.language;
     auto tr = [&](const wchar_t* en, const wchar_t* ger, const wchar_t* zh) -> std::wstring {
         switch (lang) {
@@ -1654,15 +1694,31 @@ void QuestOverlay::paint(HWND hwnd) {
         const wchar_t* row2_en[3] = {L"Main", L"Faction", L"Side"};
         const wchar_t* row2_de[3] = {L"Haupt", L"Fraktion", L"Neben"};
         const wchar_t* row2_zh[3] = {L"主线", L"阵营", L"支线"};
+        const int row2_w[3] = {74, 84, 72};
         cx = left_x;
         for (int c = 0; c < 3; ++c) {
-            const int cw = 111;
+            const int cw = row2_w[c];
             RECT crc{cx, body_y + 26, cx + cw, body_y + 48};
             const bool sel = (category_filter_ == row2_vals[c]);
             draw_round_box(hdc, crc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
             draw_text_line(hdc, font_small_, crc, tr(row2_en[c], row2_de[c], row2_zh[c]), sel ? kColText : kColMuted, DT_CENTER);
             add_hit(crc, kHitCategory, static_cast<int>(row2_vals[c]));
-            cx += cw + 6;
+            cx += cw + 5;
+        }
+        // Sort cycle pill (Dist / Name / Recent) aligned cleanly on Row 2
+        {
+            RECT src_rc{cx, body_y + 26, left_x + kLeftPaneWidth, body_y + 48};
+            std::wstring sort_lbl;
+            if (quest_sort_mode_ == QuestSortMode::Distance) {
+                sort_lbl = tr(L"Sort: Dist", L"Sort: Entf.", L"排序: 距离");
+            } else if (quest_sort_mode_ == QuestSortMode::Name) {
+                sort_lbl = tr(L"Sort: Name", L"Sort: Name", L"排序: 名称");
+            } else {
+                sort_lbl = tr(L"Sort: Recent", L"Sort: Neu", L"排序: 最新");
+            }
+            draw_round_box(hdc, src_rc, kColBtn, kColGold, 4);
+            draw_text_line(hdc, font_small_, src_rc, sort_lbl, kColGold, DT_CENTER);
+            add_hit(src_rc, kHitSortMode);
         }
 
         // Search input box

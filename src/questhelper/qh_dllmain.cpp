@@ -259,14 +259,14 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
     const bool just_opened = overlay_open && !g_was_overlay_open;
     g_was_overlay_open = overlay_open;
     if (overlay_open) {
-        if (force_refresh || just_opened || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= 1000u) {
+        if (force_refresh || just_opened || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= 2500u) {
             g_last_snapshot_ms = now_ms;
             g_last_bg_map_sync_ms = now_ms;
             g_overlay.try_get_scan_focus(g_last_focus_key, g_last_nearby_query);
 
             nax::qh::QuestWorldSnapshot snap{};
             if (g_bridge.capture_quest_snapshot(g_cfg, now_ms, g_last_focus_key, g_last_nearby_query, snap)) {
-                g_overlay.try_publish_snapshot(snap);
+                g_overlay.try_publish_snapshot(std::move(snap));
             }
         }
     } else if (force_refresh || g_last_bg_map_sync_ms == 0 || (now_ms - g_last_bg_map_sync_ms) >= 5000u) {

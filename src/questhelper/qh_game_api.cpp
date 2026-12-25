@@ -1207,7 +1207,9 @@ bool seh_read_quest_title_loc(const InfoMgrView& quests, uint16_t quest_idx,
         return false;
     }
     __try {
-        out_loc_title = *reinterpret_cast<const uint8_t* const*>(qip + 0x48);
+        // Verified live on v1.0.0.4090 (Quest_BloodCoronation_PlaceOutOfLight = "Demeniss Bound",
+        // Quest_SplitHorn_Boss_ThiefCave = "Hernand in Chaos"): QuestStaticInfo localized title is at +0x50.
+        out_loc_title = *reinterpret_cast<const uint8_t* const*>(qip + 0x50);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -6184,7 +6186,9 @@ bool QuestGameBridge::capture_quest_snapshot(
             }
         }
 
-        if (!landmark_cache_.empty()) {
+        // Only run approximate landmark text matching for active journal quests; skipping 1,100+ unaccepted
+        // world stubs and completed quests eliminates >95% of per-refresh CPU cost on the simulation thread.
+        if (qe.is_active_journal_quest && !landmark_cache_.empty()) {
             for (auto& st : qe.steps) {
                 if (!st.coord.valid) {
                     match_dynamic_quest_landmark(

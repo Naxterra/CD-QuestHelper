@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -32,7 +33,7 @@ public:
 
     // Non-blocking sync from simulation thread
     void try_sync_external_config(const QuestHelperConfig& cfg) noexcept;
-    void try_publish_snapshot(const QuestWorldSnapshot& snapshot) noexcept;
+    void try_publish_snapshot(QuestWorldSnapshot&& snapshot) noexcept;
     void try_clear_for_unload() noexcept;
 
     // Non-blocking polling from simulation thread
@@ -95,7 +96,7 @@ private:
 
     mutable std::mutex mutex_;
     QuestHelperConfig cfg_{};
-    QuestWorldSnapshot snapshot_{};
+    std::shared_ptr<const QuestWorldSnapshot> snapshot_ = std::make_shared<QuestWorldSnapshot>();
     FILETIME last_saved_mtime_{};
     PinCommand pending_pin_cmd_{};
     uint32_t focus_mission_key_ = 0;
@@ -104,6 +105,13 @@ private:
     // UI-thread-only state
     int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Settings
     QuestCategory category_filter_ = QuestCategory::All;
+    QuestSortMode quest_sort_mode_ = QuestSortMode::Distance;
+    const QuestWorldSnapshot* cached_filter_snap_ptr_ = nullptr;
+    QuestCategory cached_filter_cat_ = QuestCategory::All;
+    QuestSortMode cached_filter_sort_ = QuestSortMode::Distance;
+    bool cached_filter_world_ = false;
+    bool cached_filter_chall_ = false;
+    std::string cached_filter_search_;
     std::string quest_search_utf8_;
     std::string nearby_search_utf8_;
     WorldRegion memory_region_filter_ = WorldRegion::All;

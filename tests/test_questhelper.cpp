@@ -1381,6 +1381,47 @@ void filter_and_sort_separates_available_completed_and_active_quests_and_prefers
     CHECK(done_ids.size() == 1 && list[done_ids[0]].mission_key == 30);
 }
 
+void main_quest_classification_and_sort_modes_distance_name_recent_work() {
+    using namespace nax::qh;
+
+    // Chapter story arcs (e.g. Demeniss Bound / Hernand in Chaos) classify as Main.
+    CHECK(classify_quest_category("Mission_PlaceOutOfLight_01", "Quest_BloodCoronation_PlaceOutOfLight", 1) == QuestCategory::Main);
+    CHECK(classify_quest_category("Mission_ThiefCave_01", "Quest_SplitHorn_Boss_ThiefCave", 1) == QuestCategory::Main);
+    CHECK(classify_quest_category("Graymane_BaseCamp_Pailune_Start", "Quest_Graymane_BaseCamp_Pailune", 1) == QuestCategory::Main);
+
+    QuestEntry q1{};
+    q1.mission_key = 101;
+    q1.title = "Zebra Quest";
+    q1.category = QuestCategory::Main;
+    q1.lifecycle = QuestLifecycleStatus::NotStarted;
+    q1.is_available_quest = true;
+    q1.accept_timestamp = 10;
+    q1.best_coord = ObjectiveCoord{true, 100.0f, 0.0f, 100.0f, 0.0f, CoordSource::StageStatic, ""};
+    q1.distance_m = 50.0f;
+
+    QuestEntry q2{};
+    q2.mission_key = 102;
+    q2.title = "Alpha Quest";
+    q2.category = QuestCategory::Main;
+    q2.lifecycle = QuestLifecycleStatus::InProgress;
+    q2.is_active_journal_quest = true;
+    q2.accept_timestamp = 200;
+    q2.best_coord = ObjectiveCoord{true, 500.0f, 0.0f, 500.0f, 0.0f, CoordSource::StageStatic, ""};
+    q2.distance_m = 400.0f;
+
+    std::vector<QuestEntry> qs = {q1, q2};
+
+    // Main tab includes both active journal quests and unlocked Available Main quests.
+    const auto by_dist = filter_and_sort_quests(qs, QuestCategory::Main, false, false, "", QuestSortMode::Distance);
+    CHECK(by_dist.size() == 2 && qs[by_dist[0]].mission_key == 101 && qs[by_dist[1]].mission_key == 102);
+
+    const auto by_name = filter_and_sort_quests(qs, QuestCategory::Main, false, false, "", QuestSortMode::Name);
+    CHECK(by_name.size() == 2 && qs[by_name[0]].mission_key == 102 && qs[by_name[1]].mission_key == 101);
+
+    const auto by_recent = filter_and_sort_quests(qs, QuestCategory::Main, false, false, "", QuestSortMode::Recent);
+    CHECK(by_recent.size() == 2 && qs[by_recent[0]].mission_key == 102 && qs[by_recent[1]].mission_key == 101);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1435,6 +1476,7 @@ int main(int argc, char** argv) {
     run_test("quest_map_icon_decision_uses_distinct_icons_rejects_approximate_coords_and_honors_toggles", quest_map_icon_decision_uses_distinct_icons_rejects_approximate_coords_and_honors_toggles);
     run_test("config_quest_map_toggles_default_and_round_trip", config_quest_map_toggles_default_and_round_trip);
     run_test("filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords", filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords);
+    run_test("main_quest_classification_and_sort_modes_distance_name_recent_work", main_quest_classification_and_sort_modes_distance_name_recent_work);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

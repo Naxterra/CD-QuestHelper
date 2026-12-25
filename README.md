@@ -19,8 +19,8 @@
 ## Installation
 
 1. Extract the archive into your Crimson Desert root folder so that `NaxQuestHelper.asi` and `NaxQuestHelper.ini` are placed inside `bin64\` next to `CrimsonDesert.exe`.
-2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.4.0.zip`).
-3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.4.0-ASI-Only.zip`) and keep your existing `winmm.dll`.
+2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.4.1.zip`).
+3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.4.1-ASI-Only.zip`) and keep your existing `winmm.dll`.
 4. Launch Crimson Desert normally through Steam and press **F6** once you are in the world.
 
 ## Default Hotkeys
@@ -84,8 +84,8 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 ## Installation (Deutsch)
 
 1. Entpacke das Archiv in deinen Crimson-Desert-Hauptordner, sodass `NaxQuestHelper.asi` und `NaxQuestHelper.ini` im Ordner `bin64\` neben `CrimsonDesert.exe` liegen.
-2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.4.0.zip`) herunter.
-3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.4.0-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
+2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.4.1.zip`) herunter.
+3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.4.1-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
 4. Starte Crimson Desert wie gewohnt über Steam und drücke im Spiel **F6**.
 
 ## Standard-Tastenkürzel

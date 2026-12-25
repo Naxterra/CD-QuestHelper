@@ -141,6 +141,11 @@ QuestCategory classify_quest_category(
         contains_icase(mission_internal, "MeetAlustain") ||
         contains_icase(parent_quest_internal, "MeetAlustain") ||
         contains_icase(parent_quest_internal, "Intro") ||
+        contains_icase(parent_quest_internal, "Quest_BloodCoronation_") ||
+        contains_icase(parent_quest_internal, "Quest_SplitHorn_") ||
+        contains_icase(parent_quest_internal, "Quest_Graymane_") ||
+        contains_icase(parent_quest_internal, "Quest_BlackBear_") ||
+        contains_icase(parent_quest_internal, "Quest_Kliff_") ||
         mission_group_flag == 0u) {
         return QuestCategory::Main;
     }
@@ -233,7 +238,8 @@ std::vector<size_t> filter_and_sort_quests(
     QuestCategory category_filter,
     bool show_world_encounters,
     bool show_challenges,
-    std::string_view search_query) {
+    std::string_view search_query,
+    QuestSortMode sort_mode) {
 
     std::vector<size_t> out;
     out.reserve(quests.size());
@@ -268,11 +274,13 @@ std::vector<size_t> filter_and_sort_quests(
                 continue;
             }
         } else {
-            // Active/Main/Faction/Side tabs show ONLY accepted active journal quests unless show_world_encounters is on.
+            // Active tab shows accepted journal quests unless show_world_encounters is on;
+            // Main/Faction/Side tabs also include unlocked Available quests (e.g. 0/10 newly unlocked chapters).
             if (q.lifecycle == QuestLifecycleStatus::Completed) {
                 continue;
             }
-            if (!show_world_encounters && !q.is_active_journal_quest) {
+            const bool allow_avail = (category_filter != QuestCategory::All) && q.is_available_quest;
+            if (!show_world_encounters && !q.is_active_journal_quest && !allow_avail) {
                 continue;
             }
             if (!show_challenges && q.category == QuestCategory::Challenge) {
@@ -311,17 +319,37 @@ std::vector<size_t> filter_and_sort_quests(
         out.push_back(i);
     }
 
+    auto title_less_icase = [](std::string_view a, std::string_view b) noexcept -> bool {
+        const size_t n = std::min(a.size(), b.size());
+        for (size_t i = 0; i < n; ++i) {
+            const char ca = lower_ascii(a[i]);
+            const char cb = lower_ascii(b[i]);
+            if (ca != cb) {
+                return ca < cb;
+            }
+        }
+        return a.size() < b.size();
+    };
+
     const bool sort_by_distance_first =
-        (category_filter == QuestCategory::World ||
-         category_filter == QuestCategory::Available ||
-         category_filter == QuestCategory::Completed);
+        (sort_mode == QuestSortMode::Distance) ||
+        (sort_mode == QuestSortMode::Recent &&
+         (category_filter == QuestCategory::World ||
+          category_filter == QuestCategory::Available ||
+          category_filter == QuestCategory::Completed));
 
     std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
         const auto& a = quests[a_idx];
         const auto& b = quests[b_idx];
 
-        // Accepted active journal quests ALWAYS rank strictly ahead of unaccepted world encounters.
-        if (a.is_active_journal_quest != b.is_active_journal_quest) {
+        if (sort_mode == QuestSortMode::Name) {
+            if (title_less_icase(a.title, b.title)) return true;
+            if (title_less_icase(b.title, a.title)) return false;
+            return a.mission_key < b.mission_key;
+        }
+
+        // Accepted active journal quests rank ahead of unaccepted world encounters in Recent mode.
+        if (sort_mode == QuestSortMode::Recent && a.is_active_journal_quest != b.is_active_journal_quest) {
             return a.is_active_journal_quest;
         }
         if (!sort_by_distance_first && a.is_active_journal_quest && a.accept_timestamp != b.accept_timestamp) {
@@ -347,9 +375,8 @@ std::vector<size_t> filter_and_sort_quests(
         if (a.accept_timestamp != b.accept_timestamp) {
             return a.accept_timestamp > b.accept_timestamp;
         }
-        if (a.title != b.title) {
-            return a.title < b.title;
-        }
+        if (title_less_icase(a.title, b.title)) return true;
+        if (title_less_icase(b.title, a.title)) return false;
         return a.mission_key < b.mission_key;
     });
 
