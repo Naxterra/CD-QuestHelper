@@ -1307,6 +1307,12 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     case 6: cfg_copy.hide_learned_memories_on_map = !cfg_copy.hide_learned_memories_on_map; break;
                     case 7: cfg_copy.reveal_teleporters_on_map = !cfg_copy.reveal_teleporters_on_map; break;
                     case 8: cfg_copy.show_minimap_icons_on_world_map = !cfg_copy.show_minimap_icons_on_world_map; break;
+                    case 9: cfg_copy.show_quests_on_map = !cfg_copy.show_quests_on_map; break;
+                    case 10: cfg_copy.map_show_not_started_quests = !cfg_copy.map_show_not_started_quests; break;
+                    case 11: cfg_copy.map_show_in_progress_quests = !cfg_copy.map_show_in_progress_quests; break;
+                    case 12: cfg_copy.map_show_completed_quests = !cfg_copy.map_show_completed_quests; break;
+                    case 13: cfg_copy.map_quests_nearby_only = !cfg_copy.map_quests_nearby_only; break;
+                    case 14: cfg_copy.map_show_challenge_quests = !cfg_copy.map_show_challenge_quests; break;
                     default: break;
                 }
                 commit_config_change(cfg_copy, true);
@@ -1615,33 +1621,52 @@ void QuestOverlay::paint(HWND hwnd) {
     if (active_tab_ == 0) {
         refresh_filtered_indices(cfg_copy, snap_copy);
 
-        // Filter row on top of left pane: Active (default: accepted journal quests only), Main, Faction, Side, World.
+        // Filter rows on top of left pane:
+        // Row 1: Active, Available (unlocked not-started), Done (completed), World (world triggers)
+        // Row 2: Main, Faction, Side
         const int left_x = kPad;
-        const QuestCategory cat_vals[5] = {
-            QuestCategory::All, QuestCategory::Main, QuestCategory::Faction, QuestCategory::Side, QuestCategory::World
+        const QuestCategory row1_vals[4] = {
+            QuestCategory::All, QuestCategory::Available, QuestCategory::Completed, QuestCategory::World
         };
-        const wchar_t* cat_en[5] = {
-            cfg_copy.show_world_encounters ? L"All" : L"Active", L"Main", L"Faction", L"Side", L"World"
+        const wchar_t* row1_en[4] = {
+            cfg_copy.show_world_encounters ? L"All" : L"Active", L"Available", L"Done", L"World"
         };
-        const wchar_t* cat_de[5] = {
-            cfg_copy.show_world_encounters ? L"Alle" : L"Aktiv", L"Haupt", L"Frakt.", L"Neben", L"Welt"
+        const wchar_t* row1_de[4] = {
+            cfg_copy.show_world_encounters ? L"Alle" : L"Aktiv", L"Offen", L"Erledigt", L"Welt"
         };
-        const wchar_t* cat_zh[5] = {
-            cfg_copy.show_world_encounters ? L"全部" : L"进行中", L"主线", L"阵营", L"支线", L"世界"
+        const wchar_t* row1_zh[4] = {
+            cfg_copy.show_world_encounters ? L"全部" : L"进行中", L"可接", L"已完成", L"世界"
         };
         int cx = left_x;
-        for (int c = 0; c < 5; ++c) {
-            const int cw = (c == 2 || c == 4) ? 68 : 60;
-            RECT crc{cx, body_y, cx + cw, body_y + 24};
-            const bool sel = (category_filter_ == cat_vals[c]);
+        for (int c = 0; c < 4; ++c) {
+            const int cw = 82;
+            RECT crc{cx, body_y, cx + cw, body_y + 22};
+            const bool sel = (category_filter_ == row1_vals[c]);
             draw_round_box(hdc, crc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
-            draw_text_line(hdc, font_small_, crc, tr(cat_en[c], cat_de[c], cat_zh[c]), sel ? kColText : kColMuted, DT_CENTER);
-            add_hit(crc, kHitCategory, static_cast<int>(cat_vals[c]));
+            draw_text_line(hdc, font_small_, crc, tr(row1_en[c], row1_de[c], row1_zh[c]), sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(crc, kHitCategory, static_cast<int>(row1_vals[c]));
             cx += cw + 5;
         }
 
+        const QuestCategory row2_vals[3] = {
+            QuestCategory::Main, QuestCategory::Faction, QuestCategory::Side
+        };
+        const wchar_t* row2_en[3] = {L"Main", L"Faction", L"Side"};
+        const wchar_t* row2_de[3] = {L"Haupt", L"Fraktion", L"Neben"};
+        const wchar_t* row2_zh[3] = {L"主线", L"阵营", L"支线"};
+        cx = left_x;
+        for (int c = 0; c < 3; ++c) {
+            const int cw = 111;
+            RECT crc{cx, body_y + 26, cx + cw, body_y + 48};
+            const bool sel = (category_filter_ == row2_vals[c]);
+            draw_round_box(hdc, crc, sel ? kColBtnAccent : kColPanel, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, crc, tr(row2_en[c], row2_de[c], row2_zh[c]), sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(crc, kHitCategory, static_cast<int>(row2_vals[c]));
+            cx += cw + 6;
+        }
+
         // Search input box
-        const int search_y = body_y + 30;
+        const int search_y = body_y + 54;
         RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = quest_search_utf8_.empty()
@@ -1687,14 +1712,16 @@ void QuestOverlay::paint(HWND hwnd) {
                 draw_text_line(hdc, font_bold_, RECT{row_rc.left + 8, row_rc.top + 4, row_rc.right - 108, row_rc.top + 24},
                     utf8_to_wide(q.title), kColText);
 
-                // Distance + compass + elevation badge
+                // Distance + compass + elevation badge (prefix '~' for approximate LandmarkFallback coords)
                 if (q.best_coord.valid && q.distance_m >= 0.0f) {
+                    const bool is_exact = is_exact_coord_source(q.best_coord.source);
                     const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
                         ? format_elevation_delta(snap_copy.player_y, q.best_coord.y)
                         : std::string{};
-                    std::wstring dtxt = utf8_to_wide(format_distance(q.distance_m) + " " + q.compass_dir + elev);
+                    std::wstring dtxt = utf8_to_wide((is_exact ? "" : "~") + format_distance(q.distance_m) + " " + q.compass_dir + elev);
+                    const COLORREF dcol = !is_exact ? kColMuted : (q.best_coord_is_upcoming ? kColBlue : kColGold);
                     draw_text_line(hdc, font_small_, RECT{row_rc.right - 106, row_rc.top + 4, row_rc.right - 8, row_rc.top + 24},
-                        dtxt, q.best_coord_is_upcoming ? kColBlue : kColGold, DT_RIGHT);
+                        dtxt, dcol, DT_RIGHT);
                 }
 
                 // Current active step text
@@ -2697,11 +2724,11 @@ void QuestOverlay::paint(HWND hwnd) {
             col_x += 50;
         }
 
-        // Right card: Hotkeys
-        int hy = right_card.top + 14;
-        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
+        // Right card: Hotkeys, UI Scale, and World Map Quest Location Toggles
+        int hy = right_card.top + 10;
+        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 20},
             tr(L"Hotkeys (Click to Rebind)", L"Tastenkuerzel (Klicken zum Aendern)", L"快捷键（点击重新绑定）"), kColText);
-        hy += 30;
+        hy += 22;
 
         struct HkDef { int id; const wchar_t* en; const wchar_t* de; const wchar_t* zh; uint32_t vk; };
         HkDef hks[4] = {
@@ -2711,12 +2738,12 @@ void QuestOverlay::paint(HWND hwnd) {
             {3, L"Clear Active Mod Pin", L"Aktiven Mod-Pin loeschen", L"清除当前模组标记", cfg_copy.hotkey_clear_pin},
         };
         for (const auto& hk : hks) {
-            RECT hrc{right_card.left + 14, hy, right_card.right - 14, hy + 40};
+            RECT hrc{right_card.left + 14, hy, right_card.right - 14, hy + 30};
             const bool cap = (capturing_hotkey_idx_ == hk.id);
             draw_round_box(hdc, hrc, cap ? kColCardSel : kColCard, cap ? kColGold : kColBorder, 5);
-            draw_text_line(hdc, font_body_, RECT{hrc.left + 12, hrc.top, hrc.right - 126, hrc.bottom},
+            draw_text_line(hdc, font_small_, RECT{hrc.left + 12, hrc.top, hrc.right - 126, hrc.bottom},
                 tr(hk.en, hk.de, hk.zh), kColText);
-            RECT kbox{hrc.right - 118, hrc.top + 7, hrc.right - 10, hrc.bottom - 7};
+            RECT kbox{hrc.right - 118, hrc.top + 4, hrc.right - 10, hrc.bottom - 4};
             draw_round_box(hdc, kbox, cap ? kColBtnAccent : kColInputBg, cap ? kColGold : kColBorder, 4);
             const uint32_t live_mods = cap ? nax::hk::current_sync_modifiers() : 0u;
             std::wstring kval = cap
@@ -2726,33 +2753,60 @@ void QuestOverlay::paint(HWND hwnd) {
                 : hotkey_name_w(hk.vk);
             draw_text_line(hdc, font_bold_, kbox, kval, cap ? kColGold : kColText, DT_CENTER);
             add_hit(hrc, kHitHotkeyRow, hk.id);
-            hy += 48;
+            hy += 34;
         }
 
-        hy += 6;
+        hy += 4;
         const std::wstring scale_hdr = tr(L"UI & Font Scale (", L"UI- & Schriftgroesse (", L"界面与字体缩放 (") +
                                        std::to_wstring(cfg_copy.ui_scale_percent) + L"%)";
-        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 22},
+        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 20},
             scale_hdr, kColText);
-        hy += 26;
+        hy += 22;
 
         static constexpr uint16_t kScalePresets[6] = {100, 115, 125, 150, 175, 200};
         static constexpr const wchar_t* kScaleLabels[6] = {L"100%", L"115%", L"125%", L"150%", L"175%", L"200%"};
         int sx = right_card.left + 14;
         for (int i = 0; i < 6; ++i) {
-            RECT src{sx, hy, sx + 66, hy + 28};
+            RECT src{sx, hy, sx + 66, hy + 24};
             const bool sel = (cfg_copy.ui_scale_percent == kScalePresets[i]);
             draw_round_box(hdc, src, sel ? kColBtnAccent : kColCard, sel ? kColGold : kColBorder, 5);
             draw_text_line(hdc, font_small_, src, kScaleLabels[i], sel ? kColText : kColMuted, DT_CENTER);
             add_hit(src, kHitUiScalePreset, i);
             sx += 73;
         }
-        hy += 38;
+        hy += 32;
 
-        draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 86},
-            tr(L"Tip: Press Escape to cancel rebinding. Press Delete or Backspace to unbind optional hotkeys. Mouse 3, 4, and 5 are supported. Settings save atomically to NaxQuestHelper.ini.",
-               L"Tipp: Escape bricht das Belegen ab. Entf oder Ruecktaste loescht optionale Tasten. Maus 3, 4 und 5 werden unterstuetzt. Aenderungen werden atomar in NaxQuestHelper.ini gespeichert.",
-               L"提示：按 Esc 取消绑定，按 Delete 或 Backspace 清除可选快捷键。支持鼠标侧键（中键/侧键4/5），设置会自动原子保存到 NaxQuestHelper.ini。"),
+        draw_text_line(hdc, font_section_, RECT{right_card.left + 14, hy, right_card.right - 14, hy + 20},
+            tr(L"World Map Quest Locations (Exact Coords)", L"Weltkarte: Quest-Orte (Exakte Koordinaten)", L"世界地图任务位置（精确坐标）"), kColText);
+        hy += 22;
+
+        ToggleDef quest_map_toggles[6] = {
+            {9,  L"Show Quest Locations on World Map", L"Quest-Orte auf Weltkarte anzeigen", L"在世界地图显示任务位置", cfg_copy.show_quests_on_map},
+            {10, L"Not Started / Available Quests (!)", L"Nicht gestartete / Offene Quests (!)", L"未开始 / 可接取任务 (!)", cfg_copy.map_show_not_started_quests},
+            {11, L"In-Progress Quests (Target Icon)", L"Quests in Arbeit (Ziel-Symbol)", L"进行中任务（目标图标）", cfg_copy.map_show_in_progress_quests},
+            {12, L"Completed Quests (Checkmark Icon)", L"Abgeschlossene Quests (Haken-Symbol)", L"已完成任务（勾选图标）", cfg_copy.map_show_completed_quests},
+            {13, L"Nearby Quests Only (Use Scan Radius)", L"Nur nahe Quests (Scan-Radius nutzen)", L"仅显示附近任务（使用扫描半径）", cfg_copy.map_quests_nearby_only},
+            {14, L"Include Challenges on World Map", L"Herausforderungen auf Weltkarte", L"在世界地图包含世界挑战", cfg_copy.map_show_challenge_quests},
+        };
+        for (const auto& qt : quest_map_toggles) {
+            RECT qrc{right_card.left + 14, hy, right_card.right - 14, hy + 24};
+            draw_round_box(hdc, qrc, kColCard, kColBorder, 5);
+            draw_text_line(hdc, font_small_, RECT{qrc.left + 12, qrc.top, qrc.right - 66, qrc.bottom},
+                tr(qt.en, qt.de, qt.zh), cfg_copy.show_quests_on_map || qt.id == 9 ? kColText : kColDim);
+            RECT qpill{qrc.right - 54, qrc.top + 3, qrc.right - 10, qrc.bottom - 3};
+            draw_round_box(hdc, qpill, qt.val ? kColGreen : kColBtn, kColBorder, 8);
+            draw_text_line(hdc, font_small_, qpill,
+                qt.val ? tr(L"ON", L"ON", L"开") : tr(L"OFF", L"OFF", L"关"),
+                qt.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
+            add_hit(qrc, kHitToggleSetting, qt.id);
+            hy += 27;
+        }
+
+        hy += 6;
+        draw_text_wrapped(hdc, font_small_, RECT{right_card.left + 14, hy, right_card.right - 14, right_card.bottom - 8},
+            tr(L"Tip: Esc cancels rebind, Del unbinds optional hotkeys. Mouse 3/4/5 supported. Settings save atomically to NaxQuestHelper.ini.",
+               L"Tipp: Esc bricht ab, Entf loescht optionale Tasten. Maus 3/4/5 unterstuetzt. Aenderungen speichern atomar in NaxQuestHelper.ini.",
+               L"提示：Esc 取消，Del 清除可选键，支持鼠标侧键。设置自动原子保存到 NaxQuestHelper.ini。"),
             kColMuted);
     }
 

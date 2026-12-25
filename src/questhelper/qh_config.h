@@ -6,8 +6,8 @@
 
 namespace nax::qh {
 
-inline constexpr const char* kQuestHelperVersionA = "v1.3.11";
-inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.3.11";
+inline constexpr const char* kQuestHelperVersionA = "v1.4.0";
+inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.4.0";
 
 enum class UiLanguage : uint8_t {
     English = 0,
@@ -45,6 +45,12 @@ struct QuestHelperConfig {
     bool hide_learned_memories_on_map = true;  // Hide learned Visione Memory Fragment icons on vanilla World Map & Minimap
     bool reveal_teleporters_on_map = true;     // Show all 294 Abyss Nexus pads on World Map & Minimap: Enabled = Blue, Missing = Grey/Disabled
     bool show_minimap_icons_on_world_map = true; // Mirror Minimap-only icons (drops, lootable bodies, NPC interactions, Abyss chests) onto World Map with hover tooltips
+    bool show_quests_on_map = true;            // Show exact quest locations on World Map with status-specific icons and hover tooltips
+    bool map_show_not_started_quests = true;   // Show available / not-started quests (!) on World Map
+    bool map_show_in_progress_quests = true;   // Show in-progress quests on World Map
+    bool map_show_completed_quests = false;    // Show completed quests (checkmark) on World Map
+    bool map_quests_nearby_only = false;       // Restrict World Map quest icons to within ResourceScanRadiusMeters of the player
+    bool map_show_challenge_quests = false;    // Include Challenges / Mini-Games on World Map quest layer
     bool pin_use_trace_waypoint = true;  // true = native trace/compass pin, false = standard map pin
     uint8_t pin_icon_type = 0;           // 0..13 for standard map pin (forced to 0 for trace waypoint)
     uint8_t pin_color_index = 0;         // 0..14 native color index

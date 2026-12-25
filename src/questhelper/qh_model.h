@@ -42,6 +42,14 @@ enum class QuestCategory : uint8_t {
     Side = 3,
     Challenge = 4,
     World = 5,
+    Available = 6,
+    Completed = 7,
+};
+
+enum class QuestLifecycleStatus : uint8_t {
+    NotStarted = 0,
+    InProgress = 1,
+    Completed = 2,
 };
 
 enum class StepStatus : uint8_t {
@@ -97,8 +105,10 @@ struct QuestEntry {
     std::string description;
     std::string parent_quest_title;
     QuestCategory category = QuestCategory::Side;
+    QuestLifecycleStatus lifecycle = QuestLifecycleStatus::InProgress;
     uint64_t accept_timestamp = 0;
     bool is_active_journal_quest = false;
+    bool is_available_quest = false; // Unlocked 0x0101 / 0x0201 quest ready to accept from quest giver
     bool has_active_sub = false;
     int32_t active_step_index = -1;
 
@@ -240,7 +250,46 @@ QuestCategory classify_quest_category(
     std::string_view parent_quest_internal,
     uint8_t mission_group_flag = 0xFFu) noexcept;
 bool is_coord_nonzero(float x, float y, float z) noexcept;
+bool is_exact_coord_source(CoordSource src) noexcept;
 void resolve_best_objective(QuestEntry& entry, float player_x, float player_z);
+
+// Verified native UIMapTextureInfoManager IDs for World Map quest status markers.
+inline constexpr uint16_t kTexQuestNotStarted = 0x014Cu; // MapSignExclamation (!)
+inline constexpr uint16_t kTexQuestInProgress = 0x01E2u; // Area_MissionTarget (target icon)
+inline constexpr uint16_t kTexQuestCompleted = 0x000Bu;  // Actor_StageTargetChecked (checkmark)
+inline constexpr uint32_t kQuestMapIconSceneSentinel = 0x5148514Du; // 'QHQM' non-colliding scene_idx for mod-placed quest icons
+
+struct QuestMapIconDecision {
+    bool should_show = false;
+    uint16_t texture_id = 0xFFFFu;
+    const char* fallback_template = nullptr;
+};
+
+QuestMapIconDecision decide_quest_map_icon(
+    QuestLifecycleStatus status,
+    QuestCategory category,
+    bool is_exact_coord,
+    bool show_quests_on_map,
+    bool show_not_started,
+    bool show_in_progress,
+    bool show_completed,
+    bool show_challenges,
+    bool nearby_only,
+    float distance_m,
+    float nearby_radius_m) noexcept;
+
+const char* quest_lifecycle_display_name(QuestLifecycleStatus status, UiLanguage lang) noexcept;
+const char* quest_category_display_name(QuestCategory category, UiLanguage lang) noexcept;
+std::string build_quest_map_tooltip_description(
+    QuestLifecycleStatus status,
+    QuestCategory category,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z);
 
 // Filter and sort quests for UI display (returns indices into `quests`).
 // By default (`show_world_encounters == false`), only accepted in-journal quests (`is_active_journal_quest`)

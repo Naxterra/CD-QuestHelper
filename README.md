@@ -4,7 +4,8 @@
 
 ## Features
 
-- **Active Quests First (F6, English, German & Simplified Chinese):** Press **F6** in-game to open the Dark-Mode overlay and switch between English, German, and Simplified Chinese (中文) at any time. The default **Active** view (and the **Main**, **Faction**, and **Side** filters) shows only quests currently in your Quest Journal so you are never buried under unaccepted world triggers. Use the **World** filter whenever you want to browse nearby unaccepted world encounters by distance.
+- **Active, Available & Completed Quests (F6, English, German & Simplified Chinese):** Press **F6** in-game to open the Dark-Mode overlay and switch between English, German, and Simplified Chinese (中文) at any time. The default **Active** view shows your current Quest Journal, the **Available** filter lists all unlocked unaccepted side quests (including Residents' Tales, Merchant Stories, Tales from the Corners, and Tales After) sorted by distance, **Done** shows completed quests, and **World** browses unaccepted world triggers.
+- **Exact Quest Locations on the World Map with Distinct Status Icons & Toggles:** Displays exact quest locations directly on the World Map with native hover tooltips (title, status, category, distance, compass direction, and height difference) using distinct icons for **Not Started / Available** (`!`), **In-Progress** (target icon), and **Completed** (checkmark). Toggle each status, **Nearby Quests Only** (using your scan radius), and **Challenges** live in Settings (`ShowQuestsOnMap`, `MapShowNotStartedQuests`, `MapShowInProgressQuests`, `MapShowCompletedQuests`, `MapQuestsNearbyOnly`, `MapShowChallengeQuests`). Approximate town-center landmark fallbacks are never drawn as World Map icons and are prefixed with `~` in the overlay so pins never mislead you.
 - **Minimap Icons on the World Map with Hover Tooltips:** Shows helpful Minimap-only icons directly on the main World Map, including dropped items, books and notes, NPC interaction markers, lootable corpses, ocean drop crates, treasure chests, Abyss treasure chests, wandering merchants, and quest or puzzle gimmicks such as power sources, batteries, switches, Tesla coils, and cores (`ShowMinimapIconsOnWorldMap=1` by default, toggleable live in Settings). Hovering any mirrored or puzzle icon opens Crimson Desert's own tooltip card with the item, NPC, or gimmick name plus its category, distance, compass direction, and height difference. Moving NPCs stay updated automatically and icons disappear cleanly as soon as you loot or leave them.
 - **Visione Memory Fragment Tracker (Memories tab) & Map Cleanup:** Lists all Visione Memory Fragments with region filters (Hernand, Pailune, Demeniss, Delesyia, Desert, Abyss, Archive), search, distance, compass direction, height indicators, and one-click map pinning. Defaults to **Unlearned Only** and automatically hides already-learned Memory Fragment icons on both the World Map and Minimap (`HideLearnedMemoriesOnMap=1`, toggleable live in Settings).
 - **Regional Bounty Tracker (Bounties tab):** Lists all 55 regional land Bounties across Hernand, Pailune, Demeniss, Delesyia, and Tommaso with live **ACTIVE**, **AVAILABLE**, and **COMPLETED** status, region filters, bounty clues, exact outlaw locations, Constabulary/Jail turn-in locations, and one-click **Pin Outlaw Location** and **Pin Turn-In Jail** buttons.
@@ -18,8 +19,8 @@
 ## Installation
 
 1. Extract the archive into your Crimson Desert root folder so that `NaxQuestHelper.asi` and `NaxQuestHelper.ini` are placed inside `bin64\` next to `CrimsonDesert.exe`.
-2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.3.11.zip`).
-3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.3.11-ASI-Only.zip`) and keep your existing `winmm.dll`.
+2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.4.0.zip`).
+3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.4.0-ASI-Only.zip`) and keep your existing `winmm.dll`.
 4. Launch Crimson Desert normally through Steam and press **F6** once you are in the world.
 
 ## Default Hotkeys
@@ -38,6 +39,12 @@
 - `HideLearnedMemoriesOnMap`: `1` (default, hide learned Memory Fragments on the World Map and Minimap) or `0`.
 - `RevealTeleportersOnMap`: `1` (default, show activated Abyss Nexus pads in Blue and unactivated pads in Grey with fast travel locked) or `0` (show activated pads only).
 - `ShowMinimapIconsOnWorldMap`: `1` (default, show Minimap-only icons on the World Map with hover tooltips) or `0`.
+- `ShowQuestsOnMap`: `1` (default, show exact quest locations on the World Map with hover tooltips) or `0`.
+- `MapShowNotStartedQuests`: `1` (default, show unlocked not-started/available quests with `!` icon) or `0`.
+- `MapShowInProgressQuests`: `1` (default, show in-progress quests with target icon) or `0`.
+- `MapShowCompletedQuests`: `0` (default, hide completed quests on the map) or `1` (show with checkmark icon).
+- `MapQuestsNearbyOnly`: `0` (default, show across the whole map) or `1` (only within `ResourceScanRadiusMeters`).
+- `MapShowChallengeQuests`: `0` (default) or `1` (include Challenges/Mini-Games on the World Map).
 - `ResourceScanRadiusMeters`: `25.0` to `1000.0` (default `300.0`).
 - `PinUseTraceWaypoint`: `1` (default, compass + map trace waypoint) or `0` (standard map pin).
 - `PinColorIndex`: `0` to `14`.
@@ -62,7 +69,8 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 
 ## Funktionen
 
-- **Aktive Quests zuerst (F6, Deutsch, Englisch & Chinesisch):** Drücke im Spiel **F6**, um das Dark-Mode-Overlay zu öffnen und jederzeit zwischen Deutsch, Englisch und vereinfachtem Chinesisch (中文) zu wechseln. Standardmäßig zeigen die Ansicht **Aktiv** sowie die Filter **Haupt**, **Fraktion** und **Neben** nur Quests aus deinem aktuellen Quest-Journal. Über den Filter **Welt** kannst du jederzeit nach Entfernung sortierte Welt-Ereignisse in deiner Nähe anzeigen.
+- **Aktive, offene & erledigte Quests (F6, Deutsch, Englisch & Chinesisch):** Drücke im Spiel **F6**, um das Dark-Mode-Overlay zu öffnen und jederzeit zwischen Deutsch, Englisch und vereinfachtem Chinesisch (中文) zu wechseln. **Aktiv** zeigt dein aktuelles Quest-Journal, **Offen** listet alle freigeschalteten, noch nicht angenommenen Nebenquests (einschließlich Bewohnergeschichten, Händlergeschichten und Geschichten danach) nach Entfernung sortiert, **Erledigt** zeigt abgeschlossene Quests und **Welt** zeigt Welt-Ereignisse.
+- **Exakte Quest-Orte auf der Weltkarte mit eigenen Symbolen & Schaltern:** Zeigt exakte Quest-Positionen direkt auf der Weltkarte samt spielinternen Hover-Tooltips (Titel, Status, Kategorie, Entfernung, Richtung und Höhenunterschied) mit unterschiedlichen Symbolen für **Nicht gestartet / Offen** (`!`), **In Arbeit** (Ziel-Symbol) und **Abgeschlossen** (Haken-Symbol). Jeder Status sowie **Nur nahe Quests** (Scan-Radius) und **Herausforderungen** sind live in den Einstellungen umschaltbar. Ungenaue Orts-Fallbacks werden niemals auf der Weltkarte gezeichnet und im Overlay mit `~` markiert.
 - **Minikarten-Symbole auf der Weltkarte mit Hover-Tooltips:** Zeigt nützliche reine Minikarten-Symbole direkt auf der Haupt-Weltkarte an, darunter abgelegte Gegenstände, Bücher und Notizen, NPC-Interaktionssymbole, plünderbare Leichen, Treibgut-Kisten, Schatztruhen, Abyss-Schatztruhen, Wanderhändler sowie Quest- und Rätselobjekte wie Energiequellen, Batterien, Schalter, Tesla-Spulen und Kerne (`ShowMinimapIconsOnWorldMap=1` standardmäßig aktiv, live in den Einstellungen umschaltbar). Beim Überfahren mit der Maus erscheint die spielinterne Tooltip-Karte mit Gegenstands-, NPC- oder Objektnamen samt Kategorie, Entfernung, Himmelsrichtung und Höhenunterschied. Bewegliche NPCs werden automatisch aktualisiert und aufgehobene Objekte verschwinden sofort wieder.
 - **Visione-Erinnerungsfragmente (Erinnerungen-Tab) & saubere Karte:** Listet alle Visione-Erinnerungsfragmente mit Regionsfiltern (Hernand, Pailune, Demeniss, Delesyia, Wüste, Abyss, Archiv), Suche, Entfernung, Himmelsrichtung, Höhenangabe und Ein-Klick-Pin auf. Zeigt standardmäßig **Nur ungelernte** und blendet bereits gelernte Erinnerungen automatisch auf Weltkarte und Minikarte aus (`HideLearnedMemoriesOnMap=1`, live in den Einstellungen umschaltbar).
 - **Regionale Kopfgelder (Kopfgelder-Tab):** Listet alle 55 regionalen Kopfgelder in Hernand, Pailune, Demeniss, Delesyia und Tommaso mit Live-Status (**AKTIV**, **OFFEN**, **ERLEDIGT**), Regionsfiltern, Steckbrief-Hinweisen, exakten Banditen-Positionen, Wache-/Gefängnis-Abgabeorten sowie Ein-Klick-Buttons für **Bandit markieren** und **Abgabe markieren**.
@@ -76,8 +84,8 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 ## Installation (Deutsch)
 
 1. Entpacke das Archiv in deinen Crimson-Desert-Hauptordner, sodass `NaxQuestHelper.asi` und `NaxQuestHelper.ini` im Ordner `bin64\` neben `CrimsonDesert.exe` liegen.
-2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.3.11.zip`) herunter.
-3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.3.11-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
+2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.4.0.zip`) herunter.
+3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.4.0-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
 4. Starte Crimson Desert wie gewohnt über Steam und drücke im Spiel **F6**.
 
 ## Standard-Tastenkürzel
@@ -96,6 +104,12 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 - `HideLearnedMemoriesOnMap`: `1` (Standard, gelernte Erinnerungen auf Weltkarte und Minikarte ausblenden) oder `0`.
 - `RevealTeleportersOnMap`: `1` (Standard, aktivierte Abyss-Nexus-Punkte in Blau und fehlende in Grau ohne Schnellreise anzeigen) oder `0` (nur aktivierte Punkte anzeigen).
 - `ShowMinimapIconsOnWorldMap`: `1` (Standard, Minikarten-Symbole mit Hover-Tooltips auf der Weltkarte anzeigen) oder `0`.
+- `ShowQuestsOnMap`: `1` (Standard, exakte Quest-Orte mit Hover-Tooltips auf der Weltkarte anzeigen) oder `0`.
+- `MapShowNotStartedQuests`: `1` (Standard, nicht gestartete / offene Quests mit `!`-Symbol) oder `0`.
+- `MapShowInProgressQuests`: `1` (Standard, Quests in Arbeit mit Ziel-Symbol) oder `0`.
+- `MapShowCompletedQuests`: `0` (Standard) oder `1` (abgeschlossene Quests mit Haken-Symbol).
+- `MapQuestsNearbyOnly`: `0` (Standard) oder `1` (nur Quests innerhalb von `ResourceScanRadiusMeters`).
+- `MapShowChallengeQuests`: `0` (Standard) oder `1` (Herausforderungen auf der Weltkarte einschließen).
 - `ResourceScanRadiusMeters`: `25.0` bis `1000.0` (Standard `300.0`).
 - `PinUseTraceWaypoint`: `1` (Standard, Kompass- und Karten-Wegpunkt) oder `0` (normaler Karten-Pin).
 - `PinColorIndex`: `0` bis `14`.

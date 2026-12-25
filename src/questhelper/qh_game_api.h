@@ -207,6 +207,9 @@ public:
     void set_minimap_mirror_options(bool enable_mirror, UiLanguage lang) noexcept;
     void sync_mirrored_minimap_icons(bool enable_mirror);
 
+    // Synchronize exact-coordinate Quest World Map icons (Not Started / In Progress / Completed / Nearby).
+    void sync_quest_map_markers(const QuestHelperConfig& cfg, uint64_t now_ms, bool force = false);
+
     ActivePinStatus active_pin_status() const;
 
 private:
@@ -215,6 +218,7 @@ private:
     void build_bounty_cache_once();
     void build_landmark_cache_once();
     void build_teleporter_cache_once();
+    void build_quest_map_catalog_once();
     bool ensure_vanilla_map_icon_backups_locked();
     void ensure_early_teleporter_kn_table_locked();
     void apply_vanilla_map_filters_locked(bool hide_memories, bool reveal_teleporters);
@@ -231,6 +235,20 @@ private:
     bool bounty_cache_built_ = false;
     bool landmark_cache_built_ = false;
     bool teleporter_cache_built_ = false;
+    bool quest_map_catalog_built_ = false;
+    struct CachedQuestMapCatalogEntry {
+        uint16_t mission_idx = 0xFFFFu;
+        uint32_t mission_key = 0;
+        QuestCategory category = QuestCategory::Side;
+        bool is_world_start_stub = false;
+        std::string title;
+        ObjectiveCoord start_coord{};
+        std::vector<uint32_t> sub_mission_keys;
+        std::vector<ObjectiveCoord> sub_coords;
+    };
+    std::vector<CachedQuestMapCatalogEntry> cached_quest_map_catalog_;
+    uint64_t last_quest_map_sync_ms_ = 0;
+    uint32_t last_quest_map_cfg_sig_ = 0;
     std::vector<NamedLandmarkEntry> landmark_cache_;
     std::unordered_map<uint32_t, uint16_t> mission_key_to_idx_;
     std::vector<MemoryFragmentEntry> cached_memory_fragments_;

@@ -44,6 +44,7 @@ constexpr size_t kMaxVtableSlots = 512;
 constexpr size_t kMaxUiMapHooks = 8;
 constexpr size_t kMaxTrackedTeleporterPads = 512;
 constexpr size_t kMaxMirroredMinimapIcons = 256;
+constexpr size_t kMaxQuestMapIcons = 512;
 constexpr uint8_t kMapIconTypeLevelGimmick = 0x0Eu;
 constexpr size_t kUiMapIconOffsetKey = 0xC8;
 constexpr size_t kUiMapIconOffsetTex = 0xDE;
@@ -232,6 +233,37 @@ std::atomic<bool> g_logged_reveal_deferred{false};
 
 std::mutex g_mirrored_icons_mutex;
 std::vector<MirroredMinimapIcon> g_mirrored_icons;
+
+struct QuestMapMarkerDesired {
+    uint32_t mission_key = 0;
+    QuestLifecycleStatus status = QuestLifecycleStatus::NotStarted;
+    QuestCategory category = QuestCategory::Side;
+    uint16_t texture_id = 0xFFFFu;
+    std::string title;
+    std::string fallback_template;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+struct DrawnQuestMapMarker {
+    UiMapIconKey key{};
+    uint32_t uid = 0;
+    uint16_t texture_id = 0xFFFFu;
+    QuestLifecycleStatus status = QuestLifecycleStatus::NotStarted;
+    QuestCategory category = QuestCategory::Side;
+    std::string title;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+std::mutex g_quest_map_mutex;
+std::vector<QuestMapMarkerDesired> g_desired_quest_map_markers;
+std::atomic<bool> g_quest_map_sync_requested{false};
+// UI-update-thread-only map of drawn quest markers (accessed exclusively inside nax_qh_ui_frame_update_hook).
+std::unordered_map<uint32_t, DrawnQuestMapMarker> g_drawn_quest_map_markers;
+
 // UI-update-thread-only tooltip & map reconciliation cache (accessed exclusively inside nax_qh_ui_frame_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
 uint16_t g_last_hovered_mirrored_tex = 0xFFFFu;
@@ -247,6 +279,8 @@ void* g_last_wm_root_seen = nullptr;
 void* g_last_mm_root_seen = nullptr;
 
 // Mission state values verified in ClientQuestManager tbl_68 (+0x34)
+constexpr uint16_t kMissionStateAvailable1 = 0x0101;
+constexpr uint16_t kMissionStateAvailable2 = 0x0201;
 constexpr uint16_t kMissionStateActive = 0x0102;
 constexpr uint16_t kMissionStateCompleted1 = 0x0105;
 constexpr uint16_t kMissionStateCompleted2 = 0x0205;
@@ -1994,8 +2028,10 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         for (size_t i = 0; i < kMaxTrackedTeleporterPads; ++i) {
             g_wm_tp_drawn_states[i].store(kTpDrawnStateUnknown, std::memory_order_release);
         }
+        g_drawn_quest_map_markers.clear();
         g_tp_sync_requested.store(true, std::memory_order_release);
         g_mirror_sync_requested.store(true, std::memory_order_release);
+        g_quest_map_sync_requested.store(true, std::memory_order_release);
         clear_ui_tooltip_cache_on_ui_thread();
     }
     if (mm.obj != g_last_mm_root_seen) {
@@ -2023,13 +2059,22 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             std::lock_guard<std::mutex> lock(g_mirrored_icons_mutex);
             to_remove.swap(g_mirrored_icons);
         }
+        {
+            std::lock_guard<std::mutex> lock(g_quest_map_mutex);
+            g_desired_quest_map_markers.clear();
+        }
         if (wm.rem_fn) {
             for (const auto& e : to_remove) {
                 if (e.mirrored_on_wm) {
                     seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, e.texture_id, &e.key, e.uid);
                 }
             }
+            for (const auto& kv : g_drawn_quest_map_markers) {
+                seh_call_remove_map_icon_ex(
+                    wm.rem_fn, wm.obj, kv.second.texture_id, &kv.second.key, kv.second.uid);
+            }
         }
+        g_drawn_quest_map_markers.clear();
     }
 
     // 1. Drain deferred fast-travel locks on asynchronously materialized Grey Abyss Nexus icons.
@@ -2126,9 +2171,8 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
     // 2. Reconcile Grey/Disabled Abyss Nexus teleporter icons directly on WorldMap & MiniMap.
     // LevelGimmickSceneObjectInfo+0x0B remains untouched (vanilla=1), so the engine natively
     // renders only unlocked pads in Blue and unenabled pads can never spawn as fast-travelable Blue.
-    const bool tp_sync_req = g_tp_sync_requested.exchange(false, std::memory_order_acq_rel);
     if (world_ready &&
-        (just_opened || tp_sync_req ||
+        (just_opened || g_tp_sync_requested.exchange(false, std::memory_order_acq_rel) ||
          (now_ms >= g_last_tp_reconcile_ms && (now_ms - g_last_tp_reconcile_ms) >= 500u))) {
         g_last_tp_reconcile_ms = now_ms;
         const TpKnLookupTable* tbl = g_tp_kn_table_ptr.load(std::memory_order_acquire);
@@ -2469,13 +2513,157 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         }
     }
 
-    // 6. Show native hover tooltips for mirrored Minimap icons and puzzle gimmicks.
+    // 5b. Reconcile exact-coordinate Quest World Map icons on the UI thread.
+    // Consume g_quest_map_sync_requested only while world_ready is true so syncs requested during loading are never dropped.
+    if (world_ready && (just_opened || g_quest_map_sync_requested.exchange(false, std::memory_order_acq_rel))) {
+        std::vector<QuestMapMarkerDesired> desired_list;
+        {
+            std::lock_guard<std::mutex> lock(g_quest_map_mutex);
+            desired_list = g_desired_quest_map_markers;
+        }
+        std::unordered_map<uint32_t, const QuestMapMarkerDesired*> desired_by_key;
+        desired_by_key.reserve(desired_list.size() * 2u + 1u);
+        for (const auto& d : desired_list) {
+            desired_by_key[d.mission_key] = &d;
+        }
+
+        uint32_t q_removed = 0;
+        uint32_t q_added = 0;
+        for (auto it = g_drawn_quest_map_markers.begin(); it != g_drawn_quest_map_markers.end(); ) {
+            const auto dit = desired_by_key.find(it->first);
+            const bool keep = (dit != desired_by_key.end() && dit->second->texture_id == it->second.texture_id);
+            if (!keep) {
+                if (wm.rem_fn) {
+                    seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, it->second.texture_id, &it->second.key, it->second.uid);
+                }
+                it = g_drawn_quest_map_markers.erase(it);
+                ++q_removed;
+            } else {
+                ++it;
+            }
+        }
+
+        float scale_zero = 0.0f;
+        float extra_zero[4] = {};
+        for (const auto& d : desired_list) {
+            if (!g_world_ready_atomic.load(std::memory_order_acquire)) {
+                break;
+            }
+            UiMapIconKey key{};
+            key.lg_idx = d.mission_key;
+            key.scene_idx = kQuestMapIconSceneSentinel;
+            key.type = kMapIconTypeLevelGimmick;
+            const uint32_t uid_val = d.mission_key;
+
+            auto cur_it = g_drawn_quest_map_markers.find(d.mission_key);
+            if (cur_it != g_drawn_quest_map_markers.end()) {
+                auto& cur = cur_it->second;
+                cur.status = d.status;
+                cur.category = d.category;
+                cur.title = d.title;
+                const bool moved = horizontal_distance(cur.x, cur.z, d.x, d.z) > 2.0f ||
+                                   std::fabs(cur.y - d.y) > 2.0f;
+                const bool missing_on_open = just_opened && wm.find_fn &&
+                    (seh_call_find_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val) == nullptr);
+                if (!missing_on_open) {
+                    if (moved && wm.find_fn) {
+                        if (seh_update_world_map_icon_pos(wm.find_fn, wm.obj, d.texture_id, &key, uid_val, d.x, d.y, d.z)) {
+                            cur.x = d.x;
+                            cur.y = d.y;
+                            cur.z = d.z;
+                        }
+                    }
+                    continue;
+                }
+                g_drawn_quest_map_markers.erase(cur_it);
+            }
+
+            if (g_drawn_quest_map_markers.size() >= kMaxQuestMapIcons || !wm.add_fn) {
+                continue;
+            }
+
+            char native_tpl[128] = {};
+            const char* tpl_to_use = d.fallback_template.c_str();
+            if (seh_resolve_minimap_icon_template_name(g_server_syms, d.texture_id, native_tpl, sizeof(native_tpl))) {
+                tpl_to_use = native_tpl;
+            }
+            float pos[3] = {d.x, d.y, d.z};
+            UiMapAddParamList params{};
+            bool ok = seh_call_add_map_icon(
+                wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
+                &scale_zero, pos, extra_zero, tpl_to_use, 0u, &params, 0u);
+            if (ok && wm.find_fn) {
+                ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
+            }
+            if (!ok && !d.fallback_template.empty() && std::strcmp(tpl_to_use, d.fallback_template.c_str()) != 0) {
+                UiMapAddParamList fb_params{};
+                ok = seh_call_add_map_icon(
+                    wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
+                    &scale_zero, pos, extra_zero, d.fallback_template.c_str(), 0u, &fb_params, 0u);
+                if (ok && wm.find_fn) {
+                    ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
+                }
+            }
+            if (ok) {
+                DrawnQuestMapMarker drawn{};
+                drawn.key = key;
+                drawn.uid = uid_val;
+                drawn.texture_id = d.texture_id;
+                drawn.status = d.status;
+                drawn.category = d.category;
+                drawn.title = d.title;
+                drawn.x = d.x;
+                drawn.y = d.y;
+                drawn.z = d.z;
+                g_drawn_quest_map_markers[d.mission_key] = std::move(drawn);
+                ++q_added;
+            }
+        }
+        if (q_added > 0 || q_removed > 0) {
+            nax::Logger::instance().info(
+                "Synchronized Quest World Map icons on UI thread (added=%u, removed=%u, total=%zu).",
+                q_added, q_removed, g_drawn_quest_map_markers.size());
+        }
+    }
+
+    // 6. Show native hover tooltips for mod-placed Quest icons, mirrored Minimap icons, and puzzle gimmicks.
     if (!hovered) {
         if (g_custom_tooltip_active) {
             clear_ui_tooltip_cache_on_ui_thread();
             seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
         }
         return;
+    }
+
+    // 6a. Check mod-placed Quest World Map icons first (unique scene_idx sentinel 'QHQM').
+    if (hov_key.type == kMapIconTypeLevelGimmick && hov_key.scene_idx == kQuestMapIconSceneSentinel) {
+        const auto qit = g_drawn_quest_map_markers.find(hov_key.lg_idx);
+        if (qit != g_drawn_quest_map_markers.end()) {
+            const bool same_hovered_icon =
+                (hovered == g_last_hovered_mirrored_icon) &&
+                (hov_tex == g_last_hovered_mirrored_tex) &&
+                ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
+                (hov_uid == g_last_hovered_mirrored_uid);
+            if (!same_hovered_icon ||
+                (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
+                const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
+                RawPlayerState ps{};
+                const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+                const std::string desc = build_quest_map_tooltip_description(
+                    qit->second.status, qit->second.category, lang,
+                    have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
+                    qit->second.x, qit->second.y, qit->second.z);
+                if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, qit->second.title.c_str(), desc.c_str())) {
+                    g_last_hovered_mirrored_icon = hovered;
+                    g_last_hovered_mirrored_tex = hov_tex;
+                    g_last_hovered_mirrored_key = hov_key;
+                    g_last_hovered_mirrored_uid = hov_uid;
+                    g_custom_tooltip_active = true;
+                    g_last_tooltip_refresh_ms = now_ms;
+                }
+            }
+            return;
+        }
     }
 
     bool is_mirrored_hover = false;
@@ -4492,6 +4680,7 @@ void QuestGameBridge::reset_active_pin_on_reload() noexcept {
         g_tooltip_reset_requested.store(true, std::memory_order_release);
         g_reload_cleanup_requested.store(true, std::memory_order_release);
         g_tp_sync_requested.store(true, std::memory_order_release);
+        last_quest_map_sync_ms_ = 0;
         item_name_cache_.clear();
         gimmick_drop_cache_.clear();
         char_drop_cache_.clear();
@@ -5344,12 +5533,321 @@ void QuestGameBridge::build_teleporter_cache_once() {
     }
 }
 
+void QuestGameBridge::build_quest_map_catalog_once() {
+    if (quest_map_catalog_built_ || !syms_.can_read_quests()) {
+        return;
+    }
+    L10nPoolView l10n{};
+    InfoMgrView missions{};
+    InfoMgrView quests{};
+    InfoMgrView stages{};
+    if (!seh_get_l10n_pool(syms_.g_l10n_mgr, l10n) ||
+        !seh_get_info_mgr_view(syms_.g_mission_info_mgr, missions) ||
+        !seh_get_info_mgr_view(syms_.g_quest_info_mgr, quests) ||
+        !seh_get_info_mgr_view(syms_.g_stage_info_mgr, stages)) {
+        return;
+    }
+
+    auto resolve_exact_coord = [&](const RawMissionStatic& ms) -> ObjectiveCoord {
+        ObjectiveCoord c{};
+        if (is_coord_nonzero(ms.direct_x, ms.direct_y, ms.direct_z)) {
+            c.valid = true;
+            c.x = ms.direct_x;
+            c.y = ms.direct_y;
+            c.z = ms.direct_z;
+            c.source = CoordSource::DirectMission;
+            return c;
+        }
+        for (uint32_t i = 0; i < ms.stage_d8_count; ++i) {
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            const uint8_t* snp = nullptr;
+            if (seh_read_stage_coords(stages, ms.stage_d8_idxs[i], sx, sy, sz, snp) &&
+                is_coord_nonzero(sx, sy, sz)) {
+                c.valid = true;
+                c.x = sx;
+                c.y = sy;
+                c.z = sz;
+                c.source = CoordSource::StageStatic;
+                return c;
+            }
+        }
+        for (uint32_t i = 0; i < ms.stage_40_count; ++i) {
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            const uint8_t* snp = nullptr;
+            if (seh_read_stage_coords(stages, ms.stage_40_idxs[i], sx, sy, sz, snp) &&
+                is_coord_nonzero(sx, sy, sz)) {
+                c.valid = true;
+                c.x = sx;
+                c.y = sy;
+                c.z = sz;
+                c.source = CoordSource::StageStatic;
+                return c;
+            }
+        }
+        if (syms_.g_world_mgr) {
+            for (uint32_t i = 0; i < ms.npc_sched_count; ++i) {
+                float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+                if (seh_resolve_npc_schedule_coord(syms_.g_world_mgr, ms.npc_sched_keys[i], sx, sy, sz) &&
+                    is_coord_nonzero(sx, sy, sz)) {
+                    c.valid = true;
+                    c.x = sx;
+                    c.y = sy;
+                    c.z = sz;
+                    c.source = CoordSource::NpcSchedule;
+                    return c;
+                }
+            }
+        }
+        return c;
+    };
+
+    cached_quest_map_catalog_.clear();
+    cached_quest_map_catalog_.reserve(1024);
+    const uint32_t m_limit = std::min<uint32_t>(missions.count, 0xFFFFu);
+    for (uint32_t mi = 0; mi < m_limit; ++mi) {
+        uint32_t mkey = 0;
+        const uint8_t* mnp = nullptr;
+        const uint8_t* mip = nullptr;
+        if (!seh_read_info_entry(missions, mi, mkey, mnp, mip)) {
+            continue;
+        }
+        RawMissionStatic ms{};
+        if (!read_mission_static_safe(mip, ms) || ms.parent_mission_idx != 0xFFFFu) {
+            continue;
+        }
+        const std::string title = read_loc_str(l10n, ms.loc_title);
+        if (title.empty()) {
+            continue;
+        }
+
+        const std::string internal_name = read_pa_str(mnp);
+        std::string parent_quest_internal;
+        if (ms.parent_quest_idx != 0xFFFFu && ms.parent_quest_idx < quests.count) {
+            const uint8_t* qnp = nullptr;
+            const uint8_t* qloc = nullptr;
+            if (seh_read_quest_title_loc(quests, ms.parent_quest_idx, qnp, qloc)) {
+                parent_quest_internal = read_pa_str(qnp);
+            }
+        }
+
+        CachedQuestMapCatalogEntry entry{};
+        entry.mission_idx = static_cast<uint16_t>(mi);
+        entry.mission_key = mkey;
+        entry.category = classify_quest_category(internal_name, parent_quest_internal, ms.mission_group_flag);
+        entry.is_world_start_stub =
+            internal_name.size() >= 6 &&
+            internal_name.compare(internal_name.size() - 6, 6, "_Start") == 0;
+        entry.title = title;
+        entry.start_coord = resolve_exact_coord(ms);
+
+        bool any_exact = entry.start_coord.valid;
+        if (ms.sub_count > 0) {
+            entry.sub_mission_keys.reserve(ms.sub_count);
+            entry.sub_coords.reserve(ms.sub_count);
+            for (uint32_t s = 0; s < ms.sub_count; ++s) {
+                const uint16_t sidx = ms.sub_idxs[s];
+                uint32_t skey = 0;
+                const uint8_t* snp = nullptr;
+                const uint8_t* sip = nullptr;
+                if (!seh_read_info_entry(missions, sidx, skey, snp, sip)) {
+                    continue;
+                }
+                RawMissionStatic sms{};
+                ObjectiveCoord sc{};
+                if (read_mission_static_safe(sip, sms)) {
+                    sc = resolve_exact_coord(sms);
+                }
+                if (!entry.start_coord.valid && sc.valid) {
+                    entry.start_coord = sc;
+                }
+                if (sc.valid) {
+                    any_exact = true;
+                }
+                entry.sub_mission_keys.push_back(skey);
+                entry.sub_coords.push_back(sc);
+            }
+        }
+
+        if (any_exact) {
+            cached_quest_map_catalog_.push_back(std::move(entry));
+        }
+    }
+
+    if (!cached_quest_map_catalog_.empty()) {
+        quest_map_catalog_built_ = true;
+        nax::Logger::instance().info(
+            "QuestHelper cached %zu exact-coordinate quests for World Map markers.",
+            cached_quest_map_catalog_.size());
+    }
+}
+
+void QuestGameBridge::sync_quest_map_markers(const QuestHelperConfig& cfg, uint64_t now_ms, bool force) {
+    const uint32_t cfg_sig =
+        (cfg.show_quests_on_map ? 1u : 0u) |
+        (cfg.map_show_not_started_quests ? 2u : 0u) |
+        (cfg.map_show_in_progress_quests ? 4u : 0u) |
+        (cfg.map_show_completed_quests ? 8u : 0u) |
+        (cfg.map_quests_nearby_only ? 16u : 0u) |
+        (cfg.map_show_challenge_quests ? 32u : 0u) |
+        (static_cast<uint32_t>(cfg.resource_scan_radius_meters) << 8u);
+
+    const bool cfg_changed = (cfg_sig != last_quest_map_cfg_sig_);
+    if (!force && !cfg_changed && now_ms >= last_quest_map_sync_ms_ &&
+        (now_ms - last_quest_map_sync_ms_) < 1000u) {
+        return;
+    }
+    last_quest_map_sync_ms_ = now_ms;
+    last_quest_map_cfg_sig_ = cfg_sig;
+
+    if (!cfg.show_quests_on_map) {
+        bool had_any = false;
+        {
+            std::lock_guard<std::mutex> lock(g_quest_map_mutex);
+            had_any = !g_desired_quest_map_markers.empty();
+            g_desired_quest_map_markers.clear();
+        }
+        if (had_any || cfg_changed) {
+            g_quest_map_sync_requested.store(true, std::memory_order_release);
+        }
+        return;
+    }
+
+    if (!g_world_ready_atomic.load(std::memory_order_acquire)) {
+        return;
+    }
+    build_quest_map_catalog_once();
+    if (!quest_map_catalog_built_) {
+        return;
+    }
+
+    RawPlayerState ps{};
+    if (!seh_read_player_state(syms_, ps) || !ps.ready) {
+        return;
+    }
+    const uint8_t* const* tbl_entries = nullptr;
+    uint32_t tbl_cnt = 0;
+    if (!seh_get_mission_table_header(ps.self_comps, tbl_entries, tbl_cnt)) {
+        return;
+    }
+
+    std::unordered_map<uint32_t, uint16_t> state_by_key;
+    state_by_key.reserve(static_cast<size_t>(tbl_cnt) * 2u);
+    for (uint32_t i = 0; i < tbl_cnt; ++i) {
+        RawMissionStateRow r{};
+        if (seh_read_mission_state_entry(tbl_entries, i, r)) {
+            state_by_key[r.mission_key] = r.state;
+        }
+    }
+
+    const bool have_player_pos = is_coord_nonzero(ps.px, ps.py, ps.pz);
+    std::vector<QuestMapMarkerDesired> next_desired;
+    next_desired.reserve(std::min<size_t>(cached_quest_map_catalog_.size(), kMaxQuestMapIcons));
+
+    for (const auto& item : cached_quest_map_catalog_) {
+        const auto pit = state_by_key.find(item.mission_key);
+        if (pit == state_by_key.end()) {
+            continue; // Absent / locked quests not yet unlocked in ClientQuestManager
+        }
+        const uint16_t st = pit->second;
+        QuestLifecycleStatus lifecycle = QuestLifecycleStatus::NotStarted;
+        ObjectiveCoord chosen = item.start_coord;
+
+        if (st == kMissionStateCompleted1 || st == kMissionStateCompleted2) {
+            lifecycle = QuestLifecycleStatus::Completed;
+        } else if (st == kMissionStateAvailable1 || st == kMissionStateAvailable2) {
+            lifecycle = QuestLifecycleStatus::NotStarted;
+        } else if (st == kMissionStateActive) {
+            bool has_active_sub = false;
+            bool has_comp_sub = false;
+            ObjectiveCoord active_sub_coord{};
+            for (size_t s = 0; s < item.sub_mission_keys.size(); ++s) {
+                const auto sit = state_by_key.find(item.sub_mission_keys[s]);
+                if (sit != state_by_key.end()) {
+                    if (sit->second == kMissionStateActive) {
+                        has_active_sub = true;
+                        if (s < item.sub_coords.size() && item.sub_coords[s].valid) {
+                            active_sub_coord = item.sub_coords[s];
+                        }
+                    } else if (sit->second == kMissionStateCompleted1) {
+                        has_comp_sub = true;
+                    }
+                }
+            }
+            const bool is_journal = item.sub_mission_keys.empty()
+                ? !item.is_world_start_stub
+                : (has_active_sub || has_comp_sub);
+            lifecycle = is_journal ? QuestLifecycleStatus::InProgress : QuestLifecycleStatus::NotStarted;
+            if (is_journal && active_sub_coord.valid) {
+                chosen = active_sub_coord;
+            }
+        } else {
+            continue;
+        }
+
+        if (!chosen.valid || !is_exact_coord_source(chosen.source)) {
+            continue;
+        }
+        const float dist = have_player_pos
+            ? horizontal_distance(ps.px, ps.pz, chosen.x, chosen.z)
+            : -1.0f;
+        const QuestMapIconDecision dec = decide_quest_map_icon(
+            lifecycle,
+            item.category,
+            true,
+            cfg.show_quests_on_map,
+            cfg.map_show_not_started_quests,
+            cfg.map_show_in_progress_quests,
+            cfg.map_show_completed_quests,
+            cfg.map_show_challenge_quests,
+            cfg.map_quests_nearby_only,
+            dist,
+            cfg.resource_scan_radius_meters);
+        if (!dec.should_show) {
+            continue;
+        }
+
+        QuestMapMarkerDesired m{};
+        m.mission_key = item.mission_key;
+        m.status = lifecycle;
+        m.category = item.category;
+        m.texture_id = dec.texture_id;
+        m.title = item.title;
+        m.fallback_template = dec.fallback_template ? dec.fallback_template : "";
+        m.x = chosen.x;
+        m.y = chosen.y;
+        m.z = chosen.z;
+        next_desired.push_back(std::move(m));
+    }
+
+    // If over cap, keep closest quests to the player so nearby quests are never truncated.
+    if (next_desired.size() > kMaxQuestMapIcons && have_player_pos) {
+        std::nth_element(
+            next_desired.begin(),
+            next_desired.begin() + static_cast<ptrdiff_t>(kMaxQuestMapIcons),
+            next_desired.end(),
+            [&](const QuestMapMarkerDesired& a, const QuestMapMarkerDesired& b) {
+                return horizontal_distance(ps.px, ps.pz, a.x, a.z) <
+                       horizontal_distance(ps.px, ps.pz, b.x, b.z);
+            });
+        next_desired.resize(kMaxQuestMapIcons);
+    } else if (next_desired.size() > kMaxQuestMapIcons) {
+        next_desired.resize(kMaxQuestMapIcons);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_quest_map_mutex);
+        g_desired_quest_map_markers.swap(next_desired);
+    }
+    g_quest_map_sync_requested.store(true, std::memory_order_release);
+}
+
 void QuestGameBridge::sync_background_map_state(const QuestHelperConfig& cfg) {
     ensure_ui_map_vtable_hooks();
     set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language);
     apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
     sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
     sync_mirrored_minimap_icons(cfg.show_minimap_icons_on_world_map);
+    sync_quest_map_markers(cfg, GetTickCount64(), false);
 }
 
 bool QuestGameBridge::capture_quest_snapshot(
@@ -5430,7 +5928,11 @@ bool QuestGameBridge::capture_quest_snapshot(
         RawMissionStateRow r{};
         if (seh_read_mission_state_entry(tbl_entries, i, r)) {
             state_by_key[r.mission_key] = r;
-            if (r.state == kMissionStateActive) {
+            if (r.state == kMissionStateActive ||
+                r.state == kMissionStateAvailable1 ||
+                r.state == kMissionStateAvailable2 ||
+                r.state == kMissionStateCompleted1 ||
+                r.state == kMissionStateCompleted2) {
                 rows.push_back(r);
             }
         }
@@ -5574,6 +6076,11 @@ bool QuestGameBridge::capture_quest_snapshot(
         }
         qe.category = classify_quest_category(qe.internal_name, parent_quest_internal, ms.mission_group_flag);
 
+        const bool is_available_row =
+            (row.state == kMissionStateAvailable1 || row.state == kMissionStateAvailable2);
+        const bool is_completed_row =
+            (row.state == kMissionStateCompleted1 || row.state == kMissionStateCompleted2);
+
         bool has_completed_journal_sub = false;
         if (ms.sub_count > 0) {
             for (uint32_t s = 0; s < ms.sub_count; ++s) {
@@ -5599,7 +6106,9 @@ bool QuestGameBridge::capture_quest_snapshot(
                 }
 
                 const auto st_it = state_by_key.find(skey);
-                if (st_it != state_by_key.end()) {
+                if (is_completed_row) {
+                    step.status = StepStatus::Completed;
+                } else if (st_it != state_by_key.end()) {
                     if (st_it->second.state == kMissionStateActive) {
                         step.status = StepStatus::Active;
                         qe.has_active_sub = true;
@@ -5617,23 +6126,52 @@ bool QuestGameBridge::capture_quest_snapshot(
                 populate_required_items(sms, step);
                 qe.steps.push_back(std::move(step));
             }
-            // Only quests with an accepted/active (0x0102) or journal-progressed (0x0105) sub-mission
-            // belong in the player's active Quest Journal; world encounters have 0x0002 or 0x0202 subs.
-            qe.is_active_journal_quest = qe.has_active_sub || has_completed_journal_sub;
+            if (is_completed_row) {
+                qe.lifecycle = QuestLifecycleStatus::Completed;
+                qe.is_active_journal_quest = false;
+                qe.is_available_quest = false;
+            } else if (is_available_row) {
+                qe.lifecycle = QuestLifecycleStatus::NotStarted;
+                qe.is_active_journal_quest = false;
+                qe.is_available_quest = true;
+            } else {
+                // Only quests with an accepted/active (0x0102) or journal-progressed (0x0105) sub-mission
+                // belong in the player's active Quest Journal; world encounters have 0x0002 or 0x0202 subs.
+                qe.is_active_journal_quest = qe.has_active_sub || has_completed_journal_sub;
+                qe.is_available_quest = false;
+                qe.lifecycle = qe.is_active_journal_quest
+                    ? QuestLifecycleStatus::InProgress
+                    : QuestLifecycleStatus::NotStarted;
+            }
         } else {
             QuestStepInfo step{};
             step.mission_idx = midx;
             step.mission_key = mkey;
             step.internal_name = qe.internal_name;
             step.objective_text = qe.title;
-            step.status = StepStatus::Active;
+            step.status = is_completed_row ? StepStatus::Completed
+                                           : (is_available_row ? StepStatus::Upcoming : StepStatus::Active);
             step.coord = resolve_step_coord(ms);
             populate_required_items(ms, step);
             qe.active_step_index = 0;
             const bool is_world_start_stub =
                 qe.internal_name.size() >= 6 &&
                 qe.internal_name.compare(qe.internal_name.size() - 6, 6, "_Start") == 0;
-            qe.is_active_journal_quest = !is_world_start_stub;
+            if (is_completed_row) {
+                qe.lifecycle = QuestLifecycleStatus::Completed;
+                qe.is_active_journal_quest = false;
+                qe.is_available_quest = false;
+            } else if (is_available_row) {
+                qe.lifecycle = QuestLifecycleStatus::NotStarted;
+                qe.is_active_journal_quest = false;
+                qe.is_available_quest = true;
+            } else {
+                qe.is_active_journal_quest = !is_world_start_stub;
+                qe.is_available_quest = false;
+                qe.lifecycle = qe.is_active_journal_quest
+                    ? QuestLifecycleStatus::InProgress
+                    : QuestLifecycleStatus::NotStarted;
+            }
             qe.has_active_sub = qe.is_active_journal_quest;
             qe.steps.push_back(std::move(step));
         }
@@ -5671,6 +6209,7 @@ bool QuestGameBridge::capture_quest_snapshot(
     apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
     sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
     sync_mirrored_minimap_icons(cfg.show_minimap_icons_on_world_map);
+    sync_quest_map_markers(cfg, now_ms, false);
     const uint8_t* kn_state_arr = nullptr;
     uint32_t kn_state_cnt = 0;
     const bool have_kn_state = seh_read_knowledge_learned_array(ps.self_comps, kn_state_arr, kn_state_cnt);

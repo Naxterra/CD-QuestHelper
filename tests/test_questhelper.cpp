@@ -1240,6 +1240,147 @@ void chinese_language_config_labels_and_search_synonyms_work() {
     CHECK(std::find(zh_bat.begin(), zh_bat.end(), "battery") != zh_bat.end());
 }
 
+void quest_map_icon_decision_uses_distinct_icons_rejects_approximate_coords_and_honors_toggles() {
+    using namespace nax::qh;
+
+    // Exact vs approximate coordinate source guard: LandmarkFallback must never produce a World Map icon.
+    CHECK(is_exact_coord_source(CoordSource::DirectMission));
+    CHECK(is_exact_coord_source(CoordSource::StageStatic));
+    CHECK(is_exact_coord_source(CoordSource::LiveWorldActor));
+    CHECK(is_exact_coord_source(CoordSource::NpcSchedule));
+    CHECK(!is_exact_coord_source(CoordSource::LandmarkFallback));
+    CHECK(!is_exact_coord_source(CoordSource::None));
+
+    const auto approx = decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, false,
+        true, true, true, true, false, false, 100.0f, 300.0f);
+    CHECK(!approx.should_show);
+
+    // Distinct icons for NotStarted (!), InProgress (target), and Completed (checkmark).
+    const auto ns = decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, true,
+        true, true, true, true, false, false, 150.0f, 300.0f);
+    const auto ip = decide_quest_map_icon(
+        QuestLifecycleStatus::InProgress, QuestCategory::Main, true,
+        true, true, true, true, false, false, 150.0f, 300.0f);
+    const auto cp = decide_quest_map_icon(
+        QuestLifecycleStatus::Completed, QuestCategory::Side, true,
+        true, true, true, true, false, false, 150.0f, 300.0f);
+    CHECK(ns.should_show && ns.texture_id == kTexQuestNotStarted);
+    CHECK(ip.should_show && ip.texture_id == kTexQuestInProgress);
+    CHECK(cp.should_show && cp.texture_id == kTexQuestCompleted);
+    CHECK(ns.texture_id != ip.texture_id && ip.texture_id != cp.texture_id && ns.texture_id != cp.texture_id);
+
+    // Master toggle off hides everything.
+    CHECK(!decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, true,
+        false, true, true, true, true, false, 50.0f, 300.0f).should_show);
+
+    // Individual status and Challenge toggles are respected.
+    CHECK(!decide_quest_map_icon(
+        QuestLifecycleStatus::Completed, QuestCategory::Side, true,
+        true, true, true, false, false, false, 50.0f, 300.0f).should_show);
+    CHECK(!decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Challenge, true,
+        true, true, true, true, false, false, 50.0f, 300.0f).should_show);
+    CHECK(decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Challenge, true,
+        true, true, true, true, true, false, 50.0f, 300.0f).should_show);
+
+    // Nearby-only filter respects scan radius.
+    CHECK(decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, true,
+        true, true, true, true, false, true, 250.0f, 300.0f).should_show);
+    CHECK(!decide_quest_map_icon(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, true,
+        true, true, true, true, false, true, 350.0f, 300.0f).should_show);
+
+    // Localized tooltip description includes lifecycle, category, and distance.
+    const std::string tt_en = build_quest_map_tooltip_description(
+        QuestLifecycleStatus::NotStarted, QuestCategory::Side, UiLanguage::English,
+        100.0f, 100.0f, 100.0f, 100.0f, 110.0f, 300.0f);
+    CHECK(tt_en.find("Not Started") != std::string::npos);
+    CHECK(tt_en.find("Side Quest") != std::string::npos);
+    CHECK(tt_en.find("200 m N") != std::string::npos);
+}
+
+void config_quest_map_toggles_default_and_round_trip() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.show_quests_on_map);
+    CHECK(cfg.map_show_not_started_quests);
+    CHECK(cfg.map_show_in_progress_quests);
+    CHECK(!cfg.map_show_completed_quests);
+    CHECK(!cfg.map_quests_nearby_only);
+    CHECK(!cfg.map_show_challenge_quests);
+
+    cfg.show_quests_on_map = false;
+    cfg.map_show_not_started_quests = false;
+    cfg.map_show_in_progress_quests = false;
+    cfg.map_show_completed_quests = true;
+    cfg.map_quests_nearby_only = true;
+    cfg.map_show_challenge_quests = true;
+
+    const std::string ini = nax::qh::serialize_config(cfg);
+    CHECK(ini.find("ShowQuestsOnMap=0\n") != std::string::npos);
+    CHECK(ini.find("MapShowNotStartedQuests=0\n") != std::string::npos);
+    CHECK(ini.find("MapShowInProgressQuests=0\n") != std::string::npos);
+    CHECK(ini.find("MapShowCompletedQuests=1\n") != std::string::npos);
+    CHECK(ini.find("MapQuestsNearbyOnly=1\n") != std::string::npos);
+    CHECK(ini.find("MapShowChallengeQuests=1\n") != std::string::npos);
+
+    auto reparsed = nax::qh::default_config();
+    nax::qh::parse_config_string(ini, reparsed);
+    CHECK(!reparsed.show_quests_on_map);
+    CHECK(!reparsed.map_show_not_started_quests);
+    CHECK(!reparsed.map_show_in_progress_quests);
+    CHECK(reparsed.map_show_completed_quests);
+    CHECK(reparsed.map_quests_nearby_only);
+    CHECK(reparsed.map_show_challenge_quests);
+}
+
+void filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords() {
+    using namespace nax::qh;
+
+    QuestEntry q_active{};
+    q_active.mission_key = 10;
+    q_active.title = "Active Side Quest";
+    q_active.category = QuestCategory::Side;
+    q_active.lifecycle = QuestLifecycleStatus::InProgress;
+    q_active.is_active_journal_quest = true;
+
+    QuestEntry q_avail{};
+    q_avail.mission_key = 20;
+    q_avail.title = "A Hearty Meal";
+    q_avail.category = QuestCategory::Side;
+    q_avail.lifecycle = QuestLifecycleStatus::NotStarted;
+    q_avail.is_available_quest = true;
+    QuestStepInfo s_approx{};
+    s_approx.coord = ObjectiveCoord{true, 100.0f, 0.0f, 100.0f, 0.0f, CoordSource::LandmarkFallback, "Landmark: Varnia"};
+    QuestStepInfo s_exact{};
+    s_exact.coord = ObjectiveCoord{true, 250.0f, 0.0f, 250.0f, 0.0f, CoordSource::NpcSchedule, ""};
+    q_avail.steps.push_back(s_approx);
+    q_avail.steps.push_back(s_exact);
+    resolve_best_objective(q_avail, 0.0f, 0.0f);
+    CHECK(q_avail.best_coord.valid && q_avail.best_coord.source == CoordSource::NpcSchedule);
+
+    QuestEntry q_done{};
+    q_done.mission_key = 30;
+    q_done.title = "Finished Tale";
+    q_done.category = QuestCategory::Side;
+    q_done.lifecycle = QuestLifecycleStatus::Completed;
+
+    std::vector<QuestEntry> list = {q_active, q_avail, q_done};
+
+    const auto active_ids = filter_and_sort_quests(list, QuestCategory::All, false, false, "");
+    CHECK(active_ids.size() == 1 && list[active_ids[0]].mission_key == 10);
+
+    const auto avail_ids = filter_and_sort_quests(list, QuestCategory::Available, false, false, "");
+    CHECK(avail_ids.size() == 1 && list[avail_ids[0]].mission_key == 20);
+
+    const auto done_ids = filter_and_sort_quests(list, QuestCategory::Completed, false, false, "");
+    CHECK(done_ids.size() == 1 && list[done_ids[0]].mission_key == 30);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1291,6 +1432,9 @@ int main(int argc, char** argv) {
     run_test("single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook", single_slot_vtable_sync_mirrors_non_hooked_slots_and_preserves_update_hook);
     run_test("hide_learned_memories_filter_excludes_boss_rematch_memory_fragments", hide_learned_memories_filter_excludes_boss_rematch_memory_fragments);
     run_test("chinese_language_config_labels_and_search_synonyms_work", chinese_language_config_labels_and_search_synonyms_work);
+    run_test("quest_map_icon_decision_uses_distinct_icons_rejects_approximate_coords_and_honors_toggles", quest_map_icon_decision_uses_distinct_icons_rejects_approximate_coords_and_honors_toggles);
+    run_test("config_quest_map_toggles_default_and_round_trip", config_quest_map_toggles_default_and_round_trip);
+    run_test("filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords", filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

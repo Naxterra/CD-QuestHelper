@@ -26,6 +26,13 @@ bool is_coord_nonzero(float x, float y, float z) noexcept {
            std::fabs(x) < 500000.0f && std::fabs(y) < 500000.0f && std::fabs(z) < 500000.0f;
 }
 
+bool is_exact_coord_source(CoordSource src) noexcept {
+    return src == CoordSource::DirectMission ||
+           src == CoordSource::StageStatic ||
+           src == CoordSource::LiveWorldActor ||
+           src == CoordSource::NpcSchedule;
+}
+
 float horizontal_distance(float x1, float z1, float x2, float z2) noexcept {
     const float dx = x2 - x1;
     const float dz = z2 - z1;
@@ -162,24 +169,26 @@ void resolve_best_objective(QuestEntry& entry, float player_x, float player_z) {
     entry.bearing_deg = 0.0f;
     entry.compass_dir.clear();
 
-    // 1. Prefer the currently active step's coordinate if valid.
+    // 1. Prefer the currently active step's coordinate if valid (preferring non-landmark over LandmarkFallback).
     if (entry.active_step_index >= 0 &&
         static_cast<size_t>(entry.active_step_index) < entry.steps.size()) {
         const auto& active = entry.steps[static_cast<size_t>(entry.active_step_index)];
-        if (active.coord.valid) {
+        if (active.coord.valid && active.coord.source != CoordSource::LandmarkFallback) {
             entry.best_coord = active.coord;
             entry.best_coord_step_index = entry.active_step_index;
             entry.best_coord_is_upcoming = false;
         }
     }
 
-    // 2. Otherwise pick the earliest non-completed step that has a coordinate (upcoming objective).
+    // 2. Otherwise pick the earliest non-completed step that has a non-landmark coordinate.
     if (!entry.best_coord.valid) {
         const size_t start_idx = (entry.active_step_index >= 0)
             ? static_cast<size_t>(entry.active_step_index)
             : 0u;
         for (size_t i = start_idx; i < entry.steps.size(); ++i) {
-            if (entry.steps[i].status != StepStatus::Completed && entry.steps[i].coord.valid) {
+            if (entry.steps[i].status != StepStatus::Completed &&
+                entry.steps[i].coord.valid &&
+                entry.steps[i].coord.source != CoordSource::LandmarkFallback) {
                 entry.best_coord = entry.steps[i].coord;
                 entry.best_coord_step_index = static_cast<int32_t>(i);
                 entry.best_coord_is_upcoming = (static_cast<int32_t>(i) != entry.active_step_index);
@@ -188,13 +197,25 @@ void resolve_best_objective(QuestEntry& entry, float player_x, float player_z) {
         }
     }
 
-    // 3. Last resort: any step in the chain with a coordinate (e.g. quest giver / return location).
+    // 3. Any step in the chain with a non-landmark coordinate (e.g. quest giver / return location).
+    if (!entry.best_coord.valid) {
+        for (size_t i = 0; i < entry.steps.size(); ++i) {
+            if (entry.steps[i].coord.valid && entry.steps[i].coord.source != CoordSource::LandmarkFallback) {
+                entry.best_coord = entry.steps[i].coord;
+                entry.best_coord_step_index = static_cast<int32_t>(i);
+                entry.best_coord_is_upcoming = true;
+                break;
+            }
+        }
+    }
+
+    // 4. Last resort (overlay-only, never placed on World Map): approximate landmark fallback.
     if (!entry.best_coord.valid) {
         for (size_t i = 0; i < entry.steps.size(); ++i) {
             if (entry.steps[i].coord.valid) {
                 entry.best_coord = entry.steps[i].coord;
                 entry.best_coord_step_index = static_cast<int32_t>(i);
-                entry.best_coord_is_upcoming = true;
+                entry.best_coord_is_upcoming = (static_cast<int32_t>(i) != entry.active_step_index);
                 break;
             }
         }
@@ -219,9 +240,24 @@ std::vector<size_t> filter_and_sort_quests(
 
     for (size_t i = 0; i < quests.size(); ++i) {
         const auto& q = quests[i];
-        if (category_filter == QuestCategory::World) {
-            // World tab shows unaccepted world encounters (plus challenges only when show_challenges is enabled).
-            if (q.is_active_journal_quest) {
+        if (category_filter == QuestCategory::Available) {
+            // Available tab shows unlocked, unaccepted quests (0x0101 / 0x0201) ready to pick up from quest givers.
+            if (q.lifecycle != QuestLifecycleStatus::NotStarted || !q.is_available_quest) {
+                continue;
+            }
+            if (!show_challenges && q.category == QuestCategory::Challenge) {
+                continue;
+            }
+        } else if (category_filter == QuestCategory::Completed) {
+            if (q.lifecycle != QuestLifecycleStatus::Completed) {
+                continue;
+            }
+            if (!show_challenges && q.category == QuestCategory::Challenge) {
+                continue;
+            }
+        } else if (category_filter == QuestCategory::World) {
+            // World tab shows unaccepted world triggers (plus challenges only when show_challenges is enabled).
+            if (q.is_active_journal_quest || q.lifecycle == QuestLifecycleStatus::Completed || q.is_available_quest) {
                 continue;
             }
             if (!show_challenges && q.category == QuestCategory::Challenge) {
@@ -233,6 +269,9 @@ std::vector<size_t> filter_and_sort_quests(
             }
         } else {
             // Active/Main/Faction/Side tabs show ONLY accepted active journal quests unless show_world_encounters is on.
+            if (q.lifecycle == QuestLifecycleStatus::Completed) {
+                continue;
+            }
             if (!show_world_encounters && !q.is_active_journal_quest) {
                 continue;
             }
@@ -272,7 +311,10 @@ std::vector<size_t> filter_and_sort_quests(
         out.push_back(i);
     }
 
-    const bool sort_by_distance_first = (category_filter == QuestCategory::World);
+    const bool sort_by_distance_first =
+        (category_filter == QuestCategory::World ||
+         category_filter == QuestCategory::Available ||
+         category_filter == QuestCategory::Completed);
 
     std::sort(out.begin(), out.end(), [&](size_t a_idx, size_t b_idx) {
         const auto& a = quests[a_idx];
@@ -1572,6 +1614,119 @@ bool is_hideable_learned_memory_level_gimmick(std::string_view level_gimmick_nam
     // Only hide one-time collectible Visione Memory Fragments (Visione_Chip and Visione_Chip_Sector).
     // Never hide Visione_Chip_Boss, which renders repeatable boss rematch markers on the World Map and Minimap.
     return level_gimmick_name == "Visione_Chip" || level_gimmick_name == "Visione_Chip_Sector";
+}
+
+QuestMapIconDecision decide_quest_map_icon(
+    QuestLifecycleStatus status,
+    QuestCategory category,
+    bool is_exact_coord,
+    bool show_quests_on_map,
+    bool show_not_started,
+    bool show_in_progress,
+    bool show_completed,
+    bool show_challenges,
+    bool nearby_only,
+    float distance_m,
+    float nearby_radius_m) noexcept {
+    QuestMapIconDecision dec{};
+    if (!show_quests_on_map || !is_exact_coord) {
+        return dec;
+    }
+    if (category == QuestCategory::Challenge && !show_challenges) {
+        return dec;
+    }
+    if (nearby_only) {
+        if (!std::isfinite(distance_m) || distance_m < 0.0f ||
+            !std::isfinite(nearby_radius_m) || distance_m > nearby_radius_m) {
+            return dec;
+        }
+    }
+    switch (status) {
+        case QuestLifecycleStatus::NotStarted:
+            if (!show_not_started) {
+                return dec;
+            }
+            dec.should_show = true;
+            dec.texture_id = kTexQuestNotStarted;
+            dec.fallback_template = "MapIcon_Gimmick(SignExclamation)";
+            return dec;
+        case QuestLifecycleStatus::InProgress:
+            if (!show_in_progress) {
+                return dec;
+            }
+            dec.should_show = true;
+            dec.texture_id = kTexQuestInProgress;
+            dec.fallback_template = "MapIcon_AreaMission(Target)";
+            return dec;
+        case QuestLifecycleStatus::Completed:
+            if (!show_completed) {
+                return dec;
+            }
+            dec.should_show = true;
+            dec.texture_id = kTexQuestCompleted;
+            dec.fallback_template = "MapIcon_Actor(TargetChecked)";
+            return dec;
+    }
+    return dec;
+}
+
+const char* quest_lifecycle_display_name(QuestLifecycleStatus status, UiLanguage lang) noexcept {
+    switch (status) {
+        case QuestLifecycleStatus::NotStarted:
+            return pick_lang_str(lang, "Not Started", "Nicht gestartet", "\xE6\x9C\xAA\xE5\xBC\x80\xE5\xA7\x8B");
+        case QuestLifecycleStatus::InProgress:
+            return pick_lang_str(lang, "In Progress", "In Arbeit", "\xE8\xBF\x9B\xE8\xA1\x8C\xE4\xB8\xAD");
+        case QuestLifecycleStatus::Completed:
+            return pick_lang_str(lang, "Completed", "Abgeschlossen", "\xE5\xB7\xB2\xE5\xAE\x8C\xE6\x88\x90");
+    }
+    return pick_lang_str(lang, "Quest", "Quest", "\xE4\xBB\xBB\xE5\x8A\xA1");
+}
+
+const char* quest_category_display_name(QuestCategory category, UiLanguage lang) noexcept {
+    switch (category) {
+        case QuestCategory::Main:
+            return pick_lang_str(lang, "Main Quest", "Hauptquest", "\xE4\xB8\xBB\xE7\xBA\xBF\xE4\xBB\xBB\xE5\x8A\xA1");
+        case QuestCategory::Faction:
+            return pick_lang_str(lang, "Faction Quest", "Fraktionsquest", "\xE9\x98\xB5\xE8\x90\xA5\xE4\xBB\xBB\xE5\x8A\xA1");
+        case QuestCategory::Side:
+            return pick_lang_str(lang, "Side Quest", "Nebenquest", "\xE6\x94\xAF\xE7\xBA\xBF\xE4\xBB\xBB\xE5\x8A\xA1");
+        case QuestCategory::Challenge:
+            return pick_lang_str(lang, "Challenge", "Herausforderung", "\xE6\x8C\x91\xE6\x88\x98");
+        case QuestCategory::World:
+            return pick_lang_str(lang, "World Encounter", "Welt-Ereignis", "\xE4\xB8\x96\xE7\x95\x8C\xE4\xBA\x8B\xE4\xBB\xB6");
+        case QuestCategory::Available:
+            return pick_lang_str(lang, "Available Quest", "Verf\xC3\xBCgbare Quest", "\xE5\x8F\xAF\xE6\x8E\xA5\xE4\xBB\xBB\xE5\x8A\xA1");
+        case QuestCategory::Completed:
+            return pick_lang_str(lang, "Completed Quest", "Abgeschlossene Quest", "\xE5\xB7\xB2\xE5\xAE\x8C\xE6\x88\x90\xE4\xBB\xBB\xE5\x8A\xA1");
+        case QuestCategory::All:
+        default:
+            return pick_lang_str(lang, "Quest", "Quest", "\xE4\xBB\xBB\xE5\x8A\xA1");
+    }
+}
+
+std::string build_quest_map_tooltip_description(
+    QuestLifecycleStatus status,
+    QuestCategory category,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z) {
+    std::string desc = quest_lifecycle_display_name(status, lang);
+    desc += " - ";
+    desc += quest_category_display_name(category, lang);
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const float bearing = compute_bearing_deg(player_x, player_z, target_x, target_z);
+        desc += "\n";
+        desc += format_distance(dist);
+        desc += " ";
+        desc += bearing_to_compass(bearing);
+        desc += format_elevation_delta(player_y, target_y);
+    }
+    return desc;
 }
 
 } // namespace nax::qh

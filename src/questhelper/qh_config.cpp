@@ -430,6 +430,18 @@ void parse_config_string(std::string_view content, QuestHelperConfig& cfg) {
                 parse_bool(val, cfg.reveal_teleporters_on_map);
             } else if (key == "showminimapiconsonworldmap") {
                 parse_bool(val, cfg.show_minimap_icons_on_world_map);
+            } else if (key == "showquestsonmap") {
+                parse_bool(val, cfg.show_quests_on_map);
+            } else if (key == "mapshownotstartedquests") {
+                parse_bool(val, cfg.map_show_not_started_quests);
+            } else if (key == "mapshowinprogressquests") {
+                parse_bool(val, cfg.map_show_in_progress_quests);
+            } else if (key == "mapshowcompletedquests") {
+                parse_bool(val, cfg.map_show_completed_quests);
+            } else if (key == "mapquestsnearbyonly") {
+                parse_bool(val, cfg.map_quests_nearby_only);
+            } else if (key == "mapshowchallengequests") {
+                parse_bool(val, cfg.map_show_challenge_quests);
             } else if (key == "resourcescanradiusmeters") {
                 parse_float_clocale(val, cfg.resource_scan_radius_meters);
             } else if (key == "audiofeedback") {
@@ -494,6 +506,12 @@ std::string serialize_config(const QuestHelperConfig& in_cfg) {
         << "HideLearnedMemoriesOnMap=" << (cfg.hide_learned_memories_on_map ? 1 : 0) << "\n"
         << "RevealTeleportersOnMap=" << (cfg.reveal_teleporters_on_map ? 1 : 0) << "\n"
         << "ShowMinimapIconsOnWorldMap=" << (cfg.show_minimap_icons_on_world_map ? 1 : 0) << "\n"
+        << "ShowQuestsOnMap=" << (cfg.show_quests_on_map ? 1 : 0) << "\n"
+        << "MapShowNotStartedQuests=" << (cfg.map_show_not_started_quests ? 1 : 0) << "\n"
+        << "MapShowInProgressQuests=" << (cfg.map_show_in_progress_quests ? 1 : 0) << "\n"
+        << "MapShowCompletedQuests=" << (cfg.map_show_completed_quests ? 1 : 0) << "\n"
+        << "MapQuestsNearbyOnly=" << (cfg.map_quests_nearby_only ? 1 : 0) << "\n"
+        << "MapShowChallengeQuests=" << (cfg.map_show_challenge_quests ? 1 : 0) << "\n"
         << "ResourceScanRadiusMeters=" << format_float_clocale(cfg.resource_scan_radius_meters) << "\n"
         << "AudioFeedback=" << (cfg.audio_feedback ? 1 : 0) << "\n"
         << "OverlayOpacity=" << static_cast<unsigned>(cfg.overlay_opacity) << "\n"
