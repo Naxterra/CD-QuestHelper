@@ -2539,6 +2539,22 @@ bool seh_scan_live_unknown_poi_icons(
             key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
             key.type = icon[kUiMapIconOffsetKey + 0x08];
             const uint32_t uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
+
+            // Never touch mod-placed Quest markers or Grey Abyss Nexus icons (whose addIcon param+0x48 is 0).
+            if (key.scene_idx == kQuestMapIconSceneSentinel ||
+                tex_id == kTexAbyssRuinsDisabled || tex_id == kTexAbyssRuinsSkyDisabled) {
+                return;
+            }
+            // Only restyle genuine undiscovered '?' icons (either a Node icon with is_discovered==0
+            // or an icon whose current DefaultIcon background-image is actually the '?' texture).
+            if (node_idx == 0xFFFFu) {
+                char cur_img[256] = {};
+                if (!seh_read_default_icon_bg_image_cstr(syms, const_cast<uint8_t*>(icon), cur_img, sizeof(cur_img)) ||
+                    !is_unknown_question_image_path(cur_img)) {
+                    return;
+                }
+            }
+
             const uint64_t stable_key = make_unknown_poi_stable_key(node_idx, key, uid);
 
             for (size_t k = 0; k < out_count; ++k) {
@@ -3208,7 +3224,6 @@ bool seh_collect_live_non_npc_world_map_icons(
             const uint32_t npc_sched_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetNpcSchedIdx);
             if (npc_sched_idx != 0xFFFFFFFFu) return;
             const uint16_t node_idx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetNodeIdx);
-            const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
             UiMapIconKey key{};
             key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
             key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
@@ -8092,8 +8107,11 @@ void QuestGameBridge::build_vendor_catalog_once() {
     seen_vendor_item.reserve(4096);
     std::vector<RawShopItemEntry> shop_items;
     uint32_t vendor_count = 0;
+    uint32_t diag_char = 0;
+    uint32_t diag_npc = 0;
+    uint32_t diag_shop = 0;
 
-    const uint32_t sched_limit = std::min<uint32_t>(sched_mgr.count, 16384u);
+    const uint32_t sched_limit = std::min<uint32_t>(sched_mgr.count, 262144u);
     for (uint32_t si = 0; si < sched_limit; ++si) {
         uint32_t skey = 0;
         const uint8_t* sname_obj = nullptr;
@@ -8109,6 +8127,7 @@ void QuestGameBridge::build_vendor_catalog_once() {
         if (!seh_read_u16_safe(sched_sub + 0x78, char_idx) || char_idx == 0xFFFFu || char_idx >= char_mgr.count) {
             continue;
         }
+        ++diag_char;
         uint32_t ckey = 0;
         const uint8_t* cname_obj = nullptr;
         const uint8_t* cinfo = nullptr;
@@ -8119,6 +8138,7 @@ void QuestGameBridge::build_vendor_catalog_once() {
         if (!seh_read_u16_safe(cinfo + 0xA4, npc_info_idx) || npc_info_idx == 0xFFFFu || npc_info_idx >= npc_mgr.count) {
             continue;
         }
+        ++diag_npc;
         uint32_t nkey = 0;
         const uint8_t* nname_obj = nullptr;
         const uint8_t* ninfo = nullptr;
@@ -8129,6 +8149,7 @@ void QuestGameBridge::build_vendor_catalog_once() {
         if (!seh_read_u16_safe(ninfo + 0x12, shop_idx) || shop_idx == 0xFFFFu || shop_idx >= shop_mgr.count) {
             continue;
         }
+        ++diag_shop;
         if (!seh_read_shop_items(shop_mgr, shop_idx, shop_items)) {
             continue;
         }
@@ -8194,8 +8215,8 @@ void QuestGameBridge::build_vendor_catalog_once() {
 
     vendor_catalog_built_ = true;
     nax::Logger::instance().info(
-        "QuestHelper cached %zu Item-to-Vendor offers across %u merchants from g_shop_info_mgr.",
-        cached_vendor_offers_.size(), vendor_count);
+        "QuestHelper cached %zu Item-to-Vendor offers across %u merchants (sched=%u char=%u npc=%u shop=%u).",
+        cached_vendor_offers_.size(), vendor_count, sched_limit, diag_char, diag_npc, diag_shop);
 }
 
 void QuestGameBridge::build_quest_map_catalog_once() {

@@ -2911,9 +2911,9 @@ void QuestOverlay::paint(HWND hwnd) {
             const CompletionCounter ov = s.overall();
             char pct_buf[32];
             std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%% (%u/%u)", ov.percent(), ov.done, ov.total);
-            draw_text_line(hdc, font_bold_, RECT{crc.left + 10, crc.top + 3, crc.right - 118, crc.top + 21},
+            draw_text_line(hdc, font_bold_, RECT{crc.left + 10, crc.top + 3, crc.right - 150, crc.top + 21},
                 utf8_to_wide(region_display_name(s.region, cfg_copy.language)), sel ? kColText : kColText);
-            draw_text_line(hdc, font_bold_, RECT{crc.right - 116, crc.top + 3, crc.right - 10, crc.top + 21},
+            draw_text_line(hdc, font_bold_, RECT{crc.right - 148, crc.top + 3, crc.right - 10, crc.top + 21},
                 utf8_to_wide(pct_buf), ov.missing() == 0 && ov.total > 0 ? kColGreen : kColGold, DT_RIGHT);
 
             // Progress bar
