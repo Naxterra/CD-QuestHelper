@@ -344,6 +344,15 @@ constexpr size_t kMaxUnknownPoiMarkers = 512;
 std::unordered_map<uint64_t, RestyledUnknownPoi> g_restyled_unknown_pois;
 uint8_t g_last_poi_tooltip_apply_count = 0;
 
+struct CachedNpcWorldPos {
+    uint32_t npc_sched_idx = 0xFFFFFFFFu;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+std::mutex g_live_npc_pos_mutex;
+std::unordered_map<uint32_t, CachedNpcWorldPos> g_live_npc_pos_by_sched;
+
 // UI-update-thread-only tooltip & map reconciliation cache (accessed exclusively inside nax_qh_ui_frame_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
 uint16_t g_last_hovered_mirrored_tex = 0xFFFFu;
@@ -2152,8 +2161,12 @@ bool seh_scan_live_unknown_merchant_icons(
     LiveUnknownMerchantCandidate* out_arr,
     size_t max_out,
     size_t& out_count,
-    UnknownMerchantScanDiag* out_diag = nullptr) noexcept {
+    UnknownMerchantScanDiag* out_diag = nullptr,
+    CachedNpcWorldPos* out_pos_arr = nullptr,
+    size_t max_pos = 0,
+    size_t* out_pos_count = nullptr) noexcept {
     out_count = 0;
+    if (out_pos_count) *out_pos_count = 0;
     if (out_diag) {
         *out_diag = UnknownMerchantScanDiag{};
     }
@@ -2219,11 +2232,23 @@ bool seh_scan_live_unknown_merchant_icons(
             }
         };
 
-        // Pass 1: Harvest live background-image paths from already-discovered NPC icons on WorldMap.
+        // Pass 1: Harvest live background-image paths from already-discovered NPC icons on WorldMap,
+        // and record live (npc_sched_idx -> world pos) into caller's POD buffer for Vendor Pin buttons.
         visit_all_icons([&](const uint8_t* icon) noexcept {
             if (!icon) return;
             const uint32_t npc_sched_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetNpcSchedIdx);
-            if (npc_sched_idx == 0xFFFFFFFFu || icon[kUiMapIconOffsetIsDiscovered] == 0u) {
+            if (npc_sched_idx == 0xFFFFFFFFu) {
+                return;
+            }
+            if (out_pos_arr && out_pos_count && *out_pos_count < max_pos) {
+                const float ix = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
+                const float iy = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
+                const float iz = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
+                if (is_coord_nonzero(ix, iy, iz)) {
+                    out_pos_arr[(*out_pos_count)++] = CachedNpcWorldPos{npc_sched_idx, ix, iy, iz};
+                }
+            }
+            if (icon[kUiMapIconOffsetIsDiscovered] == 0u) {
                 return;
             }
             char live_img[256] = {};
@@ -4113,11 +4138,20 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
     if (reveal_merchants && world_ready && g_server_syms.can_reveal_unknown_merchants() &&
         (just_opened || merch_sync_req)) {
         std::vector<LiveUnknownMerchantCandidate> live_unknown(kMaxUnknownMerchantMarkers);
+        std::vector<CachedNpcWorldPos> live_npc_positions(1024);
         size_t live_unknown_cnt = 0;
+        size_t live_npc_pos_cnt = 0;
         UnknownMerchantScanDiag mdiag{};
         if (seh_scan_live_unknown_merchant_icons(
                 g_server_syms, wm.obj,
-                live_unknown.data(), live_unknown.size(), live_unknown_cnt, &mdiag)) {
+                live_unknown.data(), live_unknown.size(), live_unknown_cnt, &mdiag,
+                live_npc_positions.data(), live_npc_positions.size(), &live_npc_pos_cnt)) {
+            if (live_npc_pos_cnt > 0) {
+                std::lock_guard<std::mutex> lk(g_live_npc_pos_mutex);
+                for (size_t i = 0; i < live_npc_pos_cnt; ++i) {
+                    g_live_npc_pos_by_sched[live_npc_positions[i].npc_sched_idx] = live_npc_positions[i];
+                }
+            }
             static bool s_logged_merchant_diag = false;
             if (!s_logged_merchant_diag && mdiag.total_icons_seen > 0) {
                 s_logged_merchant_diag = true;
@@ -8237,8 +8271,12 @@ void QuestGameBridge::build_vendor_catalog_once() {
         const MerchantCategory mcat = classify_merchant_category(merch_role + " " + npc_int + " " + char_int);
 
         float vx = 0.0f, vy = 0.0f, vz = 0.0f;
-        const bool has_pos = seh_lookup_nsm_schedule_pos(syms_.g_world_mgr, skey, vx, vy, vz);
-        WorldRegion vreg = classify_region_from_identifier(sched_int);
+        bool has_pos = seh_lookup_nsm_schedule_pos(syms_.g_world_mgr, skey, vx, vy, vz);
+        if (!has_pos && si != 0u) {
+            has_pos = seh_lookup_nsm_schedule_pos(syms_.g_world_mgr, si, vx, vy, vz);
+        }
+        WorldRegion vreg = classify_region_from_identifier(merch_role);
+        if (vreg == WorldRegion::All) vreg = classify_region_from_identifier(sched_int);
         if (vreg == WorldRegion::All) vreg = classify_region_from_identifier(char_int);
         if (vreg == WorldRegion::All && has_pos) vreg = find_nearest_landmark_region(vx, vz);
 
@@ -9041,9 +9079,23 @@ bool QuestGameBridge::capture_quest_snapshot(
 
     // 3b4. Populate Item-to-Vendor catalog with live distances from player (only when overlay is open).
     if (include_vendor_offers && vendor_catalog_built_) {
+        std::unordered_map<uint32_t, CachedNpcWorldPos> live_npc_pos;
+        {
+            std::lock_guard<std::mutex> lk(g_live_npc_pos_mutex);
+            live_npc_pos = g_live_npc_pos_by_sched;
+        }
         out_snapshot.vendor_offers.reserve(cached_vendor_offers_.size());
         for (const auto& base_v : cached_vendor_offers_) {
             VendorItemOffer v = base_v;
+            if (!v.has_coord && !live_npc_pos.empty()) {
+                const auto pit = live_npc_pos.find(v.npc_sched_idx);
+                if (pit != live_npc_pos.end()) {
+                    v.has_coord = true;
+                    v.x = pit->second.x;
+                    v.y = pit->second.y;
+                    v.z = pit->second.z;
+                }
+            }
             if (v.has_coord && have_player_pos_live) {
                 v.distance_m = horizontal_distance(ps.px, ps.pz, v.x, v.z);
                 v.bearing_deg = compute_bearing_deg(ps.px, ps.pz, v.x, v.z);
