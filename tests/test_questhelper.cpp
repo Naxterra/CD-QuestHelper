@@ -1488,6 +1488,149 @@ void unknown_merchant_category_labels_tooltips_and_config_round_trip() {
     CHECK(tt_desc.find("100 m N") != std::string::npos);
 }
 
+void undiscovered_poi_tooltip_formats_localized_title_distance_and_desc() {
+    std::string title;
+    std::string desc;
+    nax::qh::build_undiscovered_poi_tooltip(
+        "Kilnden Watchtower", "Old stone tower overlooking Hernand.", "MapIcon_Landmark_Tower",
+        nax::qh::UiLanguage::English, 100.0f, 20.0f, 100.0f, 250.0f, 20.0f, 100.0f, title, desc);
+    CHECK(title == "Kilnden Watchtower");
+    CHECK(desc.find("Undiscovered") != std::string::npos);
+    CHECK(desc.find("150 m E") != std::string::npos);
+    CHECK(desc.find("Old stone tower overlooking Hernand.") != std::string::npos);
+
+    nax::qh::build_undiscovered_poi_tooltip(
+        "???", "???", "MapIcon_Facility_Forge_01",
+        nax::qh::UiLanguage::German, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, title, desc);
+    CHECK(title.find("Facility") != std::string::npos && title.find("Forge") != std::string::npos);
+    CHECK(desc == "Unentdeckt");
+}
+
+void region_completion_summaries_aggregate_all_categories_and_percentages() {
+    nax::qh::QuestWorldSnapshot snap{};
+    nax::qh::QuestEntry q1{};
+    q1.mission_key = 10;
+    q1.region = nax::qh::WorldRegion::Hernand;
+    q1.category = nax::qh::QuestCategory::Side;
+    q1.lifecycle = nax::qh::QuestLifecycleStatus::Completed;
+    snap.quests.push_back(q1);
+
+    nax::qh::QuestEntry q2{};
+    q2.mission_key = 11;
+    q2.region = nax::qh::WorldRegion::Hernand;
+    q2.category = nax::qh::QuestCategory::Side;
+    q2.lifecycle = nax::qh::QuestLifecycleStatus::InProgress;
+    snap.quests.push_back(q2);
+
+    nax::qh::MemoryFragmentEntry m1{};
+    m1.knowledge_key = 100;
+    m1.region = nax::qh::WorldRegion::Hernand;
+    m1.is_learned = true;
+    snap.memory_fragments.push_back(m1);
+
+    nax::qh::TeleporterEntry tp1{};
+    tp1.knowledge_key = 200;
+    tp1.region = nax::qh::WorldRegion::Pailune;
+    tp1.is_unlocked = false;
+    snap.teleporters.push_back(tp1);
+
+    nax::qh::CompletionPoiEntry p1{};
+    p1.unique_id = 300;
+    p1.kind = nax::qh::CompletionPoiKind::MountTaming;
+    p1.region = nax::qh::WorldRegion::Pailune;
+    p1.is_completed = true;
+    snap.completion_pois.push_back(p1);
+
+    const auto sums = nax::qh::compute_region_completion_summaries(snap);
+    CHECK(sums.size() == 8u);
+    CHECK(sums[0].region == nax::qh::WorldRegion::All);
+    CHECK(sums[0].overall().done == 3u);
+    CHECK(sums[0].overall().total == 5u);
+    CHECK(sums[1].region == nax::qh::WorldRegion::Hernand);
+    CHECK(sums[1].quests.done == 1u && sums[1].quests.total == 2u);
+    CHECK(sums[1].memories.done == 1u && sums[1].memories.total == 1u);
+    CHECK(sums[2].region == nax::qh::WorldRegion::Pailune);
+    CHECK(sums[2].teleporters.done == 0u && sums[2].teleporters.total == 1u);
+    CHECK(sums[2].mounts.done == 1u && sums[2].mounts.total == 1u);
+}
+
+void cleanup_route_selects_nearest_missing_skips_excluded_and_detects_completion() {
+    nax::qh::QuestWorldSnapshot snap{};
+    snap.player_x = 100.0f;
+    snap.player_y = 10.0f;
+    snap.player_z = 100.0f;
+
+    nax::qh::MemoryFragmentEntry m_near{};
+    m_near.knowledge_key = 501;
+    m_near.region = nax::qh::WorldRegion::Hernand;
+    m_near.title = "Near Memory";
+    m_near.is_learned = false;
+    m_near.x = 140.0f; m_near.y = 10.0f; m_near.z = 100.0f;
+    snap.memory_fragments.push_back(m_near);
+
+    nax::qh::TeleporterEntry tp_far{};
+    tp_far.knowledge_key = 601;
+    tp_far.region = nax::qh::WorldRegion::Hernand;
+    tp_far.title = "Far Nexus";
+    tp_far.is_unlocked = false;
+    tp_far.x = 400.0f; tp_far.y = 10.0f; tp_far.z = 100.0f;
+    snap.teleporters.push_back(tp_far);
+
+    nax::qh::CleanupRouteTarget target{};
+    uint32_t rem = 0;
+    CHECK(nax::qh::select_nearest_cleanup_target(
+        snap, nax::qh::WorldRegion::Hernand, nax::qh::kCleanupMaskAll, {}, target, rem));
+    CHECK(rem == 2u);
+    CHECK(target.kind == nax::qh::CleanupTargetKind::Memory);
+    CHECK(target.unique_id == 501u);
+    CHECK(!nax::qh::is_cleanup_target_completed(snap, target.kind, target.unique_id));
+
+    // Skipping the nearest target must select the next nearest (Far Nexus).
+    std::vector<uint64_t> skipped = {target.route_key()};
+    CHECK(nax::qh::select_nearest_cleanup_target(
+        snap, nax::qh::WorldRegion::Hernand, nax::qh::kCleanupMaskAll, skipped, target, rem));
+    CHECK(rem == 1u);
+    CHECK(target.kind == nax::qh::CleanupTargetKind::Teleporter);
+    CHECK(target.unique_id == 601u);
+
+    // Marking the memory learned must be detected live.
+    snap.memory_fragments[0].is_learned = true;
+    CHECK(nax::qh::is_cleanup_target_completed(snap, nax::qh::CleanupTargetKind::Memory, 501u));
+}
+
+void completion_poi_classification_and_missing_only_filter_work() {
+    CHECK(nax::qh::classify_completion_poi_kind("Knowledge_Mount_WildHorse_01", "Mounts") == nax::qh::CompletionPoiKind::MountTaming);
+    CHECK(nax::qh::classify_completion_poi_kind("Knowledge_Faction_Greymane", "Factions") == nax::qh::CompletionPoiKind::Faction);
+    CHECK(nax::qh::classify_completion_poi_kind("Knowledge_Book_OldChronicle", "Lore") == nax::qh::CompletionPoiKind::KnowledgeBook);
+    CHECK(nax::qh::classify_completion_poi_kind("Knowledge_Puzzle_Tokamak_01", "World") == nax::qh::CompletionPoiKind::WorldPuzzleChest);
+    CHECK(nax::qh::classify_completion_poi_kind("Knowledge_Node_Hernand_Castle", "Region") == nax::qh::CompletionPoiKind::LandmarkPoi);
+
+    std::vector<nax::qh::CompletionPoiEntry> pois(2);
+    pois[0].unique_id = 1; pois[0].title = "Done Book"; pois[0].kind = nax::qh::CompletionPoiKind::KnowledgeBook; pois[0].is_completed = true;
+    pois[1].unique_id = 2; pois[1].title = "Missing Book"; pois[1].kind = nax::qh::CompletionPoiKind::KnowledgeBook; pois[1].is_completed = false;
+    const auto missing = nax::qh::filter_and_sort_completion_pois(
+        pois, nax::qh::WorldRegion::All, nax::qh::CompletionPoiKind::KnowledgeBook, false, "");
+    CHECK(missing.size() == 1u && missing[0] == 1u);
+}
+
+void vendor_offer_search_filters_by_item_merchant_region_and_buyable() {
+    std::vector<nax::qh::VendorItemOffer> offers(3);
+    offers[0].item_name = "Iron Arrow"; offers[0].merchant_name = "Gideon"; offers[0].merchant_role = "Blacksmith";
+    offers[0].region = nax::qh::WorldRegion::Hernand; offers[0].is_buyable = true; offers[0].has_coord = true; offers[0].distance_m = 120.0f;
+    offers[1].item_name = "Iron Ingot"; offers[1].merchant_name = "Marta"; offers[1].merchant_role = "Material Merchant";
+    offers[1].region = nax::qh::WorldRegion::Pailune; offers[1].is_buyable = true; offers[1].has_coord = true; offers[1].distance_m = 50.0f;
+    offers[2].item_name = "Iron Scrap"; offers[2].merchant_name = "Gideon"; offers[2].merchant_role = "Blacksmith";
+    offers[2].region = nax::qh::WorldRegion::Hernand; offers[2].is_buyable = false; offers[2].is_sellable = true; offers[2].has_coord = true; offers[2].distance_m = 120.0f;
+
+    const auto buy_iron = nax::qh::filter_and_sort_vendor_offers(offers, nax::qh::WorldRegion::All, true, "iron");
+    CHECK(buy_iron.size() == 2u);
+    CHECK(buy_iron[0] == 1u); // closer (50m < 120m)
+    CHECK(buy_iron[1] == 0u);
+
+    const auto hernand_all = nax::qh::filter_and_sort_vendor_offers(offers, nax::qh::WorldRegion::Hernand, false, "Gideon");
+    CHECK(hernand_all.size() == 2u);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1545,6 +1688,11 @@ int main(int argc, char** argv) {
     run_test("filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords", filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords);
     run_test("main_quest_classification_and_sort_modes_distance_name_recent_work", main_quest_classification_and_sort_modes_distance_name_recent_work);
     run_test("unknown_merchant_category_labels_tooltips_and_config_round_trip", unknown_merchant_category_labels_tooltips_and_config_round_trip);
+    run_test("undiscovered_poi_tooltip_formats_localized_title_distance_and_desc", undiscovered_poi_tooltip_formats_localized_title_distance_and_desc);
+    run_test("region_completion_summaries_aggregate_all_categories_and_percentages", region_completion_summaries_aggregate_all_categories_and_percentages);
+    run_test("cleanup_route_selects_nearest_missing_skips_excluded_and_detects_completion", cleanup_route_selects_nearest_missing_skips_excluded_and_detects_completion);
+    run_test("completion_poi_classification_and_missing_only_filter_work", completion_poi_classification_and_missing_only_filter_work);
+    run_test("vendor_offer_search_filters_by_item_merchant_region_and_buyable", vendor_offer_search_filters_by_item_merchant_region_and_buyable);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

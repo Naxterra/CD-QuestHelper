@@ -346,12 +346,28 @@ def run_all(exe_path: str) -> int:
         assert bytes.fromhex("488B41580FB75078") in code, "NpcScheduleInfo+0x58 -> +0x78 char_idx chain not found in code"
         assert bytes.fromhex("488B4948488B0133D2FF5008") in code, "NpcInfo+0x48 localized role ILocString chain not found in code"
 
-        # Verify WorldMap tooltip mode +0xB5C = 0x0A and WorldMap+0x5E8 NPC tooltip panel offsets
-        # (+0xD0 npc_sched_idx, +0x130 title, +0x160 body desc).
+        # Verify WorldMap tooltip mode +0xB5C = 0x0A and WorldMap+0x5E8 NPC/Node tooltip panel offsets
+        # (+0xD0 npc_sched_idx, +0xD4 node_idx, +0x130 title, +0x160 body desc).
         assert bytes.fromhex("41C6865C0B00000A") in code, "WorldMap+0xB5C tooltip mode offset not found in code"
         assert bytes.fromhex("488B8FE8050000") in code, "WorldMap+0x5E8 NPC tooltip panel offset not found in code"
         assert bytes.fromhex("488B9E30010000") in code, "NpcTooltip+0x130 title element offset not found in code"
         assert bytes.fromhex("488B9E60010000") in code, "NpcTooltip+0x160 body desc element offset not found in code"
+
+        # v1.5.0: Verify non-merchant '?' WorldMapIcon +0xDC (node_idx), NodeTooltip +0xD4 (node_idx),
+        # NodeInfo +0x1A/+0xC8/+0x118/+0x138/+0x158/+0x178, UIMapTextureInfo +0xB8 (ILocString* name),
+        # and ShopInfo +0x50/+0x58 stride 0x68 (+0x35 buyable, +0x36 sellable, +0x38 -> +0x50 item_idx).
+        assert bytes.fromhex("410FB786DC000000") in code, "WorldMapIcon+0xDC node_idx offset not found in code"
+        assert bytes.fromhex("668981D4000000") in code, "WorldMap+0x5E8 NodeTooltip+0xD4 node_idx offset not found in code"
+        assert bytes.fromhex("6639411A") in code, "NodeInfo+0x1A parent_node_idx offset not found in code"
+        assert bytes.fromhex("440FB7A2C8000000") in code, "NodeInfo+0xC8 icon_str_idx offset not found in code"
+        assert bytes.fromhex("488B8918010000") in code, "NodeInfo+0x118 base name ILocString offset not found in code"
+        assert bytes.fromhex("488B8938010000") in code, "NodeInfo+0x138 discovered name ILocString offset not found in code"
+        assert bytes.fromhex("488B8958010000") in code, "NodeInfo+0x158 base desc ILocString offset not found in code"
+        assert bytes.fromhex("488B8978010000") in code, "NodeInfo+0x178 discovered desc ILocString offset not found in code"
+        assert bytes.fromhex("488B89B8000000") in code, "UIMapTextureInfo+0xB8 localized name ILocString offset not found in code"
+        assert bytes.fromhex("488B79508B4158486BC868") in code, "ShopInfo+0x50/+0x58 stride 0x68 not found in code"
+        assert bytes.fromhex("807F36007410488B473880787800750666395850") in code, "ShopItemEntry+0x36/+0x38->+0x50/+0x78 not found in code"
+        assert bytes.fromhex("41807F35007410498B473880787800750666395850") in code, "ShopItemEntry+0x35/+0x38->+0x50/+0x78 not found in code"
 
     def test_questhelper_source_contains_zero_code_patching_apis():
         forbidden = (

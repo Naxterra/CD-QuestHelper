@@ -227,7 +227,8 @@ public:
         uint64_t now_ms,
         uint32_t focus_mission_key,
         const std::string& nearby_search_query,
-        QuestWorldSnapshot& out_snapshot);
+        QuestWorldSnapshot& out_snapshot,
+        bool include_vendor_offers = true);
 
     // Execute a pending native map pin set/clear request on the embedded server worker shard.
     // Returns false if a previous pin command is still in flight or world is not ready.
@@ -270,6 +271,8 @@ private:
     void build_bounty_cache_once();
     void build_landmark_cache_once();
     void build_teleporter_cache_once();
+    void build_completion_poi_cache_once();
+    void build_vendor_catalog_once();
     void build_quest_map_catalog_once();
     bool ensure_vanilla_map_icon_backups_locked();
     void ensure_early_teleporter_kn_table_locked();
@@ -287,6 +290,8 @@ private:
     bool bounty_cache_built_ = false;
     bool landmark_cache_built_ = false;
     bool teleporter_cache_built_ = false;
+    bool completion_poi_cache_built_ = false;
+    bool vendor_catalog_built_ = false;
     bool quest_map_catalog_built_ = false;
     struct CachedQuestMapCatalogEntry {
         uint16_t mission_idx = 0xFFFFu;
@@ -305,6 +310,8 @@ private:
     std::unordered_map<uint32_t, uint16_t> mission_key_to_idx_;
     std::vector<MemoryFragmentEntry> cached_memory_fragments_;
     std::vector<TeleporterEntry> cached_teleporters_;
+    std::vector<CompletionPoiEntry> cached_completion_pois_;
+    std::vector<VendorItemOffer> cached_vendor_offers_;
     struct VanillaMapIconBackup {
         uint8_t* info_ptr = nullptr;
         uint16_t orig_tex18 = 0xFFFFu;

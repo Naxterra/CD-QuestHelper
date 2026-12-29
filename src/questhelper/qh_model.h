@@ -112,6 +112,7 @@ struct QuestEntry {
     std::string parent_quest_title;
     QuestCategory category = QuestCategory::Side;
     QuestLifecycleStatus lifecycle = QuestLifecycleStatus::InProgress;
+    WorldRegion region = WorldRegion::All;
     uint64_t accept_timestamp = 0;
     bool is_active_journal_quest = false;
     bool is_available_quest = false; // Unlocked 0x0101 / 0x0201 quest ready to accept from quest giver
@@ -219,12 +220,160 @@ struct TeleporterEntry {
     std::string compass_dir;
 };
 
+enum class CompletionPoiKind : uint8_t {
+    All = 0,
+    LandmarkPoi = 1,
+    KnowledgeBook = 2,
+    MountTaming = 3,
+    Faction = 4,
+    WorldPuzzleChest = 5,
+};
+
+struct CompletionPoiEntry {
+    uint32_t unique_id = 0;
+    uint16_t knowledge_idx = 0xFFFFu;
+    uint16_t node_idx = 0xFFFFu;
+    CompletionPoiKind kind = CompletionPoiKind::LandmarkPoi;
+    WorldRegion region = WorldRegion::All;
+    std::string internal_name;
+    std::string title;
+    std::string subtitle;
+    bool is_completed = false;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+enum class MerchantCategory : uint8_t {
+    Unknown = 0,
+    Blacksmith,
+    Weapon,
+    Armor,
+    Apothecary,
+    Stable,
+    Cook,
+    Tailor,
+    Barber,
+    Storage,
+    Trade,
+    Jeweler,
+    Material,
+    Furniture,
+    Fishing,
+    GeneralGoods,
+    Bookseller,
+    Secret,
+    Count
+};
+
+struct VendorItemOffer {
+    uint32_t npc_sched_idx = 0xFFFFFFFFu;
+    uint16_t shop_idx = 0xFFFFu;
+    uint16_t item_idx = 0xFFFFu;
+    MerchantCategory category = MerchantCategory::Unknown;
+    WorldRegion region = WorldRegion::All;
+    std::string item_name;
+    std::string item_internal;
+    std::string merchant_name;
+    std::string merchant_role;
+    std::string unlock_hint;
+    int32_t max_stock = -1;
+    bool is_buyable = true;
+    bool is_sellable = false;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+};
+
+inline constexpr uint32_t kCleanupMaskQuests = 1u << 0;
+inline constexpr uint32_t kCleanupMaskMemories = 1u << 1;
+inline constexpr uint32_t kCleanupMaskBounties = 1u << 2;
+inline constexpr uint32_t kCleanupMaskTeleporters = 1u << 3;
+inline constexpr uint32_t kCleanupMaskPois = 1u << 4;
+inline constexpr uint32_t kCleanupMaskAll = 0x1Fu;
+
+enum class CleanupTargetKind : uint8_t {
+    Quest = 0,
+    Memory = 1,
+    Bounty = 2,
+    Teleporter = 3,
+    Poi = 4,
+};
+
+struct CleanupRouteTarget {
+    CleanupTargetKind kind = CleanupTargetKind::Memory;
+    uint32_t unique_id = 0;
+    WorldRegion region = WorldRegion::All;
+    std::string title;
+    std::string subtitle;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    float bearing_deg = 0.0f;
+    std::string compass_dir;
+
+    uint64_t route_key() const noexcept {
+        return (static_cast<uint64_t>(kind) << 32) | static_cast<uint64_t>(unique_id);
+    }
+};
+
+struct CleanupRouteStatus {
+    bool active = false;
+    WorldRegion region = WorldRegion::All;
+    uint32_t category_mask = kCleanupMaskAll;
+    uint32_t completed_in_session = 0;
+    uint32_t remaining_count = 0;
+    bool has_target = false;
+    CleanupRouteTarget current_target{};
+};
+
+struct CompletionCounter {
+    uint32_t done = 0;
+    uint32_t total = 0;
+    uint32_t missing() const noexcept { return (total > done) ? (total - done) : 0u; }
+    float percent() const noexcept {
+        return (total > 0u) ? (100.0f * static_cast<float>(done) / static_cast<float>(total)) : 100.0f;
+    }
+};
+
+struct RegionCompletionSummary {
+    WorldRegion region = WorldRegion::All;
+    CompletionCounter quests{};
+    CompletionCounter memories{};
+    CompletionCounter bounties{};
+    CompletionCounter teleporters{};
+    CompletionCounter pois{};
+    CompletionCounter mounts{};
+    CompletionCounter factions{};
+    CompletionCounter puzzles{};
+
+    CompletionCounter overall() const noexcept {
+        CompletionCounter c{};
+        c.done = quests.done + memories.done + bounties.done + teleporters.done +
+                 pois.done + mounts.done + factions.done + puzzles.done;
+        c.total = quests.total + memories.total + bounties.total + teleporters.total +
+                  pois.total + mounts.total + factions.total + puzzles.total;
+        return c;
+    }
+};
+
 struct QuestWorldSnapshot {
     bool world_ready = false;
     bool pin_api_ready = false;
     bool memory_fragments_ready = false;
     bool bounties_ready = false;
     bool teleporters_ready = false;
+    bool completion_pois_ready = false;
+    bool vendor_catalog_ready = false;
     uint64_t snapshot_tick_ms = 0;
     float player_x = 0.0f;
     float player_y = 0.0f;
@@ -233,13 +382,17 @@ struct QuestWorldSnapshot {
     uint32_t memory_learned_count = 0;
     uint32_t bounty_completed_count = 0;
     uint32_t teleporter_unlocked_count = 0;
+    uint32_t poi_completed_count = 0;
     ActivePinStatus active_pin{};
+    CleanupRouteStatus cleanup_route{};
     std::string nearby_filter_label;
     std::vector<QuestEntry> quests;
     std::vector<NearbyResourceMatch> nearby_matches;
     std::vector<MemoryFragmentEntry> memory_fragments;
     std::vector<BountyEntry> bounties;
     std::vector<TeleporterEntry> teleporters;
+    std::vector<CompletionPoiEntry> completion_pois;
+    std::vector<VendorItemOffer> vendor_offers;
 };
 
 // Pure geometry & compass utilities
@@ -265,28 +418,6 @@ inline constexpr uint16_t kTexQuestInProgress = 0x01E2u; // Area_MissionTarget (
 inline constexpr uint16_t kTexQuestCompleted = 0x000Bu;  // Actor_StageTargetChecked (checkmark)
 inline constexpr uint32_t kQuestMapIconSceneSentinel = 0x5148514Du;    // 'QHQM' non-colliding scene_idx for mod-placed quest icons
 
-enum class MerchantCategory : uint8_t {
-    Unknown = 0,
-    Blacksmith,
-    Weapon,
-    Armor,
-    Apothecary,
-    Stable,
-    Cook,
-    Tailor,
-    Barber,
-    Storage,
-    Trade,
-    Jeweler,
-    Material,
-    Furniture,
-    Fishing,
-    GeneralGoods,
-    Bookseller,
-    Secret,
-    Count
-};
-
 MerchantCategory classify_merchant_category(std::string_view hint) noexcept;
 const char* merchant_category_display_name(MerchantCategory category, UiLanguage lang) noexcept;
 std::string format_merchant_category_label(std::string_view tex_name_or_tpl, UiLanguage lang);
@@ -302,6 +433,20 @@ std::string build_undiscovered_merchant_tooltip_description(
 void build_undiscovered_merchant_tooltip(
     std::string_view localized_role,
     std::string_view npc_name,
+    std::string_view fallback_hint,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z,
+    std::string& out_title,
+    std::string& out_desc);
+
+void build_undiscovered_poi_tooltip(
+    std::string_view localized_title,
+    std::string_view localized_desc,
     std::string_view fallback_hint,
     UiLanguage lang,
     float player_x,
@@ -507,5 +652,40 @@ bool match_dynamic_quest_landmark(
     ObjectiveCoord& out_coord);
 
 std::string format_friendly_gimmick_name(std::string_view internal_name);
+
+// v1.5.0: Region Completion Dashboard, Auto-Advancing Cleanup Route, Expanded 100% Categories, and Vendor Search
+CompletionPoiKind classify_completion_poi_kind(
+    std::string_view internal_name,
+    std::string_view group_name) noexcept;
+const char* completion_poi_kind_display_name(CompletionPoiKind kind, UiLanguage lang) noexcept;
+const char* cleanup_target_kind_display_name(CleanupTargetKind kind, UiLanguage lang) noexcept;
+
+std::vector<RegionCompletionSummary> compute_region_completion_summaries(const QuestWorldSnapshot& snap);
+
+std::vector<size_t> filter_and_sort_completion_pois(
+    const std::vector<CompletionPoiEntry>& pois,
+    WorldRegion region_filter,
+    CompletionPoiKind kind_filter,
+    bool show_completed,
+    std::string_view search_query);
+
+std::vector<size_t> filter_and_sort_vendor_offers(
+    const std::vector<VendorItemOffer>& offers,
+    WorldRegion region_filter,
+    bool buyable_only,
+    std::string_view search_query);
+
+bool select_nearest_cleanup_target(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    uint32_t category_mask,
+    const std::vector<uint64_t>& skipped_keys,
+    CleanupRouteTarget& out_target,
+    uint32_t& out_remaining_count);
+
+bool is_cleanup_target_completed(
+    const QuestWorldSnapshot& snap,
+    CleanupTargetKind kind,
+    uint32_t unique_id) noexcept;
 
 } // namespace nax::qh

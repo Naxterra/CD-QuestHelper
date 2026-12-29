@@ -15,6 +15,19 @@
 
 namespace nax::qh {
 
+struct CleanupRouteCommand {
+    enum class Type : uint8_t {
+        None = 0,
+        Start = 1,
+        Stop = 2,
+        SkipCurrent = 3,
+        UpdateFilter = 4,
+    };
+    Type type = Type::None;
+    WorldRegion region = WorldRegion::All;
+    uint32_t category_mask = kCleanupMaskAll;
+};
+
 class QuestOverlay {
 public:
     QuestOverlay() = default;
@@ -41,6 +54,7 @@ public:
     bool has_pending_config_activity() const noexcept;
     bool consume_refresh_request() noexcept;
     bool try_consume_pin_command(PinCommand& out_cmd) noexcept;
+    bool try_consume_cleanup_command(CleanupRouteCommand& out_cmd) noexcept;
     bool try_get_scan_focus(uint32_t& out_focus_mission_key, std::string& out_nearby_query) const noexcept;
 
     // Non-blocking triggers from global hotkeys on the simulation thread
@@ -71,6 +85,7 @@ private:
     void finish_hotkey_capture(HWND hwnd, uint32_t new_vk);
     void commit_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk);
     void queue_pin_command_from_ui(const PinCommand& cmd);
+    void queue_cleanup_command_from_ui(const CleanupRouteCommand& cmd);
     void set_visible_on_ui_thread(bool show);
     void compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept;
     void apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept;
@@ -99,11 +114,12 @@ private:
     std::shared_ptr<const QuestWorldSnapshot> snapshot_ = std::make_shared<QuestWorldSnapshot>();
     FILETIME last_saved_mtime_{};
     PinCommand pending_pin_cmd_{};
+    CleanupRouteCommand pending_cleanup_cmd_{};
     uint32_t focus_mission_key_ = 0;
     std::string nearby_query_utf8_;
 
     // UI-thread-only state
-    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Settings
+    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = 100% Dashboard, 6 = Vendors, 7 = Settings
     QuestCategory category_filter_ = QuestCategory::All;
     QuestSortMode quest_sort_mode_ = QuestSortMode::Distance;
     const QuestWorldSnapshot* cached_filter_snap_ptr_ = nullptr;
@@ -132,6 +148,18 @@ private:
     uint32_t selected_teleporter_key_ = 0;
     int teleporter_scroll_ = 0;
     std::vector<size_t> filtered_teleporter_indices_;
+    WorldRegion dash_region_filter_ = WorldRegion::All;
+    CompletionPoiKind dash_poi_kind_filter_ = CompletionPoiKind::All;
+    bool dash_show_completed_ = false;
+    uint32_t dash_cleanup_mask_ = kCleanupMaskAll;
+    std::string dash_search_utf8_;
+    int dash_poi_scroll_ = 0;
+    std::vector<size_t> filtered_poi_indices_;
+    WorldRegion vendor_region_filter_ = WorldRegion::All;
+    bool vendor_buyable_only_ = true;
+    std::string vendor_search_utf8_;
+    int vendor_scroll_ = 0;
+    std::vector<size_t> filtered_vendor_indices_;
     bool search_focused_ = false;
     uint32_t selected_mission_key_ = 0;
     int list_scroll_ = 0;

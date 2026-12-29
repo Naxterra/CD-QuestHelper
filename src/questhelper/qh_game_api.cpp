@@ -48,6 +48,7 @@ constexpr size_t kMaxQuestMapIcons = 512;
 constexpr uint8_t kMapIconTypeLevelGimmick = 0x0Eu;
 constexpr size_t kUiMapIconOffsetKey = 0xC8;
 constexpr size_t kUiMapIconOffsetNpcSchedIdx = 0xD8; // Verified at 0x141012F34: mov ebx, dword ptr [rsi + 0xD8] -> g_npc_schedule_info_mgr
+constexpr size_t kUiMapIconOffsetNodeIdx = 0xDC;     // Verified at 0x141010884: movzx eax, word ptr [r14 + 0xDC] -> g_node_info_mgr
 constexpr size_t kUiMapIconOffsetTex = 0xDE;
 constexpr size_t kUiMapIconOffsetPos = 0xE0;
 constexpr size_t kUiMapIconOffsetDefaultIconElem = 0x118; // Child "DefaultIcon" UIElement* on both WorldMapIcon and MiniMapIcon
@@ -61,6 +62,13 @@ constexpr size_t kWorldMapIconOffsetIsWorldMapVisible = 0x2A8; // Copied from UI
 constexpr size_t kUiMapTexInfoOffsetWorldMapVisible = 0x38;
 constexpr size_t kUiMapTexInfoOffsetMinScale = 0x74;
 constexpr size_t kUiMapTexInfoOffsetMaxScale = 0x78;
+constexpr size_t kUiMapTexInfoOffsetNameLoc = 0xB8; // Verified at 0x140FE5E5C: UIMapTextureInfo+0xB8 ILocString* display name
+constexpr size_t kNodeInfoOffsetParentIdx = 0x1A;   // Verified at 0x14192FD4E: parent node_idx (0xFFFF if top-level)
+constexpr size_t kNodeInfoOffsetIconStrIdx = 0xC8;  // Verified at 0x1411C36F7: UIStringTable index for node icon artwork
+constexpr size_t kNodeInfoOffsetBaseNameLoc = 0x118;// Verified at 0x14192FDCB: ILocString* base name
+constexpr size_t kNodeInfoOffsetDiscNameLoc = 0x138;// Verified at 0x14192FD58: ILocString* discovered/sub-node name
+constexpr size_t kNodeInfoOffsetBaseDescLoc = 0x158;// Verified at 0x1411C4545: ILocString* base description
+constexpr size_t kNodeInfoOffsetDiscDescLoc = 0x178;// Verified at 0x1411C445F: ILocString* discovered description
 constexpr float kMirroredIconWorldMapMinScale = 0.65f;
 constexpr float kMirroredIconWorldMapMaxScale = 1.0f;
 constexpr size_t kUiMapRootOffsetStaticIconCount = 0x15C;      // Live static/gimmick-icon group count in UIMapManager+0x170
@@ -68,11 +76,12 @@ constexpr size_t kUiMapRootOffsetStaticIconNodes = 0x170;      // Live static/gi
 constexpr size_t kUiMapRootOffsetActorIconCount = 0x1BC;       // Live actor-icon node count in UIMapManager+0x1D0
 constexpr size_t kUiMapRootOffsetActorIconNodes = 0x1D0;       // Live actor-icon node array in UIMapManager
 constexpr size_t kWorldMapOffsetHoveredIcon = 0x5D0;
-constexpr size_t kWorldMapOffsetNpcTooltip = 0x5E8; // Verified at 0x14101C283: left-hand NPC/Knowledge detail panel (mode 3)
+constexpr size_t kWorldMapOffsetNpcTooltip = 0x5E8; // Verified at 0x14101C283: left-hand NPC/Node detail panel (mode 2 & 3)
 constexpr size_t kWorldMapOffsetCharTooltip = 0x5F0;
 constexpr size_t kWorldMapOffsetIsOpen = 0xB39;
 constexpr size_t kWorldMapOffsetTooltipMode = 0xB5C; // Verified at 0x14100842C: mov byte ptr [r14+0xB5C], 0x0A
 constexpr size_t kNpcTooltipOffsetNpcSchedIdx = 0xD0; // Verified at 0x1411CA684: mov dword ptr [rsi+0xD0], edx
+constexpr size_t kNpcTooltipOffsetNodeIdx = 0xD4;     // Verified at 0x1411CA5C0: mov word ptr [rcx+0xD4], ax
 constexpr size_t kNpcTooltipOffsetTitleElem = 0x130;  // Verified at 0x1411C72D1: mov rbx, qword ptr [rsi+0x130]
 constexpr size_t kNpcTooltipOffsetDescElem = 0x160;   // Verified at 0x1411C5ACB / 0x1411C6AD4: mov rbx, qword ptr [rsi+0x160]
 constexpr size_t kCharTooltipOffsetDirty = 0xC8;
@@ -82,6 +91,7 @@ constexpr size_t kCharTooltipOffsetTitleElem = 0xE0;
 constexpr size_t kCharTooltipOffsetDescElem = 0xE8;
 constexpr size_t kCharTooltipOffsetExtraFlag = 0x110;
 constexpr uint8_t kWorldMapTooltipModeNone = 0u;
+constexpr uint8_t kWorldMapTooltipModeNode = 2u; // Verified at 0x1410108B5: mov dl, 2 (WorldMap+0x5E8 Node detail panel)
 constexpr uint8_t kWorldMapTooltipModeNpc = 3u;
 constexpr uint8_t kWorldMapTooltipModeChar = 4u;
 constexpr uint8_t kWorldMapTooltipModeCleared = 0x0Au; // Verified at 0x14100842C before fn_wm_hide_all_tooltips
@@ -309,6 +319,27 @@ constexpr size_t kMaxUnknownMerchantMarkers = 512;
 // their real category artwork + cpp-grayscale-flag (keyed by npc_sched_idx).
 std::unordered_map<uint32_t, RestyledUnknownMerchant> g_restyled_unknown_merchants;
 uint8_t g_last_npc_tooltip_apply_count = 0;
+
+struct RestyledUnknownPoi {
+    void* icon_ptr = nullptr;
+    uint64_t stable_key = 0;
+    uint16_t node_idx = 0xFFFFu;
+    uint16_t parent_node_idx = 0xFFFFu;
+    uint16_t tex_id = 0xFFFFu;
+    std::string localized_title;
+    std::string localized_desc;
+    std::string fallback_hint;
+    std::string applied_img_path;
+    std::string orig_unknown_img_path;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+constexpr size_t kMaxUnknownPoiMarkers = 512;
+// UI-update-thread-only map of non-merchant undiscovered '?' WorldMapIcons (icon+0x1E6 == 0 && icon+0xD8 == 0xFFFFFFFF)
+// restyled in-place with their native category artwork + cpp-grayscale-flag.
+std::unordered_map<uint64_t, RestyledUnknownPoi> g_restyled_unknown_pois;
+uint8_t g_last_poi_tooltip_apply_count = 0;
 
 // UI-update-thread-only tooltip & map reconciliation cache (accessed exclusively inside nax_qh_ui_frame_update_hook).
 void* g_last_hovered_mirrored_icon = nullptr;
@@ -2292,6 +2323,308 @@ bool seh_scan_live_unknown_merchant_icons(
     }
 }
 
+uint64_t make_unknown_poi_stable_key(uint16_t node_idx, const UiMapIconKey& key, uint32_t uid) noexcept {
+    if (node_idx != 0xFFFFu) {
+        return (1ULL << 60) | static_cast<uint64_t>(node_idx);
+    }
+    const uint64_t k_lo = (static_cast<uint64_t>(key.lg_idx) << 20) ^
+                          (static_cast<uint64_t>(key.scene_idx) * 2654435761ULL) ^
+                          static_cast<uint64_t>(uid);
+    return (2ULL << 60) |
+           (static_cast<uint64_t>(key.type) << 52) |
+           (k_lo & 0x000FFFFFFFFFFFFFULL);
+}
+
+struct LiveUnknownPoiCandidate {
+    void* icon_ptr = nullptr;
+    uint64_t stable_key = 0;
+    uint16_t node_idx = 0xFFFFu;
+    uint16_t parent_node_idx = 0xFFFFu;
+    uint16_t tex_id = 0xFFFFu;
+    float pos[3] = {};
+    char real_img_path[256] = {};
+    char tex_internal_name[128] = {};
+    char title_loc[160] = {};
+    char desc_loc[256] = {};
+};
+
+struct UnknownPoiScanDiag {
+    uint32_t non_npc_undiscovered = 0;
+    uint32_t node_hits = 0;
+    uint32_t gimmick_hits = 0;
+    uint32_t other_hits = 0;
+    uint32_t art_hits = 0;
+    uint16_t sample_node = 0xFFFFu;
+    uint16_t sample_tex = 0xFFFFu;
+    char sample_title[64] = {};
+    char sample_tex_name[64] = {};
+    char sample_img_path[96] = {};
+};
+
+bool seh_resolve_ui_string_table_entry(
+    const ResolvedQuestSymbols& syms,
+    uint16_t str_idx,
+    char* out_buf,
+    size_t out_cap) noexcept {
+    if (!out_buf || out_cap < 2 || str_idx == 0xFFFFu) {
+        return false;
+    }
+    out_buf[0] = '\0';
+    InfoMgrView str_tbl{};
+    if (!seh_get_info_mgr_view(syms.g_ui_string_table, str_tbl) || str_idx >= str_tbl.count) {
+        return false;
+    }
+    __try {
+        uint32_t skey = 0;
+        const uint8_t* sname = nullptr;
+        const uint8_t* sinfo = nullptr;
+        if (!seh_read_info_entry(str_tbl, str_idx, skey, sname, sinfo) || !sinfo) {
+            return false;
+        }
+        const auto* pa_str = *reinterpret_cast<const uint8_t* const*>(sinfo + 0x10);
+        if (!pa_str) {
+            return false;
+        }
+        size_t len = 0;
+        return seh_read_pa_string(pa_str, out_buf, out_cap, len) && len > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_buf[0] = '\0';
+        return false;
+    }
+}
+
+void seh_resolve_unknown_poi_metadata(
+    const ResolvedQuestSymbols& syms,
+    uint16_t node_idx,
+    uint16_t tex_id,
+    uint16_t& out_parent_node_idx,
+    char* out_img_path,
+    size_t img_cap,
+    char* out_tex_name,
+    size_t tex_name_cap,
+    char* out_title,
+    size_t title_cap,
+    char* out_desc,
+    size_t desc_cap) noexcept {
+    out_parent_node_idx = 0xFFFFu;
+    if (out_img_path && img_cap > 0) out_img_path[0] = '\0';
+    if (out_tex_name && tex_name_cap > 0) out_tex_name[0] = '\0';
+    if (out_title && title_cap > 0) out_title[0] = '\0';
+    if (out_desc && desc_cap > 0) out_desc[0] = '\0';
+
+    seh_resolve_icon_image_path_from_tex(syms, tex_id, out_img_path, img_cap, out_tex_name, tex_name_cap);
+    if (out_img_path && is_unknown_question_image_path(out_img_path)) {
+        out_img_path[0] = '\0';
+    }
+
+    L10nPoolView l10n{};
+    const bool has_l10n = seh_get_l10n_pool(syms.g_l10n_mgr, l10n);
+
+    __try {
+        InfoMgrView node_mgr{};
+        if (node_idx != 0xFFFFu && seh_get_info_mgr_view(syms.g_node_info_mgr, node_mgr) && node_idx < node_mgr.count) {
+            uint32_t nkey = 0;
+            const uint8_t* nname = nullptr;
+            const uint8_t* ninfo = nullptr;
+            if (seh_read_info_entry(node_mgr, node_idx, nkey, nname, ninfo) && ninfo) {
+                const uint16_t parent_idx = *reinterpret_cast<const uint16_t*>(ninfo + kNodeInfoOffsetParentIdx);
+                out_parent_node_idx = parent_idx;
+                const uint8_t* parent_info = nullptr;
+                if (parent_idx != 0xFFFFu && parent_idx < node_mgr.count) {
+                    uint32_t pkey = 0;
+                    const uint8_t* pname = nullptr;
+                    seh_read_info_entry(node_mgr, parent_idx, pkey, pname, parent_info);
+                }
+
+                if (out_img_path && out_img_path[0] == '\0') {
+                    uint16_t icon_str_idx = *reinterpret_cast<const uint16_t*>(ninfo + kNodeInfoOffsetIconStrIdx);
+                    if (icon_str_idx == 0xFFFFu && parent_info) {
+                        icon_str_idx = *reinterpret_cast<const uint16_t*>(parent_info + kNodeInfoOffsetIconStrIdx);
+                    }
+                    if (icon_str_idx != 0xFFFFu) {
+                        char node_img[256] = {};
+                        if (seh_resolve_ui_string_table_entry(syms, icon_str_idx, node_img, sizeof(node_img)) &&
+                            !is_unknown_question_image_path(node_img)) {
+                            std::snprintf(out_img_path, img_cap, "%s", node_img);
+                        }
+                    }
+                }
+
+                if (has_l10n && out_title && title_cap > 1) {
+                    auto try_read_loc = [&](const uint8_t* obj, size_t off, char* dst, size_t cap) noexcept -> bool {
+                        if (!obj || !dst || cap < 2) return false;
+                        const auto* loc = *reinterpret_cast<const uint8_t* const*>(obj + off);
+                        if (!loc) return false;
+                        char tmp[256] = {};
+                        size_t len = 0;
+                        if (seh_read_loc_string(l10n, loc, tmp, sizeof(tmp), len) && len > 0 &&
+                            std::strcmp(tmp, "???") != 0) {
+                            std::snprintf(dst, cap, "%s", tmp);
+                            return true;
+                        }
+                        return false;
+                    };
+                    if (!try_read_loc(ninfo, kNodeInfoOffsetDiscNameLoc, out_title, title_cap)) {
+                        if (!try_read_loc(ninfo, kNodeInfoOffsetBaseNameLoc, out_title, title_cap) && parent_info) {
+                            if (!try_read_loc(parent_info, kNodeInfoOffsetDiscNameLoc, out_title, title_cap)) {
+                                try_read_loc(parent_info, kNodeInfoOffsetBaseNameLoc, out_title, title_cap);
+                            }
+                        }
+                    }
+                    if (out_desc && desc_cap > 1) {
+                        if (!try_read_loc(ninfo, kNodeInfoOffsetDiscDescLoc, out_desc, desc_cap)) {
+                            if (!try_read_loc(ninfo, kNodeInfoOffsetBaseDescLoc, out_desc, desc_cap) && parent_info) {
+                                if (!try_read_loc(parent_info, kNodeInfoOffsetDiscDescLoc, out_desc, desc_cap)) {
+                                    try_read_loc(parent_info, kNodeInfoOffsetBaseDescLoc, out_desc, desc_cap);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (has_l10n && out_title && out_title[0] == '\0' && title_cap > 1) {
+            InfoMgrView tex_mgr{};
+            if (seh_get_info_mgr_view(syms.g_ui_map_tex_info_mgr, tex_mgr) && tex_id < tex_mgr.count) {
+                uint32_t tkey = 0;
+                const uint8_t* tname = nullptr;
+                const uint8_t* tinfo = nullptr;
+                if (seh_read_info_entry(tex_mgr, tex_id, tkey, tname, tinfo) && tinfo) {
+                    const auto* loc = *reinterpret_cast<const uint8_t* const*>(tinfo + kUiMapTexInfoOffsetNameLoc);
+                    if (loc) {
+                        char tmp[160] = {};
+                        size_t len = 0;
+                        if (seh_read_loc_string(l10n, loc, tmp, sizeof(tmp), len) && len > 0 &&
+                            std::strcmp(tmp, "???") != 0) {
+                            std::snprintf(out_title, title_cap, "%s", tmp);
+                        }
+                    }
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+bool seh_scan_live_unknown_poi_icons(
+    const ResolvedQuestSymbols& syms,
+    void* wm_obj,
+    LiveUnknownPoiCandidate* out_arr,
+    size_t max_out,
+    size_t& out_count,
+    UnknownPoiScanDiag* out_diag = nullptr) noexcept {
+    out_count = 0;
+    if (out_diag) {
+        *out_diag = UnknownPoiScanDiag{};
+    }
+    if (!wm_obj || !out_arr || max_out == 0 || !syms.can_reveal_unknown_merchants()) {
+        return false;
+    }
+    __try {
+        const auto* wm_mgr = reinterpret_cast<const uint8_t*>(wm_obj);
+        auto check_icon = [&](const uint8_t* icon) noexcept {
+            if (!icon || out_count >= max_out) return;
+            const uint32_t npc_sched_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetNpcSchedIdx);
+            if (npc_sched_idx != 0xFFFFFFFFu) {
+                return;
+            }
+            if (icon[kUiMapIconOffsetIsDiscovered] != 0u) {
+                return;
+            }
+            const uint16_t node_idx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetNodeIdx);
+            const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
+            UiMapIconKey key{};
+            key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
+            key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
+            key.type = icon[kUiMapIconOffsetKey + 0x08];
+            const uint32_t uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
+            const uint64_t stable_key = make_unknown_poi_stable_key(node_idx, key, uid);
+
+            for (size_t k = 0; k < out_count; ++k) {
+                if (out_arr[k].stable_key == stable_key) {
+                    return;
+                }
+            }
+            if (out_diag) {
+                ++out_diag->non_npc_undiscovered;
+                if (node_idx != 0xFFFFu) ++out_diag->node_hits;
+                else if (icon[kWorldMapIconOffsetIsLevelGimmick] != 0u || key.type == kMapIconTypeLevelGimmick) ++out_diag->gimmick_hits;
+                else ++out_diag->other_hits;
+            }
+
+            LiveUnknownPoiCandidate item{};
+            item.icon_ptr = const_cast<uint8_t*>(icon);
+            item.stable_key = stable_key;
+            item.node_idx = node_idx;
+            item.tex_id = tex_id;
+            item.pos[0] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
+            item.pos[1] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
+            item.pos[2] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
+            seh_resolve_unknown_poi_metadata(
+                syms, node_idx, tex_id, item.parent_node_idx,
+                item.real_img_path, sizeof(item.real_img_path),
+                item.tex_internal_name, sizeof(item.tex_internal_name),
+                item.title_loc, sizeof(item.title_loc),
+                item.desc_loc, sizeof(item.desc_loc));
+            if (out_diag) {
+                if (item.real_img_path[0] != '\0') ++out_diag->art_hits;
+                if (out_diag->sample_tex == 0xFFFFu ||
+                    (out_diag->sample_title[0] == '\0' && item.title_loc[0] != '\0')) {
+                    out_diag->sample_node = node_idx;
+                    out_diag->sample_tex = tex_id;
+                    std::snprintf(out_diag->sample_title, sizeof(out_diag->sample_title), "%s", item.title_loc);
+                    std::snprintf(out_diag->sample_tex_name, sizeof(out_diag->sample_tex_name), "%s", item.tex_internal_name);
+                    std::snprintf(out_diag->sample_img_path, sizeof(out_diag->sample_img_path), "%s", item.real_img_path);
+                }
+            }
+            out_arr[out_count++] = item;
+        };
+
+        const uint32_t actor_node_cnt = *reinterpret_cast<const uint32_t*>(wm_mgr + kUiMapRootOffsetActorIconCount);
+        const auto* const* actor_nodes = *reinterpret_cast<const uint8_t* const* const*>(wm_mgr + kUiMapRootOffsetActorIconNodes);
+        if (actor_nodes && actor_node_cnt <= 4096u) {
+            for (uint32_t i = 0; i < actor_node_cnt; ++i) {
+                const uint8_t* node = actor_nodes[i];
+                if (!node) continue;
+                const auto* const* icon_vec = *reinterpret_cast<const uint8_t* const* const*>(node + 0x08);
+                const uint32_t icon_cnt = *reinterpret_cast<const uint32_t*>(node + 0x10);
+                if (!icon_vec || icon_cnt == 0 || icon_cnt > 64u) continue;
+                for (uint32_t j = 0; j < icon_cnt; ++j) check_icon(icon_vec[j]);
+            }
+        }
+        const uint32_t static_grp_cnt = *reinterpret_cast<const uint32_t*>(wm_mgr + kUiMapRootOffsetStaticIconCount);
+        const auto* const* static_grps = *reinterpret_cast<const uint8_t* const* const*>(wm_mgr + kUiMapRootOffsetStaticIconNodes);
+        if (static_grps && static_grp_cnt <= 4096u) {
+            for (uint32_t i = 0; i < static_grp_cnt; ++i) {
+                const uint8_t* grp = static_grps[i];
+                if (!grp) continue;
+                const uint8_t* inner_map = grp + 0x08;
+                const uint32_t entry_cnt = *reinterpret_cast<const uint32_t*>(inner_map + 0x04);
+                const auto* const* entries = *reinterpret_cast<const uint8_t* const* const*>(inner_map + 0x18);
+                if (!entries || entry_cnt == 0 || entry_cnt > 8192u) continue;
+                for (uint32_t j = 0; j < entry_cnt; ++j) {
+                    const uint8_t* entry = entries[j];
+                    if (entry) check_icon(*reinterpret_cast<const uint8_t* const*>(entry + 0x18));
+                }
+            }
+        }
+        const uint8_t* aux_map = wm_mgr + 0x3D0u;
+        const uint32_t aux_cnt = *reinterpret_cast<const uint32_t*>(aux_map + 0x04);
+        const auto* const* aux_entries = *reinterpret_cast<const uint8_t* const* const*>(aux_map + 0x18);
+        if (aux_entries && aux_cnt > 0 && aux_cnt <= 8192u) {
+            for (uint32_t i = 0; i < aux_cnt; ++i) {
+                const uint8_t* entry = aux_entries[i];
+                if (entry) check_icon(*reinterpret_cast<const uint8_t* const*>(entry + 0x28));
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_count = 0;
+        return false;
+    }
+}
+
 bool seh_resolve_minimap_icon_template_name(
     const ResolvedQuestSymbols& syms,
     uint16_t tex_id,
@@ -2641,7 +2974,8 @@ bool seh_update_world_map_icon_pos(FnUiMapFindIcon find_fn, void* ui_map, uint16
 
 bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& out_hovered,
     uint16_t& out_tex_id, UiMapIconKey& out_key, uint32_t& out_uid, float out_pos[3],
-    uint8_t& out_tooltip_mode, uint32_t& out_npc_sched_idx) noexcept {
+    uint8_t& out_tooltip_mode, uint32_t& out_npc_sched_idx, uint16_t& out_node_idx,
+    uint8_t& out_is_discovered) noexcept {
     out_is_open = false;
     out_hovered = nullptr;
     out_tex_id = 0xFFFFu;
@@ -2650,6 +2984,8 @@ bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& o
     out_pos[0] = out_pos[1] = out_pos[2] = 0.0f;
     out_tooltip_mode = kWorldMapTooltipModeCleared;
     out_npc_sched_idx = 0xFFFFFFFFu;
+    out_node_idx = 0xFFFFu;
+    out_is_discovered = 1u;
     if (!world_map) {
         return false;
     }
@@ -2672,6 +3008,8 @@ bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& o
         out_key.type = icon[kUiMapIconOffsetKey + 0x08];
         out_uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
         out_npc_sched_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetNpcSchedIdx);
+        out_node_idx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetNodeIdx);
+        out_is_discovered = icon[kUiMapIconOffsetIsDiscovered];
         out_pos[0] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x00);
         out_pos[1] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x04);
         out_pos[2] = *reinterpret_cast<const float*>(icon + kUiMapIconOffsetPos + 0x08);
@@ -2681,6 +3019,8 @@ bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& o
         out_hovered = nullptr;
         out_tooltip_mode = kWorldMapTooltipModeCleared;
         out_npc_sched_idx = 0xFFFFFFFFu;
+        out_node_idx = 0xFFFFu;
+        out_is_discovered = 1u;
         return false;
     }
 }
@@ -2852,6 +3192,120 @@ bool seh_update_world_map_npc_tooltip_panel(
     }
 }
 
+// Collects currently live non-NPC (stable_key -> WorldMapIcon*) pairs from WorldMap's 3 icon containers
+// so non-merchant '?' discovery cleanup and disable restore never dereference stale pointers.
+bool seh_collect_live_non_npc_world_map_icons(
+    void* wm_obj,
+    std::unordered_map<uint64_t, void*>& out_live_by_key) noexcept {
+    out_live_by_key.clear();
+    if (!wm_obj) {
+        return false;
+    }
+    __try {
+        const auto* wm_mgr = reinterpret_cast<const uint8_t*>(wm_obj);
+        auto record_icon = [&](const uint8_t* icon) noexcept {
+            if (!icon) return;
+            const uint32_t npc_sched_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetNpcSchedIdx);
+            if (npc_sched_idx != 0xFFFFFFFFu) return;
+            const uint16_t node_idx = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetNodeIdx);
+            const uint16_t tex_id = *reinterpret_cast<const uint16_t*>(icon + kUiMapIconOffsetTex);
+            UiMapIconKey key{};
+            key.lg_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x00);
+            key.scene_idx = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetKey + 0x04);
+            key.type = icon[kUiMapIconOffsetKey + 0x08];
+            const uint32_t uid = *reinterpret_cast<const uint32_t*>(icon + kUiMapIconOffsetUid);
+            out_live_by_key[make_unknown_poi_stable_key(node_idx, key, uid)] = const_cast<uint8_t*>(icon);
+        };
+
+        const uint32_t actor_node_cnt = *reinterpret_cast<const uint32_t*>(wm_mgr + kUiMapRootOffsetActorIconCount);
+        const auto* const* actor_nodes = *reinterpret_cast<const uint8_t* const* const*>(wm_mgr + kUiMapRootOffsetActorIconNodes);
+        if (actor_nodes && actor_node_cnt <= 4096u) {
+            for (uint32_t i = 0; i < actor_node_cnt; ++i) {
+                const uint8_t* node = actor_nodes[i];
+                if (!node) continue;
+                const auto* const* icon_vec = *reinterpret_cast<const uint8_t* const* const*>(node + 0x08);
+                const uint32_t icon_cnt = *reinterpret_cast<const uint32_t*>(node + 0x10);
+                if (!icon_vec || icon_cnt == 0 || icon_cnt > 64u) continue;
+                for (uint32_t j = 0; j < icon_cnt; ++j) record_icon(icon_vec[j]);
+            }
+        }
+        const uint32_t static_grp_cnt = *reinterpret_cast<const uint32_t*>(wm_mgr + kUiMapRootOffsetStaticIconCount);
+        const auto* const* static_grps = *reinterpret_cast<const uint8_t* const* const*>(wm_mgr + kUiMapRootOffsetStaticIconNodes);
+        if (static_grps && static_grp_cnt <= 4096u) {
+            for (uint32_t i = 0; i < static_grp_cnt; ++i) {
+                const uint8_t* grp = static_grps[i];
+                if (!grp) continue;
+                const uint8_t* inner_map = grp + 0x08;
+                const uint32_t entry_cnt = *reinterpret_cast<const uint32_t*>(inner_map + 0x04);
+                const auto* const* entries = *reinterpret_cast<const uint8_t* const* const*>(inner_map + 0x18);
+                if (!entries || entry_cnt == 0 || entry_cnt > 8192u) continue;
+                for (uint32_t j = 0; j < entry_cnt; ++j) {
+                    const uint8_t* entry = entries[j];
+                    if (entry) record_icon(*reinterpret_cast<const uint8_t* const*>(entry + 0x18));
+                }
+            }
+        }
+        const uint8_t* aux_map = wm_mgr + 0x3D0u;
+        const uint32_t aux_cnt = *reinterpret_cast<const uint32_t*>(aux_map + 0x04);
+        const auto* const* aux_entries = *reinterpret_cast<const uint8_t* const* const*>(aux_map + 0x18);
+        if (aux_entries && aux_cnt > 0 && aux_cnt <= 8192u) {
+            for (uint32_t i = 0; i < aux_cnt; ++i) {
+                const uint8_t* entry = aux_entries[i];
+                if (entry) record_icon(*reinterpret_cast<const uint8_t* const*>(entry + 0x28));
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_live_by_key.clear();
+        return false;
+    }
+}
+
+// Replaces the vanilla '???' title (+0x130) and body description (+0x160) directly inside WorldMap's
+// native left-hand Node detail panel (WorldMap+0x5E8, mode 2, +0xD4 node_idx).
+bool seh_update_world_map_node_tooltip_panel(
+    const ResolvedQuestSymbols& syms,
+    void* world_map,
+    uint16_t expected_node_idx,
+    uint16_t expected_parent_node_idx,
+    const char* title_utf8,
+    const char* desc_utf8) noexcept {
+    if (!world_map || !title_utf8 || !desc_utf8 || !syms.fn_ui_set_rich_text || !has_valid_engine_tls()) {
+        return false;
+    }
+    __try {
+        auto* wm = reinterpret_cast<uint8_t*>(world_map);
+        if (wm[kWorldMapOffsetTooltipMode] != kWorldMapTooltipModeNode) {
+            return false;
+        }
+        auto* node_tt = *reinterpret_cast<uint8_t**>(wm + kWorldMapOffsetNpcTooltip);
+        if (!node_tt) {
+            return false;
+        }
+        const uint16_t shown_node = *reinterpret_cast<const uint16_t*>(node_tt + kNpcTooltipOffsetNodeIdx);
+        if (shown_node != expected_node_idx &&
+            (expected_parent_node_idx == 0xFFFFu || shown_node != expected_parent_node_idx)) {
+            return false;
+        }
+        void* title_elem = *reinterpret_cast<void**>(node_tt + kNpcTooltipOffsetTitleElem);
+        void* desc_elem = *reinterpret_cast<void**>(node_tt + kNpcTooltipOffsetDescElem);
+        if (!title_elem && !desc_elem) {
+            return false;
+        }
+        UiRichTextParserCfg parser_cfg{};
+        auto fn_set_text = reinterpret_cast<FnUiSetRichText>(syms.fn_ui_set_rich_text);
+        if (title_elem) {
+            fn_set_text(&parser_cfg, title_utf8, title_elem, 0u, 0u, 0u, 0.0f);
+        }
+        if (desc_elem) {
+            fn_set_text(&parser_cfg, desc_utf8, desc_elem, 0u, 0u, 0u, 0.0f);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 #pragma warning(push)
 #pragma warning(disable : 4324)
 struct MirrorPosSyncTarget {
@@ -2890,6 +3344,7 @@ void clear_ui_tooltip_cache_on_ui_thread() noexcept {
     g_last_hovered_mirrored_uid = 0u;
     g_custom_tooltip_active = false;
     g_last_npc_tooltip_apply_count = 0;
+    g_last_poi_tooltip_apply_count = 0;
 }
 
 struct UiFrameTickGuard {
@@ -2954,6 +3409,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         }
         g_drawn_quest_map_markers.clear();
         g_restyled_unknown_merchants.clear();
+        g_restyled_unknown_pois.clear();
         g_merchant_icon_atlas = MerchantCategoryIconAtlas{};
         g_tp_sync_requested.store(true, std::memory_order_release);
         g_merchant_sync_requested.store(true, std::memory_order_release);
@@ -3003,6 +3459,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         }
         g_drawn_quest_map_markers.clear();
         g_restyled_unknown_merchants.clear();
+        g_restyled_unknown_pois.clear();
     }
 
     // 1. Drain deferred fast-travel locks on asynchronously materialized Grey Abyss Nexus icons.
@@ -3090,8 +3547,11 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
     float hov_pos[3] = {};
     uint8_t hov_tooltip_mode = kWorldMapTooltipModeCleared;
     uint32_t hov_npc_sched_idx = 0xFFFFFFFFu;
+    uint16_t hov_node_idx = 0xFFFFu;
+    uint8_t hov_is_discovered = 1u;
     const bool hover_ok = seh_read_world_map_hover_state(
-        wm.obj, is_open, hovered, hov_tex, hov_key, hov_uid, hov_pos, hov_tooltip_mode, hov_npc_sched_idx);
+        wm.obj, is_open, hovered, hov_tex, hov_key, hov_uid, hov_pos,
+        hov_tooltip_mode, hov_npc_sched_idx, hov_node_idx, hov_is_discovered);
     const bool wm_open = hover_ok && is_open;
     const bool just_opened = wm_open && !g_world_map_was_open;
     g_world_map_was_open = wm_open;
@@ -3251,30 +3711,53 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         }
     }
 
-    // 3b. Handle live disable cleanup of undiscovered merchant grayscale icons on the UI thread.
+    // 3b. Handle live disable cleanup of undiscovered merchant & non-merchant '?' grayscale icons on the UI thread.
     // Verify each icon pointer is still live in WorldMap's containers before mutating its UIStyle.
     const bool reveal_merchants = g_reveal_unknown_merchants_atomic.load(std::memory_order_acquire);
     if (world_ready &&
         g_merchant_disable_requested.exchange(false, std::memory_order_acq_rel) &&
-        !reveal_merchants && !g_restyled_unknown_merchants.empty()) {
-        std::unordered_map<uint32_t, void*> live_npc_icons;
-        seh_collect_live_npc_world_map_icons(wm.obj, live_npc_icons);
+        !reveal_merchants && (!g_restyled_unknown_merchants.empty() || !g_restyled_unknown_pois.empty())) {
         uint32_t restored = 0;
-        for (const auto& kv : g_restyled_unknown_merchants) {
-            const auto lit = live_npc_icons.find(kv.first);
-            if (lit == live_npc_icons.end() || !lit->second) {
-                continue;
+        if (!g_restyled_unknown_merchants.empty()) {
+            std::unordered_map<uint32_t, void*> live_npc_icons;
+            seh_collect_live_npc_world_map_icons(wm.obj, live_npc_icons);
+            for (const auto& kv : g_restyled_unknown_merchants) {
+                const auto lit = live_npc_icons.find(kv.first);
+                if (lit == live_npc_icons.end() || !lit->second) {
+                    continue;
+                }
+                seh_remove_grayscale_flag_from_icon_ptr(g_server_syms, lit->second);
+                if (!kv.second.orig_unknown_img_path.empty()) {
+                    seh_set_default_icon_bg_image_cstr(
+                        g_server_syms, lit->second, kv.second.orig_unknown_img_path.c_str());
+                } else if (!kv.second.applied_img_path.empty()) {
+                    seh_clear_default_icon_bg_image(g_server_syms, lit->second);
+                }
+                ++restored;
             }
-            seh_remove_grayscale_flag_from_icon_ptr(g_server_syms, lit->second);
-            if (!kv.second.orig_unknown_img_path.empty()) {
-                seh_set_default_icon_bg_image_cstr(
-                    g_server_syms, lit->second, kv.second.orig_unknown_img_path.c_str());
-            }
-            ++restored;
+            g_restyled_unknown_merchants.clear();
         }
-        g_restyled_unknown_merchants.clear();
+        if (!g_restyled_unknown_pois.empty()) {
+            std::unordered_map<uint64_t, void*> live_poi_icons;
+            seh_collect_live_non_npc_world_map_icons(wm.obj, live_poi_icons);
+            for (const auto& kv : g_restyled_unknown_pois) {
+                const auto lit = live_poi_icons.find(kv.first);
+                if (lit == live_poi_icons.end() || !lit->second) {
+                    continue;
+                }
+                seh_remove_grayscale_flag_from_icon_ptr(g_server_syms, lit->second);
+                if (!kv.second.orig_unknown_img_path.empty()) {
+                    seh_set_default_icon_bg_image_cstr(
+                        g_server_syms, lit->second, kv.second.orig_unknown_img_path.c_str());
+                } else if (!kv.second.applied_img_path.empty()) {
+                    seh_clear_default_icon_bg_image(g_server_syms, lit->second);
+                }
+                ++restored;
+            }
+            g_restyled_unknown_pois.clear();
+        }
         nax::Logger::instance().info(
-            "Disabled undiscovered merchant category icons on World Map (restored=%u).",
+            "Disabled undiscovered '?' category icons on World Map (restored=%u).",
             restored);
     }
 
@@ -3696,6 +4179,105 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                     m_styled, m_cleared, g_restyled_unknown_merchants.size());
             }
         }
+
+        // 5d. Restyle non-merchant undiscovered '?' World Map icons (icon+0x1E6 == 0 && icon+0xD8 == 0xFFFFFFFF:
+        // undiscovered facilities, POIs, landmarks, knowledge points) in-place with native grayscale category icons.
+        std::vector<LiveUnknownPoiCandidate> live_pois(kMaxUnknownPoiMarkers);
+        size_t live_poi_cnt = 0;
+        UnknownPoiScanDiag pdiag{};
+        if (seh_scan_live_unknown_poi_icons(
+                g_server_syms, wm.obj,
+                live_pois.data(), live_pois.size(), live_poi_cnt, &pdiag)) {
+            static bool s_logged_poi_diag = false;
+            if (!s_logged_poi_diag && pdiag.non_npc_undiscovered > 0) {
+                s_logged_poi_diag = true;
+                nax::Logger::instance().info(
+                    "Unknown non-merchant '?' scan diag: total=%u nodes=%u gimmicks=%u other=%u artHits=%u sampleNode=%u tex=0x%04X title='%s' texName='%s' img='%s'.",
+                    pdiag.non_npc_undiscovered, pdiag.node_hits, pdiag.gimmick_hits, pdiag.other_hits,
+                    pdiag.art_hits, pdiag.sample_node, pdiag.sample_tex,
+                    pdiag.sample_title, pdiag.sample_tex_name, pdiag.sample_img_path);
+            }
+            std::unordered_set<uint64_t> active_poi_keys;
+            active_poi_keys.reserve(live_poi_cnt * 2u + 1u);
+            for (size_t i = 0; i < live_poi_cnt; ++i) {
+                active_poi_keys.insert(live_pois[i].stable_key);
+            }
+
+            uint32_t p_cleared = 0;
+            uint32_t p_styled = 0;
+            std::unordered_map<uint64_t, void*> live_poi_icons;
+            bool live_poi_icons_collected = false;
+            for (auto it = g_restyled_unknown_pois.begin(); it != g_restyled_unknown_pois.end(); ) {
+                if (active_poi_keys.find(it->first) == active_poi_keys.end()) {
+                    if (!live_poi_icons_collected) {
+                        seh_collect_live_non_npc_world_map_icons(wm.obj, live_poi_icons);
+                        live_poi_icons_collected = true;
+                    }
+                    const auto lit = live_poi_icons.find(it->first);
+                    if (lit != live_poi_icons.end() && lit->second != nullptr) {
+                        seh_remove_grayscale_flag_from_icon_ptr(g_server_syms, lit->second);
+                        if (it->second.orig_unknown_img_path.empty() && !it->second.applied_img_path.empty()) {
+                            seh_clear_default_icon_bg_image(g_server_syms, lit->second);
+                        }
+                        ++p_cleared;
+                    }
+                    it = g_restyled_unknown_pois.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            for (size_t i = 0; i < live_poi_cnt; ++i) {
+                const auto& c = live_pois[i];
+                auto apply_poi_art = [&]() noexcept -> bool {
+                    if (c.real_img_path[0] != '\0') {
+                        return seh_set_default_icon_bg_image_cstr(g_server_syms, c.icon_ptr, c.real_img_path);
+                    }
+                    return seh_clear_default_icon_bg_image(g_server_syms, c.icon_ptr);
+                };
+                auto cur_it = g_restyled_unknown_pois.find(c.stable_key);
+                if (cur_it != g_restyled_unknown_pois.end() && cur_it->second.icon_ptr == c.icon_ptr) {
+                    const bool art_upgraded =
+                        (c.real_img_path[0] != '\0' && cur_it->second.applied_img_path != c.real_img_path);
+                    if (just_opened || art_upgraded) {
+                        if (apply_poi_art()) {
+                            cur_it->second.applied_img_path = c.real_img_path;
+                        }
+                        seh_apply_grayscale_flag_to_icon_ptr(g_server_syms, c.icon_ptr);
+                    }
+                    continue;
+                }
+                if (g_restyled_unknown_pois.size() >= kMaxUnknownPoiMarkers) {
+                    continue;
+                }
+                char orig_img[256] = {};
+                seh_read_default_icon_bg_image_cstr(g_server_syms, c.icon_ptr, orig_img, sizeof(orig_img));
+                if (apply_poi_art()) {
+                    seh_apply_grayscale_flag_to_icon_ptr(g_server_syms, c.icon_ptr);
+                    RestyledUnknownPoi rec{};
+                    rec.icon_ptr = c.icon_ptr;
+                    rec.stable_key = c.stable_key;
+                    rec.node_idx = c.node_idx;
+                    rec.parent_node_idx = c.parent_node_idx;
+                    rec.tex_id = c.tex_id;
+                    rec.localized_title = c.title_loc;
+                    rec.localized_desc = c.desc_loc;
+                    rec.fallback_hint = c.tex_internal_name;
+                    rec.applied_img_path = c.real_img_path;
+                    rec.orig_unknown_img_path = orig_img;
+                    rec.x = c.pos[0];
+                    rec.y = c.pos[1];
+                    rec.z = c.pos[2];
+                    g_restyled_unknown_pois[c.stable_key] = std::move(rec);
+                    ++p_styled;
+                }
+            }
+            if (p_styled > 0 || p_cleared > 0) {
+                nax::Logger::instance().info(
+                    "Restyled undiscovered non-merchant '?' World Map icons in-place (styled=%u, cleared=%u, total=%zu).",
+                    p_styled, p_cleared, g_restyled_unknown_pois.size());
+            }
+        }
     }
 
     // 6. Show native hover tooltips for mod-placed Quest icons, undiscovered merchant icons, mirrored Minimap icons, and puzzle gimmicks.
@@ -3789,6 +4371,71 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                         g_last_hovered_mirrored_icon = hovered;
                         g_last_hovered_mirrored_tex = hov_tex;
                         ++g_last_npc_tooltip_apply_count;
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    // 6c. Check in-place restyled non-merchant undiscovered '?' icons (nodes/POIs/facilities/knowledge points) on hover.
+    if (reveal_merchants && !g_restyled_unknown_pois.empty() &&
+        hov_npc_sched_idx == 0xFFFFFFFFu && hov_is_discovered == 0u) {
+        const uint64_t hov_stable_key = make_unknown_poi_stable_key(hov_node_idx, hov_key, hov_uid);
+        const auto pit = g_restyled_unknown_pois.find(hov_stable_key);
+        const RestyledUnknownPoi* matched_p = (pit != g_restyled_unknown_pois.end()) ? &pit->second : nullptr;
+        if (matched_p) {
+            const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
+            RawPlayerState ps{};
+            const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+            std::string title;
+            std::string desc;
+            build_undiscovered_poi_tooltip(
+                matched_p->localized_title,
+                matched_p->localized_desc,
+                matched_p->fallback_hint,
+                lang,
+                have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
+                matched_p->x, matched_p->y, matched_p->z,
+                title, desc);
+            if (matched_p->node_idx != 0xFFFFu) {
+                if (g_custom_tooltip_active) {
+                    clear_ui_tooltip_cache_on_ui_thread();
+                }
+                if (hov_tooltip_mode == kWorldMapTooltipModeNode) {
+                    const bool same_poi_hover =
+                        (hovered == g_last_hovered_mirrored_icon) &&
+                        (hov_tex == g_last_hovered_mirrored_tex);
+                    if (!same_poi_hover) {
+                        g_last_poi_tooltip_apply_count = 0;
+                    }
+                    if (g_last_poi_tooltip_apply_count < 2u) {
+                        if (seh_update_world_map_node_tooltip_panel(
+                                g_server_syms, wm.obj, matched_p->node_idx, matched_p->parent_node_idx,
+                                title.c_str(), desc.c_str())) {
+                            g_last_hovered_mirrored_icon = hovered;
+                            g_last_hovered_mirrored_tex = hov_tex;
+                            ++g_last_poi_tooltip_apply_count;
+                        }
+                    }
+                }
+            } else if (hov_tooltip_mode == kWorldMapTooltipModeNone ||
+                       hov_tooltip_mode == kWorldMapTooltipModeChar ||
+                       hov_tooltip_mode == kWorldMapTooltipModeCleared) {
+                const bool same_hovered_icon =
+                    (hovered == g_last_hovered_mirrored_icon) &&
+                    (hov_tex == g_last_hovered_mirrored_tex) &&
+                    ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
+                    (hov_uid == g_last_hovered_mirrored_uid);
+                if (!same_hovered_icon ||
+                    (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
+                    if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str())) {
+                        g_last_hovered_mirrored_icon = hovered;
+                        g_last_hovered_mirrored_tex = hov_tex;
+                        g_last_hovered_mirrored_key = hov_key;
+                        g_last_hovered_mirrored_uid = hov_uid;
+                        g_custom_tooltip_active = true;
+                        g_last_tooltip_refresh_ms = now_ms;
                     }
                 }
             }
@@ -4638,6 +5285,108 @@ bool seh_resolve_npc_schedule_coord(void** g_world_mgr, uint32_t e8_key,
         return is_coord_nonzero(out_x, out_y, out_z);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out_x = out_y = out_z = 0.0f;
+        return false;
+    }
+}
+
+bool seh_lookup_nsm_schedule_pos(
+    void* const* g_world_mgr,
+    uint32_t sched_key,
+    float& out_x,
+    float& out_y,
+    float& out_z) noexcept {
+    out_x = out_y = out_z = 0.0f;
+    if (!g_world_mgr || sched_key == 0) {
+        return false;
+    }
+    __try {
+        const auto* world_mgr = reinterpret_cast<const uint8_t*>(*g_world_mgr);
+        if (!world_mgr) return false;
+        const auto* nsm = *reinterpret_cast<const uint8_t* const*>(world_mgr + 0x40);
+        if (!nsm) return false;
+        const uint8_t* val1 = seh_lookup_nsm_hashmap(nsm, 0x10u, sched_key);
+        if (!val1) return false;
+        out_x = *reinterpret_cast<const float*>(val1 + 0x54);
+        out_y = *reinterpret_cast<const float*>(val1 + 0x58);
+        out_z = *reinterpret_cast<const float*>(val1 + 0x5C);
+        return is_coord_nonzero(out_x, out_y, out_z);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_x = out_y = out_z = 0.0f;
+        return false;
+    }
+}
+
+bool seh_read_ptr_safe(const uint8_t* addr, const uint8_t*& out_ptr) noexcept {
+    out_ptr = nullptr;
+    if (!addr) return false;
+    __try {
+        out_ptr = *reinterpret_cast<const uint8_t* const*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_ptr = nullptr;
+        return false;
+    }
+}
+
+bool seh_read_u16_safe(const uint8_t* addr, uint16_t& out_val) noexcept {
+    out_val = 0xFFFFu;
+    if (!addr) return false;
+    __try {
+        out_val = *reinterpret_cast<const uint16_t*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_val = 0xFFFFu;
+        return false;
+    }
+}
+
+struct RawShopItemEntry {
+    uint16_t item_idx = 0xFFFFu;
+    int32_t max_stock = -1;
+    bool is_buyable = false;
+    bool is_sellable = false;
+};
+
+bool seh_read_shop_items(
+    const InfoMgrView& shop_mgr,
+    uint16_t shop_idx,
+    std::vector<RawShopItemEntry>& out_items) noexcept {
+    out_items.clear();
+    if (shop_idx == 0xFFFFu || shop_idx >= shop_mgr.count) {
+        return false;
+    }
+    __try {
+        uint32_t skey = 0;
+        const uint8_t* sname = nullptr;
+        const uint8_t* sinfo = nullptr;
+        if (!seh_read_info_entry(shop_mgr, shop_idx, skey, sname, sinfo) || !sinfo) {
+            return false;
+        }
+        const auto* arr = *reinterpret_cast<const uint8_t* const*>(sinfo + 0x50);
+        const uint32_t cnt = *reinterpret_cast<const uint32_t*>(sinfo + 0x58);
+        if (!arr || cnt == 0 || cnt > 512u) {
+            return false;
+        }
+        out_items.reserve(cnt);
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const uint8_t* ent = arr + static_cast<size_t>(i) * 0x68u;
+            const bool buyable = (ent[0x35] != 0u);
+            const bool sellable = (ent[0x36] != 0u);
+            if (!buyable && !sellable) continue;
+            const auto* item_sub = *reinterpret_cast<const uint8_t* const*>(ent + 0x38);
+            if (!item_sub || item_sub[0x78] != 0u) continue;
+            const uint16_t item_idx = *reinterpret_cast<const uint16_t*>(item_sub + 0x50);
+            if (item_idx == 0xFFFFu) continue;
+            RawShopItemEntry r{};
+            r.item_idx = item_idx;
+            r.max_stock = *reinterpret_cast<const int32_t*>(ent + 0x24);
+            r.is_buyable = buyable;
+            r.is_sellable = sellable;
+            out_items.push_back(r);
+        }
+        return !out_items.empty();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_items.clear();
         return false;
     }
 }
@@ -7128,6 +7877,327 @@ void QuestGameBridge::build_teleporter_cache_once() {
     }
 }
 
+void QuestGameBridge::build_completion_poi_cache_once() {
+    if (completion_poi_cache_built_) {
+        return;
+    }
+    if (!syms_.g_knowledge_info_mgr || !syms_.g_knowledge_group_info_mgr || !syms_.g_l10n_mgr) {
+        return;
+    }
+    build_landmark_cache_once();
+    build_memory_fragment_cache_once();
+    build_teleporter_cache_once();
+
+    InfoMgrView kn_view{};
+    InfoMgrView kg_view{};
+    L10nPoolView l10n{};
+    if (!seh_get_info_mgr_view(syms_.g_knowledge_info_mgr, kn_view) ||
+        !seh_get_info_mgr_view(syms_.g_knowledge_group_info_mgr, kg_view) ||
+        !seh_get_l10n_pool(syms_.g_l10n_mgr, l10n)) {
+        return;
+    }
+
+    // Build set of knowledge indices already tracked in Memories or Teleporters to avoid double-counting.
+    std::unordered_set<uint16_t> excluded_kn;
+    excluded_kn.reserve(cached_memory_fragments_.size() + cached_teleporters_.size() + 16u);
+    for (const auto& mf : cached_memory_fragments_) {
+        if (mf.knowledge_idx != 0xFFFFu) excluded_kn.insert(mf.knowledge_idx);
+    }
+    for (const auto& tp : cached_teleporters_) {
+        if (tp.knowledge_idx != 0xFFFFu) excluded_kn.insert(tp.knowledge_idx);
+    }
+
+    // Map Node internal ID ("Node_...") -> NamedLandmarkEntry for exact coordinates & regions.
+    std::unordered_map<std::string, const NamedLandmarkEntry*> lm_by_id;
+    lm_by_id.reserve(landmark_cache_.size() * 2u + 1u);
+    for (const auto& lm : landmark_cache_) {
+        if (!lm.internal_id.empty()) {
+            lm_by_id[lm.internal_id] = &lm;
+        }
+    }
+
+    // Cache KnowledgeGroup names (internal + localized).
+    std::unordered_map<uint16_t, std::pair<std::string, std::string>> group_names;
+    const uint32_t kg_limit = std::min<uint32_t>(kg_view.count, 4096u);
+    for (uint32_t gi = 0; gi < kg_limit; ++gi) {
+        uint32_t gkey = 0;
+        const uint8_t* gnp = nullptr;
+        const uint8_t* ginfo = nullptr;
+        if (!seh_read_info_entry(kg_view, gi, gkey, gnp, ginfo) || !ginfo) continue;
+        std::string g_int = read_pa_str(gnp);
+        std::string g_loc;
+        const uint8_t* gnp2 = nullptr;
+        const uint8_t* gloc_ptr = nullptr;
+        if (seh_read_knowledge_group_loc(kg_view, static_cast<uint16_t>(gi), gnp2, gloc_ptr) && gloc_ptr) {
+            g_loc = read_loc_str(l10n, gloc_ptr);
+        }
+        group_names[static_cast<uint16_t>(gi)] = {std::move(g_int), std::move(g_loc)};
+    }
+
+    cached_completion_pois_.clear();
+    const uint32_t kn_limit = std::min<uint32_t>(kn_view.count, 0xFFFFu);
+    cached_completion_pois_.reserve(2048);
+    for (uint32_t ki = 0; ki < kn_limit; ++ki) {
+        if (excluded_kn.find(static_cast<uint16_t>(ki)) != excluded_kn.end()) {
+            continue;
+        }
+        uint32_t kkey = 0;
+        const uint8_t* knp = nullptr;
+        uint16_t chip = 0xFFFFu;
+        const uint8_t* ltitle = nullptr;
+        const uint8_t* ldesc = nullptr;
+        uint16_t gidx = 0xFFFFu;
+        if (!seh_read_knowledge_info_meta(kn_view, ki, kkey, knp, chip, ltitle, ldesc, gidx)) {
+            continue;
+        }
+        if (chip != 0xFFFFu) {
+            continue; // Visione Memory Fragment
+        }
+        const std::string kname = read_pa_str(knp);
+        if (kname.empty()) continue;
+        if (contains_icase(kname, "Visione") || contains_icase(kname, "Abyss_Ruins") ||
+            contains_icase(kname, "Teleport") || contains_icase(kname, "Debug") ||
+            contains_icase(kname, "Test_")) {
+            continue;
+        }
+        const std::string title = read_loc_str(l10n, ltitle);
+        if (title.empty() || title == "???") {
+            continue;
+        }
+
+        std::string g_int;
+        std::string g_loc;
+        const auto git = group_names.find(gidx);
+        if (git != group_names.end()) {
+            g_int = git->second.first;
+            g_loc = git->second.second;
+        }
+
+        const bool is_node_kn = (kname.rfind("Knowledge_Node_", 0) == 0);
+        const CompletionPoiKind kind = is_node_kn
+            ? CompletionPoiKind::LandmarkPoi
+            : classify_completion_poi_kind(kname, g_int + " " + g_loc);
+
+        // Keep Knowledge_Node_* (all POIs/Landmarks) plus non-generic Knowledge/Books, Mounts, Factions, Puzzles.
+        if (!is_node_kn && kind == CompletionPoiKind::LandmarkPoi) {
+            if (!contains_icase(g_int, "Region") && !contains_icase(g_int, "Area") &&
+                !contains_icase(g_int, "Landmark") && !contains_icase(g_int, "Place") &&
+                !contains_icase(g_int, "Facility") && !contains_icase(kname, "Landmark")) {
+                continue;
+            }
+        }
+
+        CompletionPoiEntry e{};
+        e.unique_id = (kkey != 0) ? kkey : (0x80000000u | ki);
+        e.knowledge_idx = static_cast<uint16_t>(ki);
+        e.kind = kind;
+        e.internal_name = kname;
+        e.title = title;
+        e.subtitle = !g_loc.empty() ? g_loc : format_friendly_gimmick_name(g_int);
+        e.region = classify_region_from_identifier(kname);
+        if (e.region == WorldRegion::All && !g_int.empty()) {
+            e.region = classify_region_from_identifier(g_int);
+        }
+
+        if (is_node_kn && kname.size() > 10u) {
+            const auto lmit = lm_by_id.find(kname.substr(10));
+            if (lmit != lm_by_id.end() && lmit->second != nullptr) {
+                e.has_coord = true;
+                e.x = lmit->second->x;
+                e.y = lmit->second->y;
+                e.z = lmit->second->z;
+                if (e.region == WorldRegion::All) {
+                    e.region = lmit->second->region;
+                }
+            }
+        }
+        cached_completion_pois_.push_back(std::move(e));
+    }
+
+    completion_poi_cache_built_ = true;
+    nax::Logger::instance().info(
+        "QuestHelper cached %zu expanded 100%% completion entries (POIs, Knowledge, Mounts, Factions, Puzzles).",
+        cached_completion_pois_.size());
+}
+
+void QuestGameBridge::build_vendor_catalog_once() {
+    if (vendor_catalog_built_) {
+        return;
+    }
+    if (!syms_.g_npc_schedule_info_mgr || !syms_.g_character_info_mgr ||
+        !syms_.g_npc_info_mgr || !syms_.g_shop_info_mgr ||
+        !syms_.g_item_info_mgr || !syms_.g_l10n_mgr) {
+        return;
+    }
+    build_landmark_cache_once();
+
+    InfoMgrView sched_mgr{};
+    InfoMgrView char_mgr{};
+    InfoMgrView npc_mgr{};
+    InfoMgrView shop_mgr{};
+    InfoMgrView item_mgr{};
+    L10nPoolView l10n{};
+    if (!seh_get_info_mgr_view(syms_.g_npc_schedule_info_mgr, sched_mgr) ||
+        !seh_get_info_mgr_view(syms_.g_character_info_mgr, char_mgr) ||
+        !seh_get_info_mgr_view(syms_.g_npc_info_mgr, npc_mgr) ||
+        !seh_get_info_mgr_view(syms_.g_shop_info_mgr, shop_mgr) ||
+        !seh_get_info_mgr_view(syms_.g_item_info_mgr, item_mgr) ||
+        !seh_get_l10n_pool(syms_.g_l10n_mgr, l10n)) {
+        return;
+    }
+
+    auto find_nearest_landmark_region = [&](float x, float z) -> WorldRegion {
+        if (landmark_cache_.empty()) return WorldRegion::All;
+        float best_d = 1e30f;
+        WorldRegion best_r = WorldRegion::All;
+        for (const auto& lm : landmark_cache_) {
+            if (lm.region == WorldRegion::All) continue;
+            const float d = horizontal_distance(x, z, lm.x, lm.z);
+            if (d < best_d) {
+                best_d = d;
+                best_r = lm.region;
+            }
+        }
+        return best_r;
+    };
+
+    // Cache ItemInfo display + internal names once to avoid repeated SEH reads per shop.
+    std::unordered_map<uint16_t, std::pair<std::string, std::string>> item_cache;
+    item_cache.reserve(2048);
+    auto get_item_names = [&](uint16_t item_idx) -> const std::pair<std::string, std::string>* {
+        auto it = item_cache.find(item_idx);
+        if (it != item_cache.end()) return &it->second;
+        if (item_idx >= item_mgr.count) return nullptr;
+        uint32_t ikey = 0;
+        const uint8_t* iname_obj = nullptr;
+        const uint8_t* iinfo = nullptr;
+        if (!seh_read_info_entry(item_mgr, item_idx, ikey, iname_obj, iinfo) || !iinfo) {
+            return nullptr;
+        }
+        std::string i_int = read_pa_str(iname_obj);
+        std::string i_loc;
+        const uint8_t* iloc = nullptr;
+        if (seh_read_ptr_safe(iinfo + 0x90, iloc) && iloc) {
+            i_loc = read_loc_str(l10n, iloc);
+        }
+        if (i_loc.empty()) {
+            i_loc = format_friendly_gimmick_name(i_int);
+        }
+        auto [ins_it, _] = item_cache.emplace(item_idx, std::make_pair(std::move(i_loc), std::move(i_int)));
+        return &ins_it->second;
+    };
+
+    cached_vendor_offers_.clear();
+    std::unordered_set<uint64_t> seen_vendor_item;
+    seen_vendor_item.reserve(4096);
+    std::vector<RawShopItemEntry> shop_items;
+    uint32_t vendor_count = 0;
+
+    const uint32_t sched_limit = std::min<uint32_t>(sched_mgr.count, 16384u);
+    for (uint32_t si = 0; si < sched_limit; ++si) {
+        uint32_t skey = 0;
+        const uint8_t* sname_obj = nullptr;
+        const uint8_t* sinfo = nullptr;
+        if (!seh_read_info_entry(sched_mgr, si, skey, sname_obj, sinfo) || !sinfo) {
+            continue;
+        }
+        const uint8_t* sched_sub = nullptr;
+        if (!seh_read_ptr_safe(sinfo + 0x58, sched_sub) || !sched_sub) {
+            continue;
+        }
+        uint16_t char_idx = 0xFFFFu;
+        if (!seh_read_u16_safe(sched_sub + 0x78, char_idx) || char_idx == 0xFFFFu || char_idx >= char_mgr.count) {
+            continue;
+        }
+        uint32_t ckey = 0;
+        const uint8_t* cname_obj = nullptr;
+        const uint8_t* cinfo = nullptr;
+        if (!seh_read_info_entry(char_mgr, char_idx, ckey, cname_obj, cinfo) || !cinfo) {
+            continue;
+        }
+        uint16_t npc_info_idx = 0xFFFFu;
+        if (!seh_read_u16_safe(cinfo + 0xA4, npc_info_idx) || npc_info_idx == 0xFFFFu || npc_info_idx >= npc_mgr.count) {
+            continue;
+        }
+        uint32_t nkey = 0;
+        const uint8_t* nname_obj = nullptr;
+        const uint8_t* ninfo = nullptr;
+        if (!seh_read_info_entry(npc_mgr, npc_info_idx, nkey, nname_obj, ninfo) || !ninfo) {
+            continue;
+        }
+        uint16_t shop_idx = 0xFFFFu;
+        if (!seh_read_u16_safe(ninfo + 0x12, shop_idx) || shop_idx == 0xFFFFu || shop_idx >= shop_mgr.count) {
+            continue;
+        }
+        if (!seh_read_shop_items(shop_mgr, shop_idx, shop_items)) {
+            continue;
+        }
+
+        ++vendor_count;
+        std::string merch_name;
+        const uint8_t* loc_cname = nullptr;
+        if (seh_read_ptr_safe(cinfo + 0x110, loc_cname) && loc_cname) {
+            merch_name = read_loc_str(l10n, loc_cname);
+        }
+        std::string merch_role;
+        const uint8_t* loc_role = nullptr;
+        if (seh_read_ptr_safe(ninfo + 0x48, loc_role) && loc_role) {
+            merch_role = read_loc_str(l10n, loc_role);
+        }
+        const std::string sched_int = read_pa_str(sname_obj);
+        const std::string char_int = read_pa_str(cname_obj);
+        const std::string npc_int = read_pa_str(nname_obj);
+        if (merch_name.empty()) {
+            merch_name = !merch_role.empty() ? merch_role : format_friendly_gimmick_name(char_int);
+        }
+        const MerchantCategory mcat = classify_merchant_category(merch_role + " " + npc_int + " " + char_int);
+
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        const bool has_pos = seh_lookup_nsm_schedule_pos(syms_.g_world_mgr, skey, vx, vy, vz);
+        WorldRegion vreg = classify_region_from_identifier(sched_int);
+        if (vreg == WorldRegion::All) vreg = classify_region_from_identifier(char_int);
+        if (vreg == WorldRegion::All && has_pos) vreg = find_nearest_landmark_region(vx, vz);
+
+        for (const auto& si_ent : shop_items) {
+            const uint64_t dedup = (static_cast<uint64_t>(si) << 16) | static_cast<uint64_t>(si_ent.item_idx);
+            if (!seen_vendor_item.insert(dedup).second) continue;
+            const auto* inames = get_item_names(si_ent.item_idx);
+            if (!inames || inames->first.empty()) continue;
+
+            VendorItemOffer offer{};
+            offer.npc_sched_idx = si;
+            offer.shop_idx = shop_idx;
+            offer.item_idx = si_ent.item_idx;
+            offer.category = mcat;
+            offer.region = vreg;
+            offer.item_name = inames->first;
+            offer.item_internal = inames->second;
+            offer.merchant_name = merch_name;
+            offer.merchant_role = merch_role;
+            offer.max_stock = si_ent.max_stock;
+            offer.is_buyable = si_ent.is_buyable;
+            offer.is_sellable = si_ent.is_sellable;
+            offer.has_coord = has_pos;
+            offer.x = vx;
+            offer.y = vy;
+            offer.z = vz;
+            if (si_ent.max_stock > 0) {
+                char hbuf[64];
+                std::snprintf(hbuf, sizeof(hbuf), "Stock: %d", si_ent.max_stock);
+                offer.unlock_hint = hbuf;
+            } else {
+                offer.unlock_hint = "Unlimited stock";
+            }
+            cached_vendor_offers_.push_back(std::move(offer));
+        }
+    }
+
+    vendor_catalog_built_ = true;
+    nax::Logger::instance().info(
+        "QuestHelper cached %zu Item-to-Vendor offers across %u merchants from g_shop_info_mgr.",
+        cached_vendor_offers_.size(), vendor_count);
+}
+
 void QuestGameBridge::build_quest_map_catalog_once() {
     if (quest_map_catalog_built_ || !syms_.can_read_quests()) {
         return;
@@ -7451,7 +8521,8 @@ bool QuestGameBridge::capture_quest_snapshot(
     uint64_t now_ms,
     uint32_t focus_mission_key,
     const std::string& nearby_search_query,
-    QuestWorldSnapshot& out_snapshot) {
+    QuestWorldSnapshot& out_snapshot,
+    bool include_vendor_offers) {
 
     out_snapshot = QuestWorldSnapshot{};
     out_snapshot.snapshot_tick_ms = now_ms;
@@ -7470,9 +8541,13 @@ bool QuestGameBridge::capture_quest_snapshot(
     build_bounty_cache_once();
     build_landmark_cache_once();
     build_teleporter_cache_once();
+    build_completion_poi_cache_once();
+    build_vendor_catalog_once();
     out_snapshot.memory_fragments_ready = memory_cache_built_;
     out_snapshot.bounties_ready = bounty_cache_built_;
     out_snapshot.teleporters_ready = teleporter_cache_built_;
+    out_snapshot.completion_pois_ready = completion_poi_cache_built_;
+    out_snapshot.vendor_catalog_ready = vendor_catalog_built_;
 
     RawPlayerState ps{};
     if (!seh_read_player_state(syms_, ps) || !ps.ready) {
@@ -7671,6 +8746,10 @@ bool QuestGameBridge::capture_quest_snapshot(
             }
         }
         qe.category = classify_quest_category(qe.internal_name, parent_quest_internal, ms.mission_group_flag);
+        qe.region = classify_region_from_identifier(qe.internal_name);
+        if (qe.region == WorldRegion::All && !parent_quest_internal.empty()) {
+            qe.region = classify_region_from_identifier(parent_quest_internal);
+        }
 
         const bool is_available_row =
             (row.state == kMissionStateAvailable1 || row.state == kMissionStateAvailable2);
@@ -7852,6 +8931,42 @@ bool QuestGameBridge::capture_quest_snapshot(
             out_snapshot.teleporters.push_back(std::move(tp));
         }
         out_snapshot.teleporter_unlocked_count = unlocked_total;
+    }
+
+    // 3b3. Populate Expanded 100% Completion POIs/Knowledge/Mounts/Factions/Puzzles with live learned state.
+    if (completion_poi_cache_built_) {
+        out_snapshot.completion_pois.reserve(cached_completion_pois_.size());
+        uint32_t poi_done_total = 0;
+        for (const auto& base_p : cached_completion_pois_) {
+            CompletionPoiEntry p = base_p;
+            if (p.knowledge_idx != 0xFFFFu && have_kn_state) {
+                p.is_completed = seh_is_knowledge_learned_at_level(kn_state_arr, kn_state_cnt, p.knowledge_idx, 1u);
+            }
+            if (p.is_completed) {
+                ++poi_done_total;
+            }
+            if (p.has_coord && have_player_pos_live) {
+                p.distance_m = horizontal_distance(ps.px, ps.pz, p.x, p.z);
+                p.bearing_deg = compute_bearing_deg(ps.px, ps.pz, p.x, p.z);
+                p.compass_dir = bearing_to_compass(p.bearing_deg);
+            }
+            out_snapshot.completion_pois.push_back(std::move(p));
+        }
+        out_snapshot.poi_completed_count = poi_done_total;
+    }
+
+    // 3b4. Populate Item-to-Vendor catalog with live distances from player (only when overlay is open).
+    if (include_vendor_offers && vendor_catalog_built_) {
+        out_snapshot.vendor_offers.reserve(cached_vendor_offers_.size());
+        for (const auto& base_v : cached_vendor_offers_) {
+            VendorItemOffer v = base_v;
+            if (v.has_coord && have_player_pos_live) {
+                v.distance_m = horizontal_distance(ps.px, ps.pz, v.x, v.z);
+                v.bearing_deg = compute_bearing_deg(ps.px, ps.pz, v.x, v.z);
+                v.compass_dir = bearing_to_compass(v.bearing_deg);
+            }
+            out_snapshot.vendor_offers.push_back(std::move(v));
+        }
     }
 
     // 3c. Populate regional Bounties with live NotAccepted / Active / Completed state from ClientQuestManager tbl_68.

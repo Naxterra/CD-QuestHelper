@@ -31,12 +31,23 @@ nax::qh::QuestOverlay g_overlay{};
 uint64_t g_last_snapshot_ms = 0;
 uint64_t g_last_bg_map_sync_ms = 0;
 uint64_t g_last_reload_check_ms = 0;
+uint64_t g_last_cleanup_check_ms = 0;
 bool g_in_tick = false;
 bool g_was_world_ready = false;
 bool g_was_overlay_open = false;
 
 uint32_t g_last_focus_key = 0;
 std::string g_last_nearby_query;
+
+// Simulation-thread-only Auto-Advancing Cleanup Route state (Milestone 2).
+bool g_cleanup_active = false;
+nax::qh::WorldRegion g_cleanup_region = nax::qh::WorldRegion::All;
+uint32_t g_cleanup_mask = nax::qh::kCleanupMaskAll;
+bool g_cleanup_has_target = false;
+nax::qh::CleanupRouteTarget g_cleanup_current_target{};
+uint32_t g_cleanup_completed_session = 0;
+uint32_t g_cleanup_remaining = 0;
+std::vector<uint64_t> g_cleanup_skipped_keys;
 
 bool g_prev_menu_down = false;
 bool g_prev_refresh_down = false;
@@ -237,6 +248,8 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
             g_was_world_ready = false;
             g_last_snapshot_ms = 0;
             g_last_bg_map_sync_ms = 0;
+            g_last_cleanup_check_ms = 0;
+            g_cleanup_has_target = false;
             g_overlay.try_clear_for_unload();
         }
         return;
@@ -256,21 +269,134 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
         }
     }
 
-    // 6. Refresh full quest + nearby resource snapshot only while the overlay is open (every 1000ms or on request).
-    //    While the overlay is closed, run only lightweight World Map / Minimap filter and teleporter icon sync every 5000ms.
+    // 5b. Consume Auto-Advancing Cleanup Route commands from the overlay.
+    bool cleanup_force_tick = false;
+    {
+        nax::qh::CleanupRouteCommand ccmd{};
+        if (g_overlay.try_consume_cleanup_command(ccmd)) {
+            switch (ccmd.type) {
+                case nax::qh::CleanupRouteCommand::Type::Start:
+                    g_cleanup_active = true;
+                    g_cleanup_region = ccmd.region;
+                    g_cleanup_mask = (ccmd.category_mask != 0u) ? ccmd.category_mask : nax::qh::kCleanupMaskAll;
+                    g_cleanup_skipped_keys.clear();
+                    g_cleanup_has_target = false;
+                    cleanup_force_tick = true;
+                    force_refresh = true;
+                    break;
+                case nax::qh::CleanupRouteCommand::Type::Stop:
+                    g_cleanup_active = false;
+                    g_cleanup_has_target = false;
+                    g_cleanup_skipped_keys.clear();
+                    force_refresh = true;
+                    break;
+                case nax::qh::CleanupRouteCommand::Type::SkipCurrent:
+                    if (g_cleanup_active && g_cleanup_has_target) {
+                        g_cleanup_skipped_keys.push_back(g_cleanup_current_target.route_key());
+                        g_cleanup_has_target = false;
+                        cleanup_force_tick = true;
+                        force_refresh = true;
+                    }
+                    break;
+                case nax::qh::CleanupRouteCommand::Type::UpdateFilter:
+                    g_cleanup_region = ccmd.region;
+                    g_cleanup_mask = (ccmd.category_mask != 0u) ? ccmd.category_mask : nax::qh::kCleanupMaskAll;
+                    if (g_cleanup_active) {
+                        g_cleanup_has_target = false;
+                        cleanup_force_tick = true;
+                        force_refresh = true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    auto process_cleanup_route = [&](nax::qh::QuestWorldSnapshot& snap) {
+        if (g_cleanup_active) {
+            if (g_cleanup_has_target &&
+                nax::qh::is_cleanup_target_completed(snap, g_cleanup_current_target.kind, g_cleanup_current_target.unique_id)) {
+                ++g_cleanup_completed_session;
+                g_cleanup_has_target = false;
+                if (g_cfg.audio_feedback) {
+                    nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                nax::Logger::instance().info(
+                    "Auto-Cleanup Route target completed ('%s'); advancing to next nearest missing target.",
+                    g_cleanup_current_target.title.c_str());
+            }
+
+            nax::qh::CleanupRouteTarget next_t{};
+            uint32_t rem = 0;
+            const bool have_next = nax::qh::select_nearest_cleanup_target(
+                snap, g_cleanup_region, g_cleanup_mask, g_cleanup_skipped_keys, next_t, rem);
+            g_cleanup_remaining = rem;
+
+            if (!g_cleanup_has_target) {
+                if (have_next && !g_bridge.is_pin_in_flight(now_ms)) {
+                    nax::qh::PinCommand pcmd{};
+                    pcmd.type = nax::qh::PinCommand::Type::SetPin;
+                    pcmd.x = next_t.x;
+                    pcmd.y = next_t.y;
+                    pcmd.z = next_t.z;
+                    pcmd.icon_type = 0;
+                    pcmd.color_index = g_cfg.pin_color_index;
+                    pcmd.is_trace_pin = true;
+                    pcmd.replace_previous = true;
+                    pcmd.label = "[AUTO] " + next_t.title;
+                    if (g_bridge.dispatch_pin_command(pcmd, now_ms)) {
+                        g_cleanup_current_target = next_t;
+                        g_cleanup_has_target = true;
+                    }
+                } else if (!have_next) {
+                    g_cleanup_active = false;
+                    g_cleanup_has_target = false;
+                    nax::Logger::instance().info("Auto-Cleanup Route finished: 0 missing targets remain in selection.");
+                }
+            } else if (nax::qh::is_coord_nonzero(snap.player_x, snap.player_y, snap.player_z)) {
+                g_cleanup_current_target.distance_m = nax::qh::horizontal_distance(
+                    snap.player_x, snap.player_z, g_cleanup_current_target.x, g_cleanup_current_target.z);
+                g_cleanup_current_target.bearing_deg = nax::qh::compute_bearing_deg(
+                    snap.player_x, snap.player_z, g_cleanup_current_target.x, g_cleanup_current_target.z);
+                g_cleanup_current_target.compass_dir = nax::qh::bearing_to_compass(g_cleanup_current_target.bearing_deg);
+            }
+        } else {
+            g_cleanup_remaining = 0;
+        }
+        snap.cleanup_route.active = g_cleanup_active;
+        snap.cleanup_route.region = g_cleanup_region;
+        snap.cleanup_route.category_mask = g_cleanup_mask;
+        snap.cleanup_route.completed_in_session = g_cleanup_completed_session;
+        snap.cleanup_route.remaining_count = g_cleanup_remaining;
+        snap.cleanup_route.has_target = g_cleanup_has_target;
+        snap.cleanup_route.current_target = g_cleanup_current_target;
+    };
+
+    // 6. Refresh full quest + nearby resource snapshot only while the overlay is open (every 2500ms or on request),
+    //    or at a 2000ms cadence when Auto-Advancing Cleanup Route is active while the overlay is closed.
     const bool overlay_open = g_overlay.is_visible() || opening_overlay;
     const bool just_opened = overlay_open && !g_was_overlay_open;
     g_was_overlay_open = overlay_open;
     if (overlay_open) {
-        if (force_refresh || just_opened || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= 2500u) {
+        if (force_refresh || just_opened || cleanup_force_tick || g_last_snapshot_ms == 0 || (now_ms - g_last_snapshot_ms) >= 2500u) {
             g_last_snapshot_ms = now_ms;
             g_last_bg_map_sync_ms = now_ms;
+            g_last_cleanup_check_ms = now_ms;
             g_overlay.try_get_scan_focus(g_last_focus_key, g_last_nearby_query);
 
             nax::qh::QuestWorldSnapshot snap{};
             if (g_bridge.capture_quest_snapshot(g_cfg, now_ms, g_last_focus_key, g_last_nearby_query, snap)) {
+                process_cleanup_route(snap);
                 g_overlay.try_publish_snapshot(std::move(snap));
             }
+        }
+    } else if (g_cleanup_active && (cleanup_force_tick || g_last_cleanup_check_ms == 0 || (now_ms - g_last_cleanup_check_ms) >= 2000u)) {
+        g_last_cleanup_check_ms = now_ms;
+        nax::qh::QuestWorldSnapshot snap{};
+        if (g_bridge.capture_quest_snapshot(g_cfg, now_ms, 0u, std::string{}, snap, false)) {
+            process_cleanup_route(snap);
+            g_overlay.try_publish_snapshot(std::move(snap));
         }
     } else if (force_refresh || g_last_bg_map_sync_ms == 0 || (now_ms - g_last_bg_map_sync_ms) >= 5000u) {
         g_last_bg_map_sync_ms = now_ms;

@@ -1959,4 +1959,372 @@ void build_undiscovered_merchant_tooltip(
     }
 }
 
+void build_undiscovered_poi_tooltip(
+    std::string_view localized_title,
+    std::string_view localized_desc,
+    std::string_view fallback_hint,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z,
+    std::string& out_title,
+    std::string& out_desc) {
+    if (!localized_title.empty() && localized_title != "???") {
+        out_title.assign(localized_title.data(), localized_title.size());
+    } else if (!fallback_hint.empty()) {
+        out_title = format_friendly_gimmick_name(fallback_hint);
+    } else {
+        out_title = pick_lang_str(lang, "Undiscovered Location", "Unentdeckter Ort", "\xE6\x9C\xAA\xE5\x8F\x91\xE7\x8E\xB0\xE5\x9C\xB0\xE7\x82\xB9");
+    }
+
+    out_desc = pick_lang_str(lang, "Undiscovered", "Unentdeckt", "\xE6\x9C\xAA\xE5\x8F\x91\xE7\x8E\xB0");
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const float bearing = compute_bearing_deg(player_x, player_z, target_x, target_z);
+        out_desc += "  |  ";
+        out_desc += format_distance(dist);
+        out_desc += " ";
+        out_desc += bearing_to_compass(bearing);
+        out_desc += format_elevation_delta(player_y, target_y);
+    }
+    if (!localized_desc.empty() && localized_desc != "???" && localized_desc != out_title) {
+        out_desc += "\n";
+        out_desc.append(localized_desc.data(), localized_desc.size());
+    }
+}
+
+CompletionPoiKind classify_completion_poi_kind(
+    std::string_view internal_name,
+    std::string_view group_name) noexcept {
+    auto has_any = [](std::string_view s, std::initializer_list<const char*> toks) noexcept -> bool {
+        for (const char* t : toks) {
+            if (contains_icase(s, t)) return true;
+        }
+        return false;
+    };
+    if (has_any(group_name, {"mount", "horse", "tame", "taming", "ride", "riding", "reittier", "pferd"}) ||
+        has_any(internal_name, {"mount", "horse", "tame", "taming", "wyvern", "bear_ride", "wolf_ride", "mech_ride"})) {
+        return CompletionPoiKind::MountTaming;
+    }
+    if (has_any(group_name, {"faction", "guild", "reputation", "territory", "control", "fraktion", "gilde"}) ||
+        has_any(internal_name, {"faction", "reputation", "guild_", "clan_", "greymane", "blackbear", "control_"})) {
+        return CompletionPoiKind::Faction;
+    }
+    if (has_any(group_name, {"puzzle", "chest", "treasure", "riddle", "device", "truhe", "raetsel"}) ||
+        has_any(internal_name, {"puzzle", "treasure", "chest", "box_", "battery", "tokamak", "tesla", "switch", "riddle"})) {
+        return CompletionPoiKind::WorldPuzzleChest;
+    }
+    if (has_any(group_name, {"book", "lore", "journal", "codex", "note", "document", "letter", "scroll", "buch", "wissen", "knowledge"}) ||
+        has_any(internal_name, {"book", "lore", "boardpaper", "note_", "letter_", "diary", "codex", "scroll", "memo"})) {
+        return CompletionPoiKind::KnowledgeBook;
+    }
+    return CompletionPoiKind::LandmarkPoi;
+}
+
+const char* completion_poi_kind_display_name(CompletionPoiKind kind, UiLanguage lang) noexcept {
+    switch (kind) {
+        case CompletionPoiKind::All:
+            return pick_lang_str(lang, "All", "Alle", "\xE5\x85\xA8\xE9\x83\xA8");
+        case CompletionPoiKind::LandmarkPoi:
+            return pick_lang_str(lang, "POIs", "Orte", "\xE5\x9C\xB0\xE6\xA0\x87");
+        case CompletionPoiKind::KnowledgeBook:
+            return pick_lang_str(lang, "Knowledge", "Wissen", "\xE7\x9F\xA5\xE8\xAF\x86");
+        case CompletionPoiKind::MountTaming:
+            return pick_lang_str(lang, "Mounts", "Reittiere", "\xE5\x9D\x90\xE9\xAA\x91");
+        case CompletionPoiKind::Faction:
+            return pick_lang_str(lang, "Factions", "Fraktionen", "\xE9\x98\xB5\xE8\x90\xA5");
+        case CompletionPoiKind::WorldPuzzleChest:
+            return pick_lang_str(lang, "Puzzles", "Raetsel", "\xE8\xB0\x9C\xE9\xA2\x98");
+    }
+    return "POIs";
+}
+
+const char* cleanup_target_kind_display_name(CleanupTargetKind kind, UiLanguage lang) noexcept {
+    switch (kind) {
+        case CleanupTargetKind::Quest:
+            return pick_lang_str(lang, "Quest", "Quest", "\xE4\xBB\xBB\xE5\x8A\xA1");
+        case CleanupTargetKind::Memory:
+            return pick_lang_str(lang, "Memory", "Erinnerung", "\xE8\xAE\xB0\xE5\xBF\x86");
+        case CleanupTargetKind::Bounty:
+            return pick_lang_str(lang, "Bounty", "Kopfgeld", "\xE6\x82\xAC\xE8\xB5\x8F");
+        case CleanupTargetKind::Teleporter:
+            return pick_lang_str(lang, "Abyss Nexus", "Abyss-Nexus", "\xE6\xB7\xB1\xE6\xB8\x8A\xE6\x9E\xA2\xE7\xBA\xBD");
+        case CleanupTargetKind::Poi:
+            return pick_lang_str(lang, "Discovery", "Entdeckung", "\xE6\x8E\xA2\xE7\xB4\xA2");
+    }
+    return "Target";
+}
+
+std::vector<RegionCompletionSummary> compute_region_completion_summaries(const QuestWorldSnapshot& snap) {
+    constexpr WorldRegion kRegions[] = {
+        WorldRegion::All,
+        WorldRegion::Hernand,
+        WorldRegion::Pailune,
+        WorldRegion::Demeniss,
+        WorldRegion::Delesyia,
+        WorldRegion::CrimsonDesert,
+        WorldRegion::Abyss,
+        WorldRegion::Archive,
+    };
+    std::vector<RegionCompletionSummary> out;
+    out.reserve(std::size(kRegions));
+    for (WorldRegion r : kRegions) {
+        RegionCompletionSummary s{};
+        s.region = r;
+        out.push_back(s);
+    }
+
+    auto slot_for = [&](WorldRegion r) -> size_t {
+        switch (r) {
+            case WorldRegion::Hernand: return 1;
+            case WorldRegion::Pailune: return 2;
+            case WorldRegion::Demeniss: return 3;
+            case WorldRegion::Delesyia: return 4;
+            case WorldRegion::CrimsonDesert: return 5;
+            case WorldRegion::Abyss: return 6;
+            case WorldRegion::Archive: return 7;
+            default: return 0;
+        }
+    };
+
+    auto bump = [&](CompletionCounter RegionCompletionSummary::* member, WorldRegion r, bool done) {
+        (out[0].*member).total += 1u;
+        if (done) (out[0].*member).done += 1u;
+        const size_t idx = slot_for(r);
+        if (idx > 0 && idx < out.size()) {
+            (out[idx].*member).total += 1u;
+            if (done) (out[idx].*member).done += 1u;
+        }
+    };
+
+    for (const auto& q : snap.quests) {
+        if (q.category == QuestCategory::World) continue;
+        bump(&RegionCompletionSummary::quests, q.region, q.lifecycle == QuestLifecycleStatus::Completed);
+    }
+    for (const auto& m : snap.memory_fragments) {
+        bump(&RegionCompletionSummary::memories, m.region, m.is_learned);
+    }
+    for (const auto& b : snap.bounties) {
+        bump(&RegionCompletionSummary::bounties, b.region, b.status == BountyStatus::Completed);
+    }
+    for (const auto& tp : snap.teleporters) {
+        bump(&RegionCompletionSummary::teleporters, tp.region, tp.is_unlocked);
+    }
+    for (const auto& p : snap.completion_pois) {
+        switch (p.kind) {
+            case CompletionPoiKind::MountTaming:
+                bump(&RegionCompletionSummary::mounts, p.region, p.is_completed);
+                break;
+            case CompletionPoiKind::Faction:
+                bump(&RegionCompletionSummary::factions, p.region, p.is_completed);
+                break;
+            case CompletionPoiKind::WorldPuzzleChest:
+                bump(&RegionCompletionSummary::puzzles, p.region, p.is_completed);
+                break;
+            default:
+                bump(&RegionCompletionSummary::pois, p.region, p.is_completed);
+                break;
+        }
+    }
+    return out;
+}
+
+std::vector<size_t> filter_and_sort_completion_pois(
+    const std::vector<CompletionPoiEntry>& pois,
+    WorldRegion region_filter,
+    CompletionPoiKind kind_filter,
+    bool show_completed,
+    std::string_view search_query) {
+    std::vector<size_t> out;
+    out.reserve(pois.size());
+    for (size_t i = 0; i < pois.size(); ++i) {
+        const auto& p = pois[i];
+        if (!show_completed && p.is_completed) continue;
+        if (region_filter != WorldRegion::All && p.region != region_filter) continue;
+        if (kind_filter != CompletionPoiKind::All && p.kind != kind_filter) continue;
+        if (!search_query.empty()) {
+            const bool hit = contains_icase(p.title, search_query) ||
+                             contains_icase(p.subtitle, search_query) ||
+                             contains_icase(p.internal_name, search_query);
+            if (!hit) continue;
+        }
+        out.push_back(i);
+    }
+    std::sort(out.begin(), out.end(), [&](size_t a, size_t b) {
+        const auto& pa = pois[a];
+        const auto& pb = pois[b];
+        if (pa.is_completed != pb.is_completed) return !pa.is_completed;
+        const bool ha = pa.has_coord && pa.distance_m >= 0.0f;
+        const bool hb = pb.has_coord && pb.distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb && std::fabs(pa.distance_m - pb.distance_m) > 1.0f) {
+            return pa.distance_m < pb.distance_m;
+        }
+        return pa.title < pb.title;
+    });
+    return out;
+}
+
+std::vector<size_t> filter_and_sort_vendor_offers(
+    const std::vector<VendorItemOffer>& offers,
+    WorldRegion region_filter,
+    bool buyable_only,
+    std::string_view search_query) {
+    std::vector<size_t> out;
+    out.reserve(offers.size());
+    for (size_t i = 0; i < offers.size(); ++i) {
+        const auto& v = offers[i];
+        if (buyable_only && !v.is_buyable) continue;
+        if (region_filter != WorldRegion::All && v.region != region_filter) continue;
+        if (!search_query.empty()) {
+            const bool hit = contains_icase(v.item_name, search_query) ||
+                             contains_icase(v.item_internal, search_query) ||
+                             contains_icase(v.merchant_name, search_query) ||
+                             contains_icase(v.merchant_role, search_query) ||
+                             contains_icase(v.unlock_hint, search_query);
+            if (!hit) continue;
+        }
+        out.push_back(i);
+    }
+    std::sort(out.begin(), out.end(), [&](size_t a, size_t b) {
+        const auto& va = offers[a];
+        const auto& vb = offers[b];
+        const bool ha = va.has_coord && va.distance_m >= 0.0f;
+        const bool hb = vb.has_coord && vb.distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb && std::fabs(va.distance_m - vb.distance_m) > 1.0f) {
+            return va.distance_m < vb.distance_m;
+        }
+        if (va.item_name != vb.item_name) return va.item_name < vb.item_name;
+        return va.merchant_name < vb.merchant_name;
+    });
+    return out;
+}
+
+bool select_nearest_cleanup_target(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    uint32_t category_mask,
+    const std::vector<uint64_t>& skipped_keys,
+    CleanupRouteTarget& out_target,
+    uint32_t& out_remaining_count) {
+    out_target = CleanupRouteTarget{};
+    out_remaining_count = 0;
+    bool found = false;
+    float best_dist = 1e30f;
+
+    auto is_skipped = [&](CleanupTargetKind kind, uint32_t id) noexcept -> bool {
+        const uint64_t key = (static_cast<uint64_t>(kind) << 32) | static_cast<uint64_t>(id);
+        for (uint64_t s : skipped_keys) {
+            if (s == key) return true;
+        }
+        return false;
+    };
+
+    auto consider = [&](CleanupTargetKind kind, uint32_t id, WorldRegion reg,
+                        const std::string& title, const std::string& subtitle,
+                        float x, float y, float z) {
+        if (region_filter != WorldRegion::All && reg != region_filter) return;
+        if (!is_coord_nonzero(x, y, z)) return;
+        if (is_skipped(kind, id)) return;
+        ++out_remaining_count;
+        const float dist = is_coord_nonzero(snap.player_x, snap.player_y, snap.player_z)
+            ? horizontal_distance(snap.player_x, snap.player_z, x, z)
+            : 0.0f;
+        if (!found || dist < best_dist) {
+            found = true;
+            best_dist = dist;
+            out_target.kind = kind;
+            out_target.unique_id = id;
+            out_target.region = reg;
+            out_target.title = title;
+            out_target.subtitle = subtitle;
+            out_target.x = x;
+            out_target.y = y;
+            out_target.z = z;
+            out_target.distance_m = dist;
+            out_target.bearing_deg = compute_bearing_deg(snap.player_x, snap.player_z, x, z);
+            out_target.compass_dir = bearing_to_compass(out_target.bearing_deg);
+        }
+    };
+
+    if ((category_mask & kCleanupMaskMemories) != 0u) {
+        for (const auto& m : snap.memory_fragments) {
+            if (m.is_learned) continue;
+            consider(CleanupTargetKind::Memory, m.knowledge_key, m.region,
+                     m.title, m.group_label, m.x, m.y, m.z);
+        }
+    }
+    if ((category_mask & kCleanupMaskTeleporters) != 0u) {
+        for (const auto& tp : snap.teleporters) {
+            if (tp.is_unlocked) continue;
+            consider(CleanupTargetKind::Teleporter, tp.knowledge_key != 0 ? tp.knowledge_key : tp.lg_idx,
+                     tp.region, tp.title, tp.near_landmark, tp.x, tp.y, tp.z);
+        }
+    }
+    if ((category_mask & kCleanupMaskBounties) != 0u) {
+        for (const auto& b : snap.bounties) {
+            if (b.status == BountyStatus::Completed) continue;
+            const ObjectiveCoord& c = b.outlaw_coord.valid ? b.outlaw_coord : b.turnin_coord;
+            if (!c.valid) continue;
+            consider(CleanupTargetKind::Bounty, b.mission_key, b.region,
+                     b.title, b.region_title, c.x, c.y, c.z);
+        }
+    }
+    if ((category_mask & kCleanupMaskQuests) != 0u) {
+        for (const auto& q : snap.quests) {
+            if (q.lifecycle == QuestLifecycleStatus::Completed || q.category == QuestCategory::World) continue;
+            if (!q.best_coord.valid || !is_exact_coord_source(q.best_coord.source)) continue;
+            consider(CleanupTargetKind::Quest, q.mission_key, q.region,
+                     q.title, q.parent_quest_title, q.best_coord.x, q.best_coord.y, q.best_coord.z);
+        }
+    }
+    if ((category_mask & kCleanupMaskPois) != 0u) {
+        for (const auto& p : snap.completion_pois) {
+            if (p.is_completed || !p.has_coord) continue;
+            consider(CleanupTargetKind::Poi, p.unique_id, p.region,
+                     p.title, p.subtitle, p.x, p.y, p.z);
+        }
+    }
+    return found;
+}
+
+bool is_cleanup_target_completed(
+    const QuestWorldSnapshot& snap,
+    CleanupTargetKind kind,
+    uint32_t unique_id) noexcept {
+    switch (kind) {
+        case CleanupTargetKind::Memory:
+            for (const auto& m : snap.memory_fragments) {
+                if (m.knowledge_key == unique_id) return m.is_learned;
+            }
+            return false;
+        case CleanupTargetKind::Teleporter:
+            for (const auto& tp : snap.teleporters) {
+                const uint32_t tid = (tp.knowledge_key != 0) ? tp.knowledge_key : tp.lg_idx;
+                if (tid == unique_id) return tp.is_unlocked;
+            }
+            return false;
+        case CleanupTargetKind::Bounty:
+            for (const auto& b : snap.bounties) {
+                if (b.mission_key == unique_id) return b.status == BountyStatus::Completed;
+            }
+            return false;
+        case CleanupTargetKind::Quest:
+            for (const auto& q : snap.quests) {
+                if (q.mission_key == unique_id) return q.lifecycle == QuestLifecycleStatus::Completed;
+            }
+            return false;
+        case CleanupTargetKind::Poi:
+            for (const auto& p : snap.completion_pois) {
+                if (p.unique_id == unique_id) return p.is_completed;
+            }
+            return false;
+    }
+    return false;
+}
+
 } // namespace nax::qh
