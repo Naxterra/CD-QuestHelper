@@ -3083,10 +3083,13 @@ void QuestOverlay::paint(HWND hwnd) {
                         utf8_to_wide(sub), kColMuted);
 
                     if (p.has_coord) {
+                        const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                            ? format_elevation_delta(snap_copy.player_y, p.y)
+                            : std::string{};
                         std::wstring dstr = (p.distance_m >= 0.0f)
-                            ? utf8_to_wide(format_distance(p.distance_m) + " " + p.compass_dir)
+                            ? utf8_to_wide(format_distance(p.distance_m) + " " + p.compass_dir + elev)
                             : L"";
-                        draw_text_line(hdc, font_small_, RECT{rrc.right - 186, rrc.top, rrc.right - 74, rrc.bottom},
+                        draw_text_line(hdc, font_small_, RECT{rrc.right - 216, rrc.top, rrc.right - 74, rrc.bottom},
                             dstr, kColGold, DT_RIGHT);
                         RECT prc{rrc.right - 68, rrc.top + 4, rrc.right - 6, rrc.bottom - 4};
                         draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);

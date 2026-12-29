@@ -369,6 +369,11 @@ def run_all(exe_path: str) -> int:
         assert bytes.fromhex("807F36007410488B473880787800750666395850") in code, "ShopItemEntry+0x36/+0x38->+0x50/+0x78 not found in code"
         assert bytes.fromhex("41807F35007410498B473880787800750666395850") in code, "ShopItemEntry+0x35/+0x38->+0x50/+0x78 not found in code"
 
+        # Verify WorldMap cursor world coordinates (+0xAF0 x, +0xAF4 z) and zoom scale (+0xB00) in hit-test 0x140FF4D41.
+        assert bytes.fromhex("C4C17A1087F00A0000") in code, "WorldMap+0xAF0 cursor_world_x offset not found in code"
+        assert bytes.fromhex("C4C17A1087F40A0000") in code, "WorldMap+0xAF4 cursor_world_z offset not found in code"
+        assert bytes.fromhex("C4C16A59B7000B0000") in code, "WorldMap+0xB00 zoom_scale offset not found in code"
+
     def test_questhelper_source_contains_zero_code_patching_apis():
         forbidden = (
             "VirtualProtect",
