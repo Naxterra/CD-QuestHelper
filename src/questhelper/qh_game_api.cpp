@@ -4056,7 +4056,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             UiMapAddParamList params{};
             bool ok = seh_call_add_map_icon(
                 wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
-                &scale_zero, pos, extra_zero, tpl_to_use, 0u, &params, 0u);
+                &scale_zero, pos, extra_zero, tpl_to_use, 0u, &params, 1u);
             if (ok && wm.find_fn) {
                 ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
             }
@@ -4064,7 +4064,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 UiMapAddParamList fb_params{};
                 ok = seh_call_add_map_icon(
                     wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
-                    &scale_zero, pos, extra_zero, d.fallback_template.c_str(), 0u, &fb_params, 0u);
+                    &scale_zero, pos, extra_zero, d.fallback_template.c_str(), 0u, &fb_params, 1u);
                 if (ok && wm.find_fn) {
                     ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
                 }
@@ -4472,7 +4472,10 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 }
             }
         }
-        if (!is_mirrored_hover && is_puzzle_gimmick_minimap_texture(hov_tex)) {
+        if (!is_mirrored_hover &&
+            (is_puzzle_gimmick_minimap_texture(hov_tex) ||
+             hov_tex == kTexMapSignExclamation ||
+             hov_tex == kTexMapSignUnknown)) {
             is_mirrored_hover = true;
             matched_uid = hov_uid;
         }
