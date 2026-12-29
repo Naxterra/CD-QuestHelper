@@ -263,7 +263,55 @@ void resolve_best_objective(QuestEntry& entry, float player_x, float player_z);
 inline constexpr uint16_t kTexQuestNotStarted = 0x014Cu; // MapSignExclamation (!)
 inline constexpr uint16_t kTexQuestInProgress = 0x01E2u; // Area_MissionTarget (target icon)
 inline constexpr uint16_t kTexQuestCompleted = 0x000Bu;  // Actor_StageTargetChecked (checkmark)
-inline constexpr uint32_t kQuestMapIconSceneSentinel = 0x5148514Du; // 'QHQM' non-colliding scene_idx for mod-placed quest icons
+inline constexpr uint32_t kQuestMapIconSceneSentinel = 0x5148514Du;    // 'QHQM' non-colliding scene_idx for mod-placed quest icons
+
+enum class MerchantCategory : uint8_t {
+    Unknown = 0,
+    Blacksmith,
+    Weapon,
+    Armor,
+    Apothecary,
+    Stable,
+    Cook,
+    Tailor,
+    Barber,
+    Storage,
+    Trade,
+    Jeweler,
+    Material,
+    Furniture,
+    Fishing,
+    GeneralGoods,
+    Bookseller,
+    Secret,
+    Count
+};
+
+MerchantCategory classify_merchant_category(std::string_view hint) noexcept;
+const char* merchant_category_display_name(MerchantCategory category, UiLanguage lang) noexcept;
+std::string format_merchant_category_label(std::string_view tex_name_or_tpl, UiLanguage lang);
+std::string build_undiscovered_merchant_tooltip_description(
+    std::string_view tex_name_or_tpl,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z);
+void build_undiscovered_merchant_tooltip(
+    std::string_view localized_role,
+    std::string_view npc_name,
+    std::string_view fallback_hint,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z,
+    std::string& out_title,
+    std::string& out_desc);
 
 struct QuestMapIconDecision {
     bool should_show = false;

@@ -855,11 +855,12 @@ const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id)
         case kTexNpcSecret:
         case kTexNpcRare:
             return "MapIcon_QuestShopIcon";
+        case kTexMapSignExclamation:
+            return "MapIcon_Gimmick(SignExclamation)";
         case kTexPositionFishingSpot:
         case kTexDialogIcon:
         case kTexDialogInteraction:
         case kTexMapSignUnknown:
-        case kTexMapSignExclamation:
         case kTexKnowledgeBoardpaper:
         case kTexRequestBoard:
             return "MapIcon_UnknownShopIcon";
@@ -1754,6 +1755,208 @@ std::string build_quest_map_tooltip_description(
         desc += format_elevation_delta(player_y, target_y);
     }
     return desc;
+}
+
+MerchantCategory classify_merchant_category(std::string_view hint) noexcept {
+    if (contains_icase(hint, "blacksmith") || contains_icase(hint, "smith") ||
+        contains_icase(hint, "repair") || contains_icase(hint, "forge") ||
+        contains_icase(hint, "schmied") || contains_icase(hint, "\xE9\x93\x81\xE5\x8C\xA0")) {
+        return MerchantCategory::Blacksmith;
+    }
+    if (contains_icase(hint, "weapon") || contains_icase(hint, "waffe") ||
+        contains_icase(hint, "\xE6\xAD\xA6\xE5\x99\xA8")) {
+        return MerchantCategory::Weapon;
+    }
+    if (contains_icase(hint, "armor") || contains_icase(hint, "armour") ||
+        contains_icase(hint, "ruestung") || contains_icase(hint, "r\xC3\xBCstung") ||
+        contains_icase(hint, "\xE9\x98\xB2\xE5\x85\xB7") || contains_icase(hint, "\xE6\x8A\xA4\xE7\x94\xB2")) {
+        return MerchantCategory::Armor;
+    }
+    if (contains_icase(hint, "alchem") || contains_icase(hint, "potion") ||
+        contains_icase(hint, "apothecar") || contains_icase(hint, "herb") ||
+        contains_icase(hint, "medicine") || contains_icase(hint, "elixir") ||
+        contains_icase(hint, "apothek") || contains_icase(hint, "trank") ||
+        contains_icase(hint, "\xE7\x82\xBC\xE9\x87\x91") || contains_icase(hint, "\xE8\x8D\xAF")) {
+        return MerchantCategory::Apothecary;
+    }
+    if (contains_icase(hint, "stable") || contains_icase(hint, "horse") ||
+        contains_icase(hint, "mount") || contains_icase(hint, "stall") ||
+        contains_icase(hint, "pferd") || contains_icase(hint, "\xE9\xA9\xAC\xE5\x8E\xA9")) {
+        return MerchantCategory::Stable;
+    }
+    if (contains_icase(hint, "cook") || contains_icase(hint, "food") ||
+        contains_icase(hint, "inn") || contains_icase(hint, "tavern") ||
+        contains_icase(hint, "bakery") || contains_icase(hint, "butcher") ||
+        contains_icase(hint, "grocer") || contains_icase(hint, "kitchen") ||
+        contains_icase(hint, "koch") || contains_icase(hint, "wirt") ||
+        contains_icase(hint, "\xE9\xA3\x9F\xE5\x93\x81") || contains_icase(hint, "\xE6\x97\x85\xE5\xBA\x97")) {
+        return MerchantCategory::Cook;
+    }
+    if (contains_icase(hint, "tailor") || contains_icase(hint, "cloth") ||
+        contains_icase(hint, "costume") || contains_icase(hint, "dye") ||
+        contains_icase(hint, "outfit") || contains_icase(hint, "schneider") ||
+        contains_icase(hint, "\xE8\xA3\x81\xE7\xBC\x9D") || contains_icase(hint, "\xE6\x9C\x8D\xE8\xA3\x85")) {
+        return MerchantCategory::Tailor;
+    }
+    if (contains_icase(hint, "barber") || contains_icase(hint, "hair") ||
+        contains_icase(hint, "beauty") || contains_icase(hint, "barbier") ||
+        contains_icase(hint, "\xE7\x90\x86\xE5\x8F\x91")) {
+        return MerchantCategory::Barber;
+    }
+    if (contains_icase(hint, "warehouse") || contains_icase(hint, "storage") ||
+        contains_icase(hint, "bank") || contains_icase(hint, "vault") ||
+        contains_icase(hint, "lager") || contains_icase(hint, "\xE4\xBB\x93\xE5\xBA\x93")) {
+        return MerchantCategory::Storage;
+    }
+    if (contains_icase(hint, "trade") || contains_icase(hint, "caravan") ||
+        contains_icase(hint, "market") || contains_icase(hint, "handel") ||
+        contains_icase(hint, "\xE8\xB4\xB8\xE6\x98\x93")) {
+        return MerchantCategory::Trade;
+    }
+    if (contains_icase(hint, "jewel") || contains_icase(hint, "accessory") ||
+        contains_icase(hint, "crystal") || contains_icase(hint, "gem") ||
+        contains_icase(hint, "juwel") || contains_icase(hint, "\xE7\x8F\xA0\xE5\xAE\x9D")) {
+        return MerchantCategory::Jeweler;
+    }
+    if (contains_icase(hint, "material") || contains_icase(hint, "craft") ||
+        contains_icase(hint, "tool") || contains_icase(hint, "lumber") ||
+        contains_icase(hint, "carpenter") || contains_icase(hint, "\xE6\x9D\x90\xE6\x96\x99")) {
+        return MerchantCategory::Material;
+    }
+    if (contains_icase(hint, "furniture") || contains_icase(hint, "housing") ||
+        contains_icase(hint, "moebel") || contains_icase(hint, "m\xC3\xB6" "bel") ||
+        contains_icase(hint, "\xE5\xAE\xB6\xE5\x85\xB7")) {
+        return MerchantCategory::Furniture;
+    }
+    if (contains_icase(hint, "fish") || contains_icase(hint, "wharf") ||
+        contains_icase(hint, "ferry") || contains_icase(hint, "ship") ||
+        contains_icase(hint, "fisch") || contains_icase(hint, "\xE9\x92\x93\xE9\xB1\xBC")) {
+        return MerchantCategory::Fishing;
+    }
+    if (contains_icase(hint, "general") || contains_icase(hint, "goods") ||
+        contains_icase(hint, "misc") || contains_icase(hint, "normal") ||
+        contains_icase(hint, "sundr") || contains_icase(hint, "gemischt") ||
+        contains_icase(hint, "\xE6\x9D\x82\xE8\xB4\xA7")) {
+        return MerchantCategory::GeneralGoods;
+    }
+    if (contains_icase(hint, "book") || contains_icase(hint, "librar") ||
+        contains_icase(hint, "scroll") || contains_icase(hint, "buch") ||
+        contains_icase(hint, "\xE4\xB9\xA6\xE5\x95\x86")) {
+        return MerchantCategory::Bookseller;
+    }
+    if (contains_icase(hint, "smuggler") || contains_icase(hint, "patrigio") ||
+        contains_icase(hint, "secret") || contains_icase(hint, "geheim") ||
+        contains_icase(hint, "\xE7\xA7\x98\xE5\xAF\x86")) {
+        return MerchantCategory::Secret;
+    }
+    return MerchantCategory::Unknown;
+}
+
+const char* merchant_category_display_name(MerchantCategory category, UiLanguage lang) noexcept {
+    switch (category) {
+        case MerchantCategory::Blacksmith:
+            return pick_lang_str(lang, "Blacksmith", "Schmied", "\xE9\x93\x81\xE5\x8C\xA0");
+        case MerchantCategory::Weapon:
+            return pick_lang_str(lang, "Weapon Merchant", "Waffenhaendler", "\xE6\xAD\xA6\xE5\x99\xA8\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Armor:
+            return pick_lang_str(lang, "Armor Merchant", "Ruestungshaendler", "\xE9\x98\xB2\xE5\x85\xB7\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Apothecary:
+            return pick_lang_str(lang, "Alchemist / Apothecary", "Alchemist / Apotheker", "\xE7\x82\xBC\xE9\x87\x91 / \xE8\x8D\xAF\xE5\x89\x82\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Stable:
+            return pick_lang_str(lang, "Stable Keeper", "Stallmeister", "\xE9\xA9\xAC\xE5\x8E\xA9\xE7\xAE\xA1\xE7\x90\x86\xE5\x91\x98");
+        case MerchantCategory::Cook:
+            return pick_lang_str(lang, "Food / Innkeeper", "Wirt / Lebensmittelhaendler", "\xE9\xA3\x9F\xE5\x93\x81 / \xE6\x97\x85\xE5\xBA\x97\xE8\x80\x81\xE6\x9D\xBF");
+        case MerchantCategory::Tailor:
+            return pick_lang_str(lang, "Tailor / Clothier", "Schneider", "\xE8\xA3\x81\xE7\xBC\x9D / \xE6\x9C\x8D\xE8\xA3\x85\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Barber:
+            return pick_lang_str(lang, "Barber", "Barbier", "\xE7\x90\x86\xE5\x8F\x91\xE5\xB8\x88");
+        case MerchantCategory::Storage:
+            return pick_lang_str(lang, "Storage Keeper", "Lagerverwalter", "\xE4\xBB\x93\xE5\xBA\x93\xE7\xAE\xA1\xE7\x90\x86\xE5\x91\x98");
+        case MerchantCategory::Trade:
+            return pick_lang_str(lang, "Trade Manager", "Handelsverwalter", "\xE8\xB4\xB8\xE6\x98\x93\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Jeweler:
+            return pick_lang_str(lang, "Jeweler / Accessories", "Juwelier", "\xE7\x8F\xA0\xE5\xAE\x9D / \xE9\xA5\xB0\xE5\x93\x81\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Material:
+            return pick_lang_str(lang, "Material / Craft Merchant", "Materialhaendler", "\xE6\x9D\x90\xE6\x96\x99 / \xE5\xB7\xA5\xE5\x85\xB7\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Furniture:
+            return pick_lang_str(lang, "Furniture Merchant", "Moebelhaendler", "\xE5\xAE\xB6\xE5\x85\xB7\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Fishing:
+            return pick_lang_str(lang, "Fishing / Wharf Merchant", "Fischerei- / Hafenhaendler", "\xE9\x92\x93\xE9\xB1\xBC / \xE7\xA0\x81\xE5\xA4\xB4\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::GeneralGoods:
+            return pick_lang_str(lang, "General Goods Merchant", "Gemischtwarenhaendler", "\xE6\x9D\x82\xE8\xB4\xA7\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Bookseller:
+            return pick_lang_str(lang, "Bookseller", "Buchhaendler", "\xE4\xB9\xA6\xE5\x95\x86");
+        case MerchantCategory::Secret:
+            return pick_lang_str(lang, "Secret Merchant", "Geheimhaendler", "\xE7\xA7\x98\xE5\xAF\x86\xE5\x95\x86\xE4\xBA\xBA");
+        case MerchantCategory::Unknown:
+        case MerchantCategory::Count:
+        default:
+            return pick_lang_str(lang, "Merchant", "Haendler", "\xE5\x95\x86\xE4\xBA\xBA");
+    }
+}
+
+std::string format_merchant_category_label(std::string_view tex_name_or_tpl, UiLanguage lang) {
+    return merchant_category_display_name(classify_merchant_category(tex_name_or_tpl), lang);
+}
+
+std::string build_undiscovered_merchant_tooltip_description(
+    std::string_view tex_name_or_tpl,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z) {
+    std::string desc = format_merchant_category_label(tex_name_or_tpl, lang);
+    desc += " (";
+    desc += pick_lang_str(lang, "Undiscovered", "Unentdeckt", "\xE6\x9C\xAA\xE5\x8F\x91\xE7\x8E\xB0");
+    desc += ")";
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const float bearing = compute_bearing_deg(player_x, player_z, target_x, target_z);
+        desc += "  |  ";
+        desc += format_distance(dist);
+        desc += " ";
+        desc += bearing_to_compass(bearing);
+        desc += format_elevation_delta(player_y, target_y);
+    }
+    return desc;
+}
+
+void build_undiscovered_merchant_tooltip(
+    std::string_view localized_role,
+    std::string_view npc_name,
+    std::string_view fallback_hint,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z,
+    std::string& out_title,
+    std::string& out_desc) {
+    if (!localized_role.empty()) {
+        out_title.assign(localized_role.data(), localized_role.size());
+    } else {
+        out_title = format_merchant_category_label(fallback_hint, lang);
+    }
+
+    out_desc = pick_lang_str(lang, "Undiscovered", "Unentdeckt", "\xE6\x9C\xAA\xE5\x8F\x91\xE7\x8E\xB0");
+    if (!npc_name.empty() && npc_name != out_title) {
+        out_desc += " - ";
+        out_desc.append(npc_name.data(), npc_name.size());
+    }
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const float bearing = compute_bearing_deg(player_x, player_z, target_x, target_z);
+        out_desc += "  |  ";
+        out_desc += format_distance(dist);
+        out_desc += " ";
+        out_desc += bearing_to_compass(bearing);
+        out_desc += format_elevation_delta(player_y, target_y);
+    }
 }
 
 } // namespace nax::qh

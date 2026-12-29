@@ -37,6 +37,8 @@ struct ResolvedQuestSymbols {
     void** g_dropset_info_mgr = nullptr;
     void** g_character_info_mgr = nullptr;
     void** g_npc_info_mgr = nullptr;
+    void** g_shop_info_mgr = nullptr;
+    void** g_npc_schedule_info_mgr = nullptr;
     void** g_knowledge_info_mgr = nullptr;
     void** g_knowledge_group_info_mgr = nullptr;
     void** g_level_gimmick_info_mgr = nullptr;
@@ -47,6 +49,8 @@ struct ResolvedQuestSymbols {
     void** g_ui_map_tex_info_mgr = nullptr;
     void** g_ui_string_table = nullptr;
     const uint32_t* g_ui_hide_class_hash = nullptr;
+    const uint32_t* g_cpp_grayscale_flag_hash = nullptr;
+    void* g_empty_pa_str_buf = nullptr;
 
     // Server task dispatch, pin marker, and map icon functions
     uintptr_t fn_get_troc_handler_mgr = 0;
@@ -62,6 +66,20 @@ struct ResolvedQuestSymbols {
     uintptr_t fn_wm_set_tooltip_mode = 0;
     uintptr_t fn_ui_set_rich_text = 0;
     uintptr_t fn_ui_remove_class = 0;
+    uintptr_t fn_ui_class_add = 0;
+    uintptr_t fn_ui_class_commit = 0;
+    uintptr_t fn_ui_style_mark_dirty = 0;
+    uintptr_t fn_ui_style_get_property = 0;
+    uintptr_t fn_ui_style_resolve_value = 0;
+    uintptr_t fn_ui_style_set_property_str = 0;
+    uintptr_t fn_ui_style_clear_property = 0;
+    uintptr_t fn_pa_str_assign = 0;
+    uintptr_t fn_pa_str_norm1 = 0;
+    uintptr_t fn_pa_str_norm2 = 0;
+    uintptr_t fn_pa_str_dtor = 0;
+    uintptr_t fn_transform_get_sector_pos = 0;
+    uintptr_t fn_server_transform_slot42 = 0;
+    uintptr_t fn_server_transform_tp_sector_pos = 0;
     uint32_t world_sys_ui_frame_obj_offset = 0;
     uint32_t ui_frame_vtable_slot = 0;
 
@@ -113,6 +131,28 @@ struct ResolvedQuestSymbols {
                g_ui_hide_class_hash != nullptr;
     }
 
+    bool can_copy_ui_style_image() const noexcept {
+        return fn_ui_style_get_property != 0 &&
+               fn_ui_style_resolve_value != 0 &&
+               fn_ui_style_set_property_str != 0;
+    }
+
+    bool can_reveal_unknown_merchants() const noexcept {
+        return g_ui_map_tex_info_mgr != nullptr &&
+               g_ui_string_table != nullptr &&
+               g_cpp_grayscale_flag_hash != nullptr &&
+               g_empty_pa_str_buf != nullptr &&
+               fn_ui_class_add != 0 &&
+               fn_ui_class_commit != 0 &&
+               fn_ui_style_mark_dirty != 0 &&
+               fn_ui_style_set_property_str != 0 &&
+               fn_ui_style_clear_property != 0 &&
+               fn_pa_str_assign != 0 &&
+               fn_pa_str_norm1 != 0 &&
+               fn_pa_str_norm2 != 0 &&
+               fn_pa_str_dtor != 0;
+    }
+
     bool can_manage_pins() const noexcept {
         return g_game_client != nullptr &&
                g_client_net != nullptr &&
@@ -128,6 +168,13 @@ struct ResolvedQuestSymbols {
                fn_release_actor_ref != 0 &&
                fn_server_create_or_change_pin != 0 &&
                fn_server_remove_pin != 0;
+    }
+
+    bool can_preserve_carried_on_teleport() const noexcept {
+        return can_manage_pins() &&
+               fn_transform_get_sector_pos != 0 &&
+               fn_server_transform_slot42 != 0 &&
+               fn_server_transform_tp_sector_pos != 0;
     }
 };
 
@@ -191,6 +238,10 @@ public:
     // Drain confirmed pin UID / status updates from the lock-free server SPSC ring buffer.
     void drain_pin_feedback();
 
+    // Maintain zero-code-patch ServerTransformActorComponent hook and teleport any carried outlaw/NPC
+    // to the player's destination whenever the player uses fast travel / teleport.
+    void tick_carried_actor_teleport(bool enabled, uint64_t now_ms, bool world_ready);
+
     // Populate LevelGimmickSceneObjectInfo backups as early as possible (before save load) and
     // apply vanilla World Map / Minimap filters (hide learned memories, reveal missing teleporters).
     // Returns true once the static LevelGimmick rows have been discovered.
@@ -206,6 +257,7 @@ public:
     // Update live mirroring + tooltip language flags and synchronize mirrored Minimap-only icons on World Map.
     void set_minimap_mirror_options(bool enable_mirror, UiLanguage lang) noexcept;
     void sync_mirrored_minimap_icons(bool enable_mirror);
+    void sync_unknown_merchant_map_icons(bool reveal_unknown_merchants) noexcept;
 
     // Synchronize exact-coordinate Quest World Map icons (Not Started / In Progress / Completed / Nearby).
     void sync_quest_map_markers(const QuestHelperConfig& cfg, uint64_t now_ms, bool force = false);
@@ -301,6 +353,19 @@ private:
     std::string pending_pin_label_;
     bool pin_in_flight_ = false;
     uint64_t pin_in_flight_since_ms_ = 0;
+
+    uint32_t cached_self_actor_key_ = 0;
+    uint32_t cached_self_session_id_ = 0;
+    uint32_t last_srv_tf_hook_req_actor_key_ = 0;
+    uint64_t last_srv_tf_hook_req_ms_ = 0;
+    uint64_t last_carried_follow_dispatch_ms_ = 0;
+    uint32_t last_client_catchee_key_ = 0;
+    uint32_t last_client_catchee_owner_key_ = 0;
+    uint64_t last_client_catchee_seen_ms_ = 0;
+    float last_client_catchee_px_ = 0.0f;
+    float last_client_catchee_py_ = 0.0f;
+    float last_client_catchee_pz_ = 0.0f;
+    bool prev_world_ready_for_carry_ = false;
 };
 
 } // namespace nax::qh

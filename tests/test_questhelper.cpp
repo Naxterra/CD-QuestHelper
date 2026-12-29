@@ -604,6 +604,26 @@ void config_reveal_teleporters_on_map_defaults_true_and_round_trips() {
     CHECK(reparsed_on.reveal_teleporters_on_map);
 }
 
+void config_keep_carried_actor_on_teleport_defaults_true_and_round_trips() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.keep_carried_actor_on_teleport);
+
+    const std::string def_ini = nax::qh::serialize_config(cfg);
+    CHECK(def_ini.find("KeepCarriedActorOnTeleport=1") != std::string::npos);
+
+    cfg.keep_carried_actor_on_teleport = false;
+    const std::string off_ini = nax::qh::serialize_config(cfg);
+    CHECK(off_ini.find("KeepCarriedActorOnTeleport=0") != std::string::npos);
+
+    auto reparsed_off = nax::qh::default_config();
+    nax::qh::parse_config_string(off_ini, reparsed_off);
+    CHECK(!reparsed_off.keep_carried_actor_on_teleport);
+
+    auto reparsed_on = reparsed_off;
+    nax::qh::parse_config_string(def_ini, reparsed_on);
+    CHECK(reparsed_on.keep_carried_actor_on_teleport);
+}
+
 void teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey() {
     // Enabled Field pad stays Blue (0x0100), allows fast travel, keeps caller template, and clears any stale Disabled icon (0x0103).
     const auto en_field = nax::qh::decide_teleporter_map_icon(nax::qh::kTexAbyssRuinsEnabled, true, true);
@@ -781,6 +801,8 @@ void minimap_mirror_whitelist_accepts_useful_icons_and_rejects_worldmap_duplicat
           "MapIcon_Gimmick_Facility(LevelTreasureBoxOpened)");
     CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexDialogInteraction)) ==
           "MapIcon_UnknownShopIcon");
+    CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexMapSignExclamation)) ==
+          "MapIcon_Gimmick(SignExclamation)");
     CHECK(std::string(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexNpcWanderingMerchant)) ==
           "MapIcon_QuestShopIcon");
     CHECK(nax::qh::world_map_fallback_template_for_minimap_texture(nax::qh::kTexAbyssRuinsEnabled) == nullptr);
@@ -1422,6 +1444,50 @@ void main_quest_classification_and_sort_modes_distance_name_recent_work() {
     CHECK(by_recent.size() == 2 && qs[by_recent[0]].mission_key == 102 && qs[by_recent[1]].mission_key == 101);
 }
 
+void unknown_merchant_category_labels_tooltips_and_config_round_trip() {
+    auto cfg = nax::qh::default_config();
+    CHECK(cfg.reveal_unknown_merchants_on_map);
+    cfg.reveal_unknown_merchants_on_map = false;
+    const std::string ini = nax::qh::serialize_config(cfg);
+    CHECK(ini.find("RevealUnknownMerchantsOnMap=0") != std::string::npos);
+    auto parsed = nax::qh::default_config();
+    nax::qh::parse_config_string(ini, parsed);
+    CHECK(!parsed.reveal_unknown_merchants_on_map);
+
+    CHECK(nax::qh::format_merchant_category_label("Actor_Npc_Blacksmith", nax::qh::UiLanguage::English) == "Blacksmith");
+    CHECK(nax::qh::format_merchant_category_label("Actor_Npc_Blacksmith", nax::qh::UiLanguage::German) == "Schmied");
+    CHECK(nax::qh::format_merchant_category_label("MapIcon_Shop_Potion", nax::qh::UiLanguage::English) == "Alchemist / Apothecary");
+    CHECK(nax::qh::format_merchant_category_label("MapIcon_Shop_Stable", nax::qh::UiLanguage::English) == "Stable Keeper");
+    CHECK(nax::qh::format_merchant_category_label("UnknownCustomShop", nax::qh::UiLanguage::English) == "Merchant");
+
+    const std::string desc = nax::qh::build_undiscovered_merchant_tooltip_description(
+        "Actor_Npc_WeaponShop", nax::qh::UiLanguage::English, 100.0f, 10.0f, 100.0f, 200.0f, 10.0f, 100.0f);
+    CHECK(desc.find("Weapon Merchant (Undiscovered)") != std::string::npos);
+    CHECK(desc.find("100 m E") != std::string::npos);
+
+    CHECK(nax::qh::classify_merchant_category("Shop_Pailune_Blacksmith") == nax::qh::MerchantCategory::Blacksmith);
+    CHECK(nax::qh::classify_merchant_category("Schmied") == nax::qh::MerchantCategory::Blacksmith);
+    CHECK(nax::qh::classify_merchant_category("Shop_Apothecary_Herb") == nax::qh::MerchantCategory::Apothecary);
+    CHECK(nax::qh::classify_merchant_category("Npc_StableKeeper") == nax::qh::MerchantCategory::Stable);
+    CHECK(nax::qh::classify_merchant_category("Quest_UnknownShopIcon") == nax::qh::MerchantCategory::Unknown);
+
+    std::string tt_title;
+    std::string tt_desc;
+    nax::qh::build_undiscovered_merchant_tooltip(
+        "Blacksmith", "Gideon", "Quest_UnknownShopIcon", nax::qh::UiLanguage::English,
+        100.0f, 10.0f, 100.0f, 200.0f, 10.0f, 100.0f, tt_title, tt_desc);
+    CHECK(tt_title == "Blacksmith");
+    CHECK(tt_desc.find("Undiscovered - Gideon") != std::string::npos);
+    CHECK(tt_desc.find("100 m E") != std::string::npos);
+
+    nax::qh::build_undiscovered_merchant_tooltip(
+        "", "", "Shop_Weapon_Pailune", nax::qh::UiLanguage::German,
+        100.0f, 10.0f, 100.0f, 100.0f, 10.0f, 200.0f, tt_title, tt_desc);
+    CHECK(tt_title == "Waffenhaendler");
+    CHECK(tt_desc.find("Unentdeckt") != std::string::npos);
+    CHECK(tt_desc.find("100 m N") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1455,6 +1521,7 @@ int main(int argc, char** argv) {
     run_test("bounty_filtering_and_status_ranking_prioritize_active_then_nearest_open", bounty_filtering_and_status_ranking_prioritize_active_then_nearest_open);
     run_test("config_hide_learned_memories_on_map_defaults_true_and_round_trips", config_hide_learned_memories_on_map_defaults_true_and_round_trips);
     run_test("config_reveal_teleporters_on_map_defaults_true_and_round_trips", config_reveal_teleporters_on_map_defaults_true_and_round_trips);
+    run_test("config_keep_carried_actor_on_teleport_defaults_true_and_round_trips", config_keep_carried_actor_on_teleport_defaults_true_and_round_trips);
     run_test("teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey", teleporter_map_icon_decision_splits_enabled_blue_and_missing_grey);
     run_test("teleporter_region_classification_and_missing_first_sorting_work", teleporter_region_classification_and_missing_first_sorting_work);
     run_test("config_show_minimap_icons_on_world_map_defaults_true_and_round_trips", config_show_minimap_icons_on_world_map_defaults_true_and_round_trips);
@@ -1477,6 +1544,7 @@ int main(int argc, char** argv) {
     run_test("config_quest_map_toggles_default_and_round_trip", config_quest_map_toggles_default_and_round_trip);
     run_test("filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords", filter_and_sort_separates_available_completed_and_active_quests_and_prefers_exact_coords);
     run_test("main_quest_classification_and_sort_modes_distance_name_recent_work", main_quest_classification_and_sort_modes_distance_name_recent_work);
+    run_test("unknown_merchant_category_labels_tooltips_and_config_round_trip", unknown_merchant_category_labels_tooltips_and_config_round_trip);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

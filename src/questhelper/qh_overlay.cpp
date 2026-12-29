@@ -1338,6 +1338,8 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     case 12: cfg_copy.map_show_completed_quests = !cfg_copy.map_show_completed_quests; break;
                     case 13: cfg_copy.map_quests_nearby_only = !cfg_copy.map_quests_nearby_only; break;
                     case 14: cfg_copy.map_show_challenge_quests = !cfg_copy.map_show_challenge_quests; break;
+                    case 15: cfg_copy.keep_carried_actor_on_teleport = !cfg_copy.keep_carried_actor_on_teleport; break;
+                    case 16: cfg_copy.reveal_unknown_merchants_on_map = !cfg_copy.reveal_unknown_merchants_on_map; break;
                     default: break;
                 }
                 commit_config_change(cfg_copy, true);
@@ -2724,29 +2726,31 @@ void QuestOverlay::paint(HWND hwnd) {
         y += 22;
 
         struct ToggleDef { int id; const wchar_t* en; const wchar_t* de; const wchar_t* zh; bool val; };
-        ToggleDef toggles[9] = {
+        ToggleDef toggles[11] = {
             {0, L"Use Native Trace Waypoint (Compass + Map)", L"Nativen Kompass-Wegpunkt nutzen (Karte + Kompass)", L"使用原生追踪路径点（罗盘 + 地图）", cfg_copy.pin_use_trace_waypoint},
             {1, L"Replace Previous Mod Pin Automatically", L"Vorherigen Mod-Pin automatisch ersetzen", L"自动替换上一个模组标记", cfg_copy.replace_previous_mod_pin},
             {6, L"Hide Learned Memories on Vanilla Map & Minimap", L"Gelernte Erinnerungen auf Karte ausblenden", L"在世界地图与小地图隐藏已学习记忆碎片", cfg_copy.hide_learned_memories_on_map},
             {7, L"Show Missing Teleporters on Map (Blue vs Grey)", L"Fehlende Teleporter auf Karte (Blau vs Grau)", L"在地图显示未激活传送点（蓝/灰区分）", cfg_copy.reveal_teleporters_on_map},
+            {16, L"Show Undiscovered Merchants as Grey Category Icons", L"Unentdeckte Haendler als graue Kategorie-Symbole", L"用灰色分类图标替代未发现商人问号", cfg_copy.reveal_unknown_merchants_on_map},
             {8, L"Mirror Minimap Icons on World Map (with Tooltips)", L"Minikarten-Symbole auf Weltkarte (mit Tooltip)", L"在世界地图同步显示小地图图标（带悬停提示）", cfg_copy.show_minimap_icons_on_world_map},
+            {15, L"Bring Carried Outlaw / NPC When Teleporting", L"Getragene Geaechtete / NPCs beim Teleport mitnehmen", L"传送时携带肩上的通缉犯 / NPC", cfg_copy.keep_carried_actor_on_teleport},
             {5, L"Include Unaccepted World Quests in Main List", L"Nicht angenommene Welt-Quests in Hauptliste", L"在主列表中包含未接取的世界任务", cfg_copy.show_world_encounters},
             {2, L"Include World Challenges & Mini-Games", L"Herausforderungen & Minispiele anzeigen", L"显示世界挑战与小游戏", cfg_copy.show_challenges},
             {3, L"Show Completed Steps in Quest Chain", L"Abgeschlossene Schritte in Kette anzeigen", L"在任务流程中显示已完成步骤", cfg_copy.show_completed_steps},
             {4, L"Audio Feedback Chimes", L"Akustisches Feedback", L"操作提示音", cfg_copy.audio_feedback},
         };
         for (const auto& t : toggles) {
-            RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 26};
+            RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 22};
             draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
             draw_text_line(hdc, font_small_, RECT{rrc.left + 12, rrc.top, rrc.right - 68, rrc.bottom},
                 tr(t.en, t.de, t.zh), kColText);
-            RECT pill{rrc.right - 56, rrc.top + 3, rrc.right - 10, rrc.bottom - 3};
+            RECT pill{rrc.right - 56, rrc.top + 2, rrc.right - 10, rrc.bottom - 2};
             draw_round_box(hdc, pill, t.val ? kColGreen : kColBtn, kColBorder, 9);
             draw_text_line(hdc, font_small_, pill,
                 t.val ? tr(L"ON", L"ON", L"开") : tr(L"OFF", L"OFF", L"关"),
                 t.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
             add_hit(rrc, kHitToggleSetting, t.id);
-            y += 29;
+            y += 25;
         }
 
         y += 6;

@@ -428,8 +428,12 @@ void parse_config_string(std::string_view content, QuestHelperConfig& cfg) {
                 parse_bool(val, cfg.hide_learned_memories_on_map);
             } else if (key == "revealteleportersonmap") {
                 parse_bool(val, cfg.reveal_teleporters_on_map);
+            } else if (key == "revealunknownmerchantsonmap") {
+                parse_bool(val, cfg.reveal_unknown_merchants_on_map);
             } else if (key == "showminimapiconsonworldmap") {
                 parse_bool(val, cfg.show_minimap_icons_on_world_map);
+            } else if (key == "keepcarriedactoronteleport") {
+                parse_bool(val, cfg.keep_carried_actor_on_teleport);
             } else if (key == "showquestsonmap") {
                 parse_bool(val, cfg.show_quests_on_map);
             } else if (key == "mapshownotstartedquests") {
@@ -505,7 +509,9 @@ std::string serialize_config(const QuestHelperConfig& in_cfg) {
         << "ShowCompletedSteps=" << (cfg.show_completed_steps ? 1 : 0) << "\n"
         << "HideLearnedMemoriesOnMap=" << (cfg.hide_learned_memories_on_map ? 1 : 0) << "\n"
         << "RevealTeleportersOnMap=" << (cfg.reveal_teleporters_on_map ? 1 : 0) << "\n"
+        << "RevealUnknownMerchantsOnMap=" << (cfg.reveal_unknown_merchants_on_map ? 1 : 0) << "\n"
         << "ShowMinimapIconsOnWorldMap=" << (cfg.show_minimap_icons_on_world_map ? 1 : 0) << "\n"
+        << "KeepCarriedActorOnTeleport=" << (cfg.keep_carried_actor_on_teleport ? 1 : 0) << "\n"
         << "ShowQuestsOnMap=" << (cfg.show_quests_on_map ? 1 : 0) << "\n"
         << "MapShowNotStartedQuests=" << (cfg.map_show_not_started_quests ? 1 : 0) << "\n"
         << "MapShowInProgressQuests=" << (cfg.map_show_in_progress_quests ? 1 : 0) << "\n"

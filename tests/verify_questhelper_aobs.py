@@ -271,6 +271,88 @@ def run_all(exe_path: str) -> int:
         o_chr = find_unique(code, cva, "8B D3 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 0F B7 41 70 66 89 85 D0 01 00 00 B9 FF FF 00 00")
         assert_writable(rip_rel(code, cva, o_chr + 2, 3, 7), "g_char_info_mgr")
 
+        o_get_spos = find_unique(
+            code, cva,
+            "40 53 48 81 EC 80 00 00 00 8B 81 BC 00 00 00 48 8B DA C5 FB 10 81 B4 00 00 00 C5 FB 10 89 F0 00 00 00"
+        )
+        assert_in_code(cva + o_get_spos, "fn_transform_get_sector_pos")
+
+        o_srv_s42 = find_unique(
+            code, cva,
+            "48 89 5C 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 D0 FE FF FF 48 81 EC 30 02 00 00 44 0F B6 E2 48 8B F9 45 33 ED 48 8D 54 24 58 E8 ?? ?? ?? ?? 90 B9 FB 01 00 00 65 48 8B 04 25 58 00"
+        )
+        assert_in_code(cva + o_srv_s42, "fn_server_transform_slot42")
+
+        o_srv_tp = find_unique(
+            code, cva,
+            "48 89 5C 24 08 57 48 81 EC 20 01 00 00 C5 F8 29 B4 24 10 01 00 00 48 8B F9 4C 8B C2 48 8D 4C 24 30 C5 F8 28 F2 E8 ?? ?? ?? ??"
+        )
+        assert_in_code(cva + o_srv_tp, "fn_server_transform_tp_sector_pos")
+
+        o_style_get = find_unique(
+            code, cva,
+            "C6 85 C8 00 00 00 26 4C 8D 85 C8 00 00 00 48 8D 55 00 48 8B 4E 20 E8 ?? ?? ?? ?? 48 8D 4D 00 E8 ?? ?? ?? ??"
+        )
+        assert_in_code(rip_rel(code, cva, o_style_get + 0x16, 1, 5), "fn_ui_style_get_property")
+        assert_in_code(rip_rel(code, cva, o_style_get + 0x1F, 1, 5), "fn_ui_style_resolve_value")
+
+        o_style_set = find_unique(
+            code, cva,
+            "48 8B 4B 20 84 C0 74 20 C6 44 24 78 00 C6 44 24 70 26 4C 8D 4C 24 78 4C 8D 44 24 30 48 8D 54 24 70 E8 ?? ?? ?? ?? EB 0F C6 44 24 78 26 48 8D 54 24 78 E8 ?? ?? ?? ??"
+        )
+        assert_in_code(rip_rel(code, cva, o_style_set + 0x21, 1, 5), "fn_ui_style_set_property_str")
+        assert_in_code(rip_rel(code, cva, o_style_set + 0x32, 1, 5), "fn_ui_style_clear_property")
+
+        o_npc_sched = find_unique(
+            code, cva,
+            "BB FF FF FF FF 48 8B 45 A0 3B C3 0F 45 D8 8B D3 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 48 83 79 58 00 74"
+        )
+        assert_writable(rip_rel(code, cva, o_npc_sched + 16, 3, 7), "g_npc_schedule_info_mgr")
+
+        o_gs = find_unique(
+            code, cva,
+            "48 85 FF 75 47 48 8B 58 20 48 8B 03 48 8B 88 A0 00 00 00 48 85 C9 74 06 48 39 79 08 75 2E 83 3D ?? ?? ?? ?? 00 74 25 48 8D 15 ?? ?? ?? ?? 48 8B 4B 08 E8 ?? ?? ?? ?? 84 C0 74 11 48 8B 4B 08 E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ??"
+        )
+        assert_writable(rip_rel(code, cva, o_gs + 0x27, 3, 7), "g_cpp_grayscale_flag_hash")
+        assert_in_code(rip_rel(code, cva, o_gs + 0x32, 1, 5), "fn_ui_class_add")
+        assert_in_code(rip_rel(code, cva, o_gs + 0x3F, 1, 5), "fn_ui_class_commit")
+        assert_in_code(rip_rel(code, cva, o_gs + 0x47, 1, 5), "fn_ui_style_mark_dirty")
+
+        # Verify hardcoded struct offsets used by undiscovered merchant category replacement:
+        # WorldMapIcon+0xD8 (npc_schedule_idx), WorldMapIcon+0x1E6 (is_discovered), and UIMapTextureInfo+0x40 (image path str_idx).
+        assert bytes.fromhex("8B9ED800000083FBFF") in code, "WorldMapIcon+0xD8 npc_schedule_idx offset not found in code"
+        assert bytes.fromhex("80BFE60100000074") in code, "WorldMapIcon+0x1E6 is_discovered check not found in code"
+
+        o_def_img = find_unique(
+            code, cva,
+            "48 C7 45 D0 00 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 45 D0 C6 45 D8 06 C6 45 D8 02 48 8D 4D D0 E8 ?? ?? ?? ?? 48 8D 4D D0 E8 ?? ?? ?? ?? 48 8D 4D D0 E8 ?? ?? ?? ?? 90 48 8B 07 48 8B CF FF 90 18 01 00 00 48 8D 55 D0 48 8B 88 A8 12 03 00 E8 ?? ?? ?? ?? 84 C0 74 25 48 8B 87 18 01 00 00 48 8B 48 20 C6 45 20 00 C6 45 28 26 4C 8D 4D 20 4C 8D 45 D0 48 8D 55 28 E8 ?? ?? ?? ?? 90 48 8D 4D D0 E8 ?? ?? ?? ??"
+        )
+        assert_writable(rip_rel(code, cva, o_def_img + 0x08, 3, 7), "g_empty_pa_str_buf")
+        assert_in_code(rip_rel(code, cva, o_def_img + 0x1F, 1, 5), "fn_pa_str_assign")
+        assert_in_code(rip_rel(code, cva, o_def_img + 0x28, 1, 5), "fn_pa_str_norm1")
+        assert_in_code(rip_rel(code, cva, o_def_img + 0x31, 1, 5), "fn_pa_str_norm2")
+        assert_in_code(rip_rel(code, cva, o_def_img + 0x80, 1, 5), "fn_pa_str_dtor")
+
+        # 38. g_npc_info_mgr & g_shop_info_mgr + struct-offset assertions:
+        # CharacterStaticInfo+0xA4 (npc_info_idx), NpcInfo+0x12 (shop_info_idx), NpcInfo+0x48 (localized role),
+        # and NpcScheduleInfo+0x58 -> +0x78 (char_idx).
+        o_npc_shop = find_unique(
+            code, cva,
+            "0F B7 B9 A4 00 00 00 8B D7 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 48 0F 45 C8 F7 41 18 00 02 00 00"
+        )
+        assert_writable(rip_rel(code, cva, o_npc_shop + 0x09, 3, 7), "g_npc_info_mgr")
+        assert code[o_npc_shop + 0x6F : o_npc_shop + 0x73] == bytes.fromhex("0FB75112"), "NpcInfo+0x12 shop_info_idx offset mismatch"
+        assert_writable(rip_rel(code, cva, o_npc_shop + 0x73, 3, 7), "g_shop_info_mgr")
+        assert bytes.fromhex("488B41580FB75078") in code, "NpcScheduleInfo+0x58 -> +0x78 char_idx chain not found in code"
+        assert bytes.fromhex("488B4948488B0133D2FF5008") in code, "NpcInfo+0x48 localized role ILocString chain not found in code"
+
+        # Verify WorldMap tooltip mode +0xB5C = 0x0A and WorldMap+0x5E8 NPC tooltip panel offsets
+        # (+0xD0 npc_sched_idx, +0x130 title, +0x160 body desc).
+        assert bytes.fromhex("41C6865C0B00000A") in code, "WorldMap+0xB5C tooltip mode offset not found in code"
+        assert bytes.fromhex("488B8FE8050000") in code, "WorldMap+0x5E8 NPC tooltip panel offset not found in code"
+        assert bytes.fromhex("488B9E30010000") in code, "NpcTooltip+0x130 title element offset not found in code"
+        assert bytes.fromhex("488B9E60010000") in code, "NpcTooltip+0x160 body desc element offset not found in code"
+
     def test_questhelper_source_contains_zero_code_patching_apis():
         forbidden = (
             "VirtualProtect",

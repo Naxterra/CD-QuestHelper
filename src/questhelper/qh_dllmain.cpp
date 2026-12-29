@@ -107,7 +107,7 @@ void maybe_hot_reload_config(uint64_t now_ms) {
     if (g_overlay.has_pending_config_activity()) {
         return;
     }
-    if (now_ms >= g_last_reload_check_ms && (now_ms - g_last_reload_check_ms) < 500) {
+    if (now_ms >= g_last_reload_check_ms && (now_ms - g_last_reload_check_ms) < 2000) {
         return;
     }
     g_last_reload_check_ms = now_ms;
@@ -229,6 +229,9 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
     // 4. Keep world readiness timer advancing smoothly; clear stale UI snapshot & queued pin on unload/reload.
     bool world_ready = false;
     g_bridge.update_world_readiness(now_ms, world_ready);
+    // Run carried-actor teleport tracker even while world_ready is false so cross-region fast travel
+    // teleports a carried outlaw/NPC on the server before the old sector unloads.
+    g_bridge.tick_carried_actor_teleport(g_cfg.keep_carried_actor_on_teleport, now_ms, world_ready);
     if (!world_ready) {
         if (g_was_world_ready) {
             g_was_world_ready = false;
