@@ -259,6 +259,8 @@ std::unique_ptr<TpKnLookupTable> g_tp_kn_table_owner;
 std::atomic<const TpKnLookupTable*> g_tp_kn_table_ptr{nullptr};
 std::unique_ptr<std::unordered_map<uint64_t, TeleporterEntry>> g_tp_tooltip_map_owner;
 std::atomic<const std::unordered_map<uint64_t, TeleporterEntry>*> g_tp_tooltip_map_ptr{nullptr};
+std::unique_ptr<std::vector<NamedLandmarkEntry>> g_landmark_tooltip_list_owner;
+std::atomic<const std::vector<NamedLandmarkEntry>*> g_landmark_tooltip_list_ptr{nullptr};
 std::atomic<bool> g_reveal_teleporters_atomic{true};
 std::atomic<bool> g_reveal_unknown_merchants_atomic{true};
 std::atomic<bool> g_mirror_minimap_icons_atomic{true};
@@ -4604,9 +4606,20 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         return;
     }
 
-    // 6a0. Check active mod pin World Map icon ('QHPN').
-    if (hov_key.type == kMapIconTypeLevelGimmick && hov_key.scene_idx == kModPinMapIconSceneSentinel &&
-        g_drawn_mod_pin.on_world_map) {
+    // 6a0. Check active mod pin on hover — matches BOTH our mirrored 'QHPN' icon AND the native
+    // server-created trace/user pin at the same world coordinate (which wins hit-test when zoomed out).
+    const bool has_active_mod_pin =
+        g_drawn_mod_pin.on_world_map ||
+        (!g_drawn_mod_pin.label.empty() && is_coord_nonzero(g_drawn_mod_pin.x, g_drawn_mod_pin.y, g_drawn_mod_pin.z));
+    const bool is_mod_pin_sentinel_hover =
+        (hov_key.type == kMapIconTypeLevelGimmick && hov_key.scene_idx == kModPinMapIconSceneSentinel && has_active_mod_pin);
+    const bool is_mod_pin_native_overlap_hover =
+        has_active_mod_pin &&
+        hov_npc_sched_idx == 0xFFFFFFFFu &&
+        hov_node_idx == 0xFFFFu &&
+        is_coord_nonzero(hov_pos[0], hov_pos[1], hov_pos[2]) &&
+        horizontal_distance(hov_pos[0], hov_pos[2], g_drawn_mod_pin.x, g_drawn_mod_pin.z) <= 35.0f;
+    if (is_mod_pin_sentinel_hover || is_mod_pin_native_overlap_hover) {
         const bool same_hovered_icon =
             (hovered == g_last_hovered_mirrored_icon) &&
             (hov_tex == g_last_hovered_mirrored_tex) &&
@@ -4618,12 +4631,13 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
             RawPlayerState ps{};
             const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+            const std::string title = !g_drawn_mod_pin.label.empty() ? g_drawn_mod_pin.label : std::string("Nax-QuestHelper Pin");
             const std::string desc = build_mod_pin_tooltip_description(
-                g_drawn_mod_pin.label, g_drawn_mod_pin.detail, lang,
+                "", g_drawn_mod_pin.detail, lang,
                 have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
                 g_drawn_mod_pin.x, g_drawn_mod_pin.y, g_drawn_mod_pin.z);
             if (seh_show_world_map_custom_tooltip(
-                    g_server_syms, wm.obj, "Nax-QuestHelper Pin", desc.c_str(), !need_open)) {
+                    g_server_syms, wm.obj, title.c_str(), desc.c_str(), !need_open)) {
                 g_last_hovered_mirrored_icon = hovered;
                 g_last_hovered_mirrored_tex = hov_tex;
                 g_last_hovered_mirrored_key = hov_key;
@@ -4634,6 +4648,66 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             }
         }
         return;
+    }
+
+    // 6a0b. Enrich vanilla user-placed "Marker" pins with nearest landmark, distance, compass, elevation, and coords.
+    if (hov_npc_sched_idx == 0xFFFFFFFFu && hov_node_idx == 0xFFFFu &&
+        hov_key.type != kMapIconTypeLevelGimmick &&
+        is_coord_nonzero(hov_pos[0], hov_pos[1], hov_pos[2])) {
+        char img_buf[128] = {};
+        char tex_name_buf[128] = {};
+        seh_resolve_icon_image_path_from_tex(
+            g_server_syms, hov_tex, img_buf, sizeof(img_buf), tex_name_buf, sizeof(tex_name_buf));
+        const std::string_view tname(tex_name_buf);
+        const std::string_view ipath(img_buf);
+        const bool is_user_marker =
+            contains_icase(tname, "Pin") || contains_icase(tname, "Marker") ||
+            contains_icase(tname, "Trace") || contains_icase(tname, "Bookmark") ||
+            contains_icase(ipath, "pin") || contains_icase(ipath, "marker") ||
+            contains_icase(ipath, "bookmark");
+        if (is_user_marker) {
+            const bool same_hovered_icon =
+                (hovered == g_last_hovered_mirrored_icon) &&
+                (hov_tex == g_last_hovered_mirrored_tex) &&
+                ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
+                (hov_uid == g_last_hovered_mirrored_uid);
+            const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+            const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+            if (need_open || need_text_reapply) {
+                const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
+                RawPlayerState ps{};
+                const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+                std::string nearest_lm;
+                if (const auto* lms = g_landmark_tooltip_list_ptr.load(std::memory_order_acquire)) {
+                    float best_d = 1500.0f;
+                    for (const auto& lm : *lms) {
+                        const float d = horizontal_distance(hov_pos[0], hov_pos[2], lm.x, lm.z);
+                        if (d < best_d) {
+                            best_d = d;
+                            nearest_lm = lm.name;
+                        }
+                    }
+                }
+                const char* m_lbl = (lang == UiLanguage::German) ? "Markierung" :
+                                    (lang == UiLanguage::Chinese) ? "地图标记" : "Marker";
+                std::string title = nearest_lm.empty() ? std::string(m_lbl) : (std::string(m_lbl) + " - " + nearest_lm);
+                const std::string desc = build_mod_pin_tooltip_description(
+                    "", format_coords(hov_pos[0], hov_pos[1], hov_pos[2]), lang,
+                    have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
+                    hov_pos[0], hov_pos[1], hov_pos[2]);
+                if (seh_show_world_map_custom_tooltip(
+                        g_server_syms, wm.obj, title.c_str(), desc.c_str(), !need_open)) {
+                    g_last_hovered_mirrored_icon = hovered;
+                    g_last_hovered_mirrored_tex = hov_tex;
+                    g_last_hovered_mirrored_key = hov_key;
+                    g_last_hovered_mirrored_uid = hov_uid;
+                    g_custom_tooltip_active = true;
+                    g_last_tooltip_refresh_ms = now_ms;
+                    g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
+                }
+            }
+            return;
+        }
     }
 
     // 6a. Check mod-placed Quest World Map icons first (unique scene_idx sentinel 'QHQM').
@@ -8103,6 +8177,9 @@ void QuestGameBridge::build_landmark_cache_once() {
     }
 
     if (!built.empty()) {
+        auto lm_copy = std::make_unique<std::vector<NamedLandmarkEntry>>(built);
+        g_landmark_tooltip_list_owner = std::move(lm_copy);
+        g_landmark_tooltip_list_ptr.store(g_landmark_tooltip_list_owner.get(), std::memory_order_release);
         landmark_cache_ = std::move(built);
         landmark_cache_built_ = true;
     }
