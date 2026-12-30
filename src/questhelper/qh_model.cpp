@@ -3027,6 +3027,30 @@ std::string lookup_specific_puzzle_solution(std::string_view title, std::string_
     return {};
 }
 
+std::string strip_markup_tags(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        if (s[i] == '<') {
+            const size_t close = s.find('>', i + 1);
+            if (close != std::string_view::npos) {
+                const std::string_view tag = s.substr(i + 1, close - i - 1);
+                if (tag.rfind("br", 0) == 0 || tag.rfind("BR", 0) == 0) {
+                    if (!out.empty() && out.back() != ' ') {
+                        out.push_back(' ');
+                    }
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        out.push_back(s[i]);
+        ++i;
+    }
+    return out;
+}
+
 } // namespace
 
 std::string build_puzzle_solution_hint(
@@ -3067,8 +3091,9 @@ std::string build_puzzle_solution_hint(
                 "使用闪光显现隐藏开关，对发光方块使用原力（TAB/L3）。");
             break;
     }
-    if (!game_desc.empty() && game_desc.size() <= 140u) {
-        return std::string(game_desc) + "  |  " + base;
+    const std::string clean_desc = strip_markup_tags(game_desc);
+    if (!clean_desc.empty() && clean_desc.size() <= 140u) {
+        return clean_desc + "  |  " + base;
     }
     return base;
 }
@@ -3112,9 +3137,11 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
         out.push_back(std::move(e));
     }
 
-    // 2. Add World Puzzles, Chests, Ruins, and Abyss POIs from snap.completion_pois.
+    // 2. Add World Puzzles, Chests, Ruins, and Abyss POIs from snap.completion_pois (only entries with valid coordinates).
     for (const auto& p : snap.completion_pois) {
         if (!show_completed && p.is_completed) continue;
+        if (!p.has_coord) continue;
+        if (p.title == "Abyss Nexus") continue;
         if (region_filter != WorldRegion::All && p.region != region_filter) continue;
         const bool is_sky = (p.region == WorldRegion::Abyss || (p.has_coord && p.y > 1200.0f));
         const bool is_puzzle = (p.kind == CompletionPoiKind::WorldPuzzleChest) || is_sky;

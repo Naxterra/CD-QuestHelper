@@ -1916,13 +1916,28 @@ int main(int argc, char** argv) {
         poi_cliff.region = WorldRegion::Delesyia; poi_cliff.kind = CompletionPoiKind::WorldPuzzleChest;
         poi_cliff.has_coord = true; poi_cliff.x = -4000.0f; poi_cliff.y = 500.0f; poi_cliff.z = 100.0f; poi_cliff.distance_m = 1500.0f;
 
-        snap.completion_pois = {poi_wisdom, poi_vault, poi_cliff};
+        // Coordinate-less abstract lore entry must be excluded so every row has a location and Pin button.
+        CompletionPoiEntry poi_nocoord{};
+        poi_nocoord.unique_id = 205; poi_nocoord.title = "Abyss Nexus";
+        poi_nocoord.region = WorldRegion::Abyss; poi_nocoord.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_nocoord.has_coord = false;
+
+        // Inline <br/> markup in game descriptions must be stripped cleanly.
+        CompletionPoiEntry poi_markup{};
+        poi_markup.unique_id = 206; poi_markup.title = "Skypillar Archipelago";
+        poi_markup.description = "Line one.<br/>Line two.";
+        poi_markup.region = WorldRegion::Abyss; poi_markup.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_markup.has_coord = true; poi_markup.x = -3000.0f; poi_markup.y = 1900.0f; poi_markup.z = 100.0f; poi_markup.distance_m = 2000.0f;
+
+        snap.completion_pois = {poi_wisdom, poi_vault, poi_cliff, poi_nocoord, poi_markup};
         const auto ruins = build_puzzle_and_abyss_guide(
             snap, WorldRegion::All, PuzzleGuideCategory::All, false, UiLanguage::English);
-        CHECK(ruins.size() == 4u);
+        CHECK(ruins.size() == 5u);
         CHECK(ruins[1].solution_text.find("Wind = Top-Middle") != std::string::npos);
         CHECK(ruins[2].solution_text.find("stick figure with bow") != std::string::npos);
         CHECK(ruins[3].solution_text.find("2nd from right") != std::string::npos);
+        CHECK(ruins[4].solution_text.find("<br/>") == std::string::npos);
+        CHECK(ruins[4].solution_text.find("Line one. Line two.") != std::string::npos);
     });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
