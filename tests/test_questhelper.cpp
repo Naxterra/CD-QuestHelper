@@ -1899,6 +1899,30 @@ int main(int argc, char** argv) {
         CHECK(items[0].solution_text.find("Sword-stab") != std::string::npos);
         CHECK(items[1].title == "Ice Cradle");
         CHECK(items[1].solution_text.find("5 -> 1 -> 2 -> 3 -> 4 -> 5 -> 1 -> 1") != std::string::npos);
+
+        // Verify Ancient Ruins puzzles (Hidden Chamber of Wisdom, Screaming Vault, Timberdale Cliff) return exact solutions.
+        CompletionPoiEntry poi_wisdom{};
+        poi_wisdom.unique_id = 202; poi_wisdom.title = "Hidden Chamber of Wisdom";
+        poi_wisdom.region = WorldRegion::Pailune; poi_wisdom.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_wisdom.has_coord = true; poi_wisdom.x = -9500.0f; poi_wisdom.y = 650.0f; poi_wisdom.z = 200.0f; poi_wisdom.distance_m = 300.0f;
+
+        CompletionPoiEntry poi_vault{};
+        poi_vault.unique_id = 203; poi_vault.title = "The Screaming Vault";
+        poi_vault.region = WorldRegion::Demeniss; poi_vault.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_vault.has_coord = true; poi_vault.x = -5000.0f; poi_vault.y = 500.0f; poi_vault.z = 100.0f; poi_vault.distance_m = 1200.0f;
+
+        CompletionPoiEntry poi_cliff{};
+        poi_cliff.unique_id = 204; poi_cliff.title = "Timberdale Cliff Ruins";
+        poi_cliff.region = WorldRegion::Delesyia; poi_cliff.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_cliff.has_coord = true; poi_cliff.x = -4000.0f; poi_cliff.y = 500.0f; poi_cliff.z = 100.0f; poi_cliff.distance_m = 1500.0f;
+
+        snap.completion_pois = {poi_wisdom, poi_vault, poi_cliff};
+        const auto ruins = build_puzzle_and_abyss_guide(
+            snap, WorldRegion::All, PuzzleGuideCategory::All, false, UiLanguage::English);
+        CHECK(ruins.size() == 4u);
+        CHECK(ruins[1].solution_text.find("Wind = Top-Middle") != std::string::npos);
+        CHECK(ruins[2].solution_text.find("stick figure with bow") != std::string::npos);
+        CHECK(ruins[3].solution_text.find("2nd from right") != std::string::npos);
     });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";

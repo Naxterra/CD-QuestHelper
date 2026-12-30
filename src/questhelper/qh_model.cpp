@@ -2884,6 +2884,79 @@ constexpr SpecificPuzzleSolution kSpecificPuzzleSolutions[] = {
     {"axiom archive",
      "Central Abyss hub; revisit its side skybridge gates after unlocking later Spires to reach Precipice of Truth.",
      "Zentraler Abyss-Knotenpunkt; spaeter ueber die seitlichen Himmelsbruecken-Tore fuer Precipice of Truth erneut besuchen."},
+    // Ancient Ruins & Abyss Cresset World Puzzles (Hernand, Pailune, Demeniss, Delesyia)
+    {"screaming vault",
+     "Drop into the cellar ruins, pass spike traps, and align 3 wall discs: Left = '8' symbol upright; Middle = two spiral circles at top; Right = stick figure with bow facing right (unlocks Memory of Turbulence).",
+     "In Kellerruinen absteigen, Stachelfallen passieren, 3 Wandscheiben ausrichten: Links = '8' aufrecht; Mitte = zwei Spiralen oben; Rechts = Strichmaennchen mit Bogen nach rechts (Erinnerung der Turbulenz)."},
+    {"azure moon",
+     "Navigate past flame traps in the underground labyrinth near Pororin Village and press the 5 correct P- and F-shaped rune slabs on the chamber walls (any order) to open the gate (unlocks Memory of Tide).",
+     "An Flammenfallen im unterirdischen Labyrinth bei Pororin vorbei und die 5 richtigen P- und F-Runen an den Waenden in beliebiger Reihenfolge druecken (Erinnerung der Gezeiten)."},
+    {"hidden chamber of wisdom",
+     "3x3 elemental wall puzzle (use Force Current): Wind = Top-Middle, Lightning = Top-Right, Ice = Mid-Left, Fire = Lower-Left (rewards Memories of the Northern Winds).",
+     "3x3-Elementarwand (Machtstrom nutzen): Wind = Oben-Mitte, Blitz = Oben-Rechts, Eis = Mitte-Links, Feuer = Unten-Links (Erinnerungen der Nordwinde)."},
+    {"duskwood waterside",
+     "Checker-grid puzzle: pick up the white stone near the Abyss Cresset and place it to complete a straight line of 5 stones (clear blocking bushes or crabs if needed).",
+     "Brett-Raetsel: Weissen Stein nahe dem Abyss-Feuerkorb aufheben und so platzieren, dass eine gerade Reihe aus 5 Steinen entsteht (Buesche/Krabben beseitigen)."},
+    {"dragon's stone chamber",
+     "Use Visione at the shadowy soldier cliff wall, push the tree-painted center wall to enter, then rotate the 3 interior dials (Sun, Scorpion, Spiral) to match the Anvil Hill mural clues (Memories of Abundance).",
+     "Visione an der Schatten-Soldaten-Felswand nutzen, mittlere Baum-Wand aufschieben und die 3 inneren Scheiben (Sonne, Skorpion, Spirale) nach den Wandbildern ausrichten."},
+    {"halssius conflux",
+     "Activate the spinning dial with Sword Stab and align statue light beams across 3 phases to match: Plate, Scales, Harp, Pitcher, Horse.",
+     "Drehscheibe mit Schwertstich aktivieren und die Statuen-Lichtstrahlen ueber 3 Phasen auf Teller, Waage, Harfe, Krug und Pferd ausrichten."},
+    {"hunter's cabin",
+     "Equip your Lantern (glows blue near targets) and ignite all unlit stone torches around the graveyard perimeter to slide open the central crypt doors.",
+     "Laterne ausruesten (leuchtet blau in Zielnaehe) und alle unbeleuchteten Steinfackeln rund um den Friedhof entzuenden, um die zentrale Gruft zu oeffnen."},
+    {"precipice of echoes",
+     "Strict floor-sigil path grid south of Fort Perwin: step across the glowing sigil tiles in sequence without stepping off or hitting a wrong tile (any mistake resets to start).",
+     "Boden-Siegel-Pfad suedlich von Fort Perwin: Leuchtende Siegelplatten der Reihe nach betreten, ohne daneben zu treten (jeder Fehler setzt an den Anfang zurueck)."},
+    {"silverwolf mountain",
+     "Push the large stone blocks in front of the walls to uncover hidden statues, then shoot glowing pillar strips with your bow so Left = Axe, Middle = Sword, Right = Shield.",
+     "Grosse Steinbloecke vor den Waenden verschieben, um Statuen freizulegen, dann leuchtende Saeulenstreifen mit Bogen treffen: Links = Axt, Mitte = Schwert, Rechts = Schild."},
+    {"five-finger mountain",
+     "Push stone blocks aside to reveal rotating statues, then shoot glowing pillar strips with your bow to match the central statue weapons: Left = Axe, Middle = Sword, Right = Shield.",
+     "Steinbloecke wegschieben, dann leuchtende Saeulenstreifen mit dem Bogen auf die Waffen der Mittelstatue abstimmen: Links = Axt, Mitte = Schwert, Rechts = Schild."},
+    {"black wall",
+     "Lift and clear the heavy stone slab blocking the ruin entrance to descend into the hidden underground chamber and activate the Cresset.",
+     "Schwere Steinplatte vor dem Ruineneingang anheben/beseitigen, um in die unterirdische Kammer zum Abyss-Feuerkorb zu gelangen."},
+    {"trembling woods",
+     "Clock-dial winch puzzle: use Sword Stab to rotate the dials and align the sun at 2 o'clock with the star symbols, draining the water to expose the Abyss Cresset.",
+     "Uhren-Winden-Raetsel: Mit Schwertstich die Scheiben drehen, Sonne auf 2-Uhr-Position mit Sternsymbolen ausrichten und Wasser ablassen."},
+    {"bamboo forest",
+     "Pot-stacking physics puzzle (Seonangdang): pick up the scattered clay jars and stack them centered on the base jar (largest at bottom, up to 4 high) in front of the Cresset.",
+     "Topf-Stapel-Raetsel (Seonangdang): Verstreute Tonkruege aufheben und mittig (groesster unten, bis zu 4 hoch) vor dem Feuerkorb uebereinanderstapeln."},
+    {"seonangdang",
+     "Pot-stacking physics puzzle: pick up the scattered clay jars and stack them centered on the base jar (largest at bottom, up to 4 high) in front of the Cresset.",
+     "Topf-Stapel-Raetsel: Verstreute Tonkruege aufheben und mittig (groesster unten, bis zu 4 hoch) vor dem Feuerkorb uebereinanderstapeln."},
+    {"beardtree hills",
+     "Burn entrance vines with Blinding Flash, shoot platform ropes with your bow to cross, then use Force Palm to push both the Up and Down arrow blocks (rewards Forgotten Memory).",
+     "Ranken am Eingang mit Blendblitz verbrennen, Plattformseile mit Bogen durchtrennen und per Machthand sowohl den Auf- als auch den Ab-Pfeilblock druecken."},
+    {"memory-laden ruins",
+     "Burn entrance vines with Blinding Flash, shoot platform ropes with your bow to cross, then use Force Palm to push both the Up and Down arrow blocks (rewards Forgotten Memory).",
+     "Ranken am Eingang mit Blendblitz verbrennen, Plattformseile mit Bogen durchtrennen und per Machthand sowohl den Auf- als auch den Ab-Pfeilblock druecken."},
+    {"timberdale cliff",
+     "Burn pit thorns with Blinding Flash; use Axiom Force + Force Current on wall switches: Middle wall = 2nd from right; Right wall = mid-bottom, top-right, mid-right; Back/Left wall = top-left, bottom-left, top-mid, mid-bottom, bottom-right, top-right.",
+     "Dornen mit Blendblitz verbrennen; Axiom-Kraft + Machtstrom an Wandschaltern: Mittelwand = 2. von rechts; Rechte Wand = Mitte-Unten, Oben-Rechts, Mitte-Rechts; Linke Wand = Oben-Links, Unten-Links, Oben-Mitte, Mitte-Unten, Unten-Rechts, Oben-Rechts."},
+    {"timberdale gorge",
+     "Use a charged heavy attack (LMB + RMB) to break the cracked wall and drain the water, then use Force Palm on the far-left and far-right 4-button sets to reroute power.",
+     "Mit aufgeladenem schweren Angriff (LMB + RMB) die Wand durchbrechen und Wasser ablassen, dann per Machthand die ganz linken und rechten 4er-Schaltergruppen aktivieren."},
+    {"fuming lands",
+     "Trench maze puzzle (Desert Mouth): use Nature's Grasp to lift/shift blocking walls, gather the hidden Engraved Stones inside the maze, and slot them at the exit.",
+     "Graben-Labyrinth: Mit Griff der Natur Waende anheben/verschieben, versteckte Gravierte Steine im Labyrinth sammeln und am Ausgang einsetzen."},
+    {"smoking lands",
+     "Trench maze puzzle (Desert Mouth): use Nature's Grasp to lift/shift blocking walls, gather the hidden Engraved Stones inside the maze, and slot them at the exit.",
+     "Graben-Labyrinth: Mit Griff der Natur Waende anheben/verschieben, versteckte Gravierte Steine im Labyrinth sammeln und am Ausgang einsetzen."},
+    {"grey forest",
+     "Floor-plate symbol puzzle: activate the glowing plates in sequence without stepping on the same plate twice in a round (use Lantern to trace connecting lines).",
+     "Bodenplatten-Raetsel: Leuchtende Platten der Reihe nach betreten, ohne dieselbe Platte zweimal pro Runde zu beruehren (Laterne zeigt Linien)."},
+    {"mount benus",
+     "Clear nearby bandits first, then complete the floor-plate symbol path without stepping on the same plate twice (use Lantern to reveal connecting lines).",
+     "Zuerst nahe Banditen besiegen, dann den Bodenplatten-Pfad ablaufen, ohne dieselbe Platte zweimal zu betreten (Laterne zeigt Verbindungslinien)."},
+    {"blue thicket",
+     "Floor-plate symbol puzzle: trace the glowing lines revealed by your Lantern without stepping on the same floor plate twice.",
+     "Bodenplatten-Raetsel: Mit der Laterne die leuchtenden Linien verfolgen und keine Platte zweimal betreten."},
+    {"steel mountains",
+     "Acoustic bell/switch ruins: clear nearby enemies and strike the hanging bells or switches in the sequence shown by nearby ruin markings.",
+     "Glocken-/Schalter-Ruinen: Nahe Gegner besiegen und Glocken/Schalter in der Reihenfolge der Ruinenmarkierungen betaetigen."},
 };
 
 std::string lookup_specific_puzzle_solution(std::string_view title, std::string_view extra, UiLanguage lang) {
@@ -2997,10 +3070,11 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
         if (!is_puzzle) continue;
         const auto cat = classify_puzzle_guide_category(p.internal_name, p.title, p.subtitle, is_sky);
         if (cat_filter != PuzzleGuideCategory::All && cat_filter != cat) continue;
-        const std::string specific =
-            (cat == PuzzleGuideCategory::AbyssUnlock || cat == PuzzleGuideCategory::ChestMechanism)
-                ? lookup_specific_puzzle_solution(p.title, p.subtitle, lang)
-                : std::string{};
+        const bool is_brazier_sub_poi = (cat == PuzzleGuideCategory::BrazierElemental &&
+            p.internal_name.find("Brazier") != std::string::npos);
+        const std::string specific = !is_brazier_sub_poi
+            ? lookup_specific_puzzle_solution(p.title, p.subtitle, lang)
+            : std::string{};
         PuzzleGuideEntry e{};
         e.category = cat;
         e.unique_id = p.unique_id;
