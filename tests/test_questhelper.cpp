@@ -1631,6 +1631,148 @@ void vendor_offer_search_filters_by_item_merchant_region_and_buyable() {
     CHECK(hernand_all.size() == 2u);
 }
 
+void vendor_directory_groups_nearest_first_and_item_search_ranks_nearest_available() {
+    using namespace nax::qh;
+    std::vector<VendorItemOffer> offers(4);
+    offers[0].npc_sched_idx = 100; offers[0].merchant_name = "Far Smith"; offers[0].merchant_role = "Blacksmith";
+    offers[0].item_name = "Iron Arrow"; offers[0].region = WorldRegion::Hernand;
+    offers[0].is_buyable = true; offers[0].has_coord = true; offers[0].distance_m = 400.0f;
+
+    offers[1].npc_sched_idx = 200; offers[1].merchant_name = "Near Apothecary"; offers[1].merchant_role = "Apothecary";
+    offers[1].item_name = "Iron Arrow"; offers[1].region = WorldRegion::Pailune;
+    offers[1].is_buyable = true; offers[1].has_coord = true; offers[1].distance_m = 35.0f;
+
+    offers[2].npc_sched_idx = 200; offers[2].merchant_name = "Near Apothecary"; offers[2].merchant_role = "Apothecary";
+    offers[2].item_name = "Healing Potion"; offers[2].region = WorldRegion::Pailune;
+    offers[2].is_buyable = true; offers[2].has_coord = true; offers[2].distance_m = 35.0f;
+
+    offers[3].npc_sched_idx = 300; offers[3].merchant_name = "Sell Only Guy"; offers[3].merchant_role = "General Goods";
+    offers[3].item_name = "Iron Arrow"; offers[3].region = WorldRegion::Pailune;
+    offers[3].is_buyable = false; offers[3].is_sellable = true; offers[3].has_coord = true; offers[3].distance_m = 10.0f;
+
+    const auto dir = build_vendor_directory(offers, WorldRegion::All, true);
+    CHECK(dir.size() == 2u);
+    CHECK(dir[0].npc_sched_idx == 200u); // nearest vendor first (35m < 400m)
+    CHECK(dir[0].buyable_count == 2u);
+    CHECK(dir[1].npc_sched_idx == 100u);
+
+    // Category classification and per-vendor filtering
+    CHECK(classify_vendor_item_category("", "Iron Arrow", "Apothecary") == VendorItemCategory::ConsumablesFood);
+    CHECK(classify_vendor_item_category("", "Bolton Plate Armor", "Contribution") == VendorItemCategory::WeaponsGear);
+    CHECK(classify_vendor_item_category("", "Berkei Barding", "Stable") == VendorItemCategory::MountsTransport);
+    CHECK(classify_vendor_item_category("Item_Strongbox_Permit", "Personal Strongbox Permit", "Bank") == VendorItemCategory::SpecialMisc);
+
+    // Search with Buy+Sell still puts buyable nearest vendor (35m) ahead of sell-only (10m) and far buyable (400m)
+    const auto search = filter_and_sort_vendor_offers(offers, WorldRegion::All, false, "arrow");
+    CHECK(search.size() == 3u);
+    CHECK(search[0] == 1u); // buyable, 35m
+    CHECK(search[1] == 0u); // buyable, 400m
+    CHECK(search[2] == 3u); // sell-only, 10m
+}
+
+void progression_guide_orders_active_questlines_unlocked_steps_and_locked_prerequisites() {
+    using namespace nax::qh;
+    QuestWorldSnapshot snap{};
+    snap.player_x = -9800.0f; snap.player_y = 650.0f; snap.player_z = 170.0f;
+
+    // Questline 77 with 2 missions: M1 is Active, M2 is NotStarted -> M2 must be Locked behind M1.
+    QuestEntry q1{};
+    q1.mission_idx = 10; q1.mission_key = 1001; q1.parent_quest_idx = 77; q1.parent_quest_title = "Pailune Chain";
+    q1.title = "Step One"; q1.region = WorldRegion::Pailune; q1.category = QuestCategory::Main;
+    q1.lifecycle = QuestLifecycleStatus::InProgress; q1.is_active_journal_quest = true;
+    q1.best_coord.valid = true; q1.best_coord.x = -9810.0f; q1.best_coord.y = 650.0f; q1.best_coord.z = 170.0f;
+
+    QuestEntry q2{};
+    q2.mission_idx = 11; q2.mission_key = 1002; q2.parent_quest_idx = 77; q2.parent_quest_title = "Pailune Chain";
+    q2.title = "Step Two"; q2.region = WorldRegion::Pailune; q2.category = QuestCategory::Main;
+    q2.lifecycle = QuestLifecycleStatus::NotStarted;
+    q2.best_coord.valid = true; q2.best_coord.x = -9820.0f; q2.best_coord.y = 650.0f; q2.best_coord.z = 170.0f;
+
+    // Standalone unlocked side quest
+    QuestEntry q3{};
+    q3.mission_idx = 20; q3.mission_key = 1003; q3.parent_quest_idx = 0xFFFFu;
+    q3.title = "Leonard's Request"; q3.region = WorldRegion::Pailune; q3.category = QuestCategory::Side;
+    q3.lifecycle = QuestLifecycleStatus::NotStarted;
+    q3.best_coord.valid = true; q3.best_coord.x = -9850.0f; q3.best_coord.y = 650.0f; q3.best_coord.z = 170.0f;
+
+    snap.quests = {q1, q2, q3};
+
+    // Sky/Abyss teleporter
+    TeleporterEntry tp{};
+    tp.knowledge_key = 5001; tp.title = "Tree of Slumber Nexus"; tp.region = WorldRegion::Abyss;
+    tp.kind = TeleporterKind::SkyIsland; tp.is_unlocked = false;
+    tp.x = -9788.0f; tp.y = 1810.0f; tp.z = 228.0f; tp.distance_m = 60.0f;
+    snap.teleporters = {tp};
+
+    const auto guide = build_progression_guide(snap, WorldRegion::Pailune, UiLanguage::English);
+    CHECK(guide.size() == 3u);
+    CHECK(guide[0].tier == ProgressionTier::ActiveQuestline && guide[0].title == "Step One");
+    CHECK(guide[0].unlock_explanation.find("Step Two") != std::string::npos);
+    CHECK(guide[1].tier == ProgressionTier::UnlockedNextStep && guide[1].title == "Leonard's Request");
+    CHECK(guide[1].unlock_explanation.find("Trust") != std::string::npos);
+    CHECK(guide[2].tier == ProgressionTier::LockedPrerequisite && guide[2].title == "Step Two");
+    CHECK(guide[2].unlock_explanation.find("Step One") != std::string::npos);
+
+    const auto abyss_guide = build_progression_guide(snap, WorldRegion::Abyss, UiLanguage::English);
+    CHECK(abyss_guide.size() == 1u);
+    CHECK(abyss_guide[0].is_sky_layer);
+    CHECK(abyss_guide[0].unlock_explanation.find("Abyss") != std::string::npos);
+
+    // Category mask filtering: toggling off Quests leaves only Teleporters/Memories/POIs in the progression guide.
+    const auto tp_only = build_progression_guide(snap, WorldRegion::All, UiLanguage::English, kCleanupMaskTeleporters);
+    CHECK(tp_only.size() == 1u && tp_only[0].kind == CleanupTargetKind::Teleporter);
+
+    const std::string abyss_hint = build_region_progression_hint(snap, WorldRegion::Abyss, UiLanguage::English);
+    CHECK(abyss_hint.find("0/1") != std::string::npos);
+
+    // filter_and_sort_quests in Distance mode must rank unlocked/in-progress quests ahead of chain-locked later steps even when the locked step is closer.
+    snap.quests[0].distance_m = 500.0f; // Step One (Active, 500m)
+    snap.quests[1].distance_m = 20.0f;  // Step Two (Chain-locked behind Step One, 20m)
+    snap.quests[1].is_available_quest = true;
+    snap.quests[2].distance_m = 100.0f; // Leonard's Request (Unlocked standalone, 100m)
+    snap.quests[2].is_available_quest = true;
+    const auto sorted_all = filter_and_sort_quests(snap.quests, QuestCategory::All, true, false, "", QuestSortMode::Distance);
+    CHECK(sorted_all.size() == 3u);
+    CHECK(sorted_all[2] == 1u); // Chain-locked Step Two is pushed to the bottom despite being closest (20m)
+}
+
+void puzzle_and_abyss_guide_classifies_puzzles_and_attaches_solutions() {
+    using namespace nax::qh;
+    QuestWorldSnapshot snap{};
+    snap.player_x = -9800.0f; snap.player_y = 650.0f; snap.player_z = 170.0f;
+
+    TeleporterEntry tp{};
+    tp.knowledge_key = 6001; tp.title = "Spire of Dawn"; tp.region = WorldRegion::Abyss;
+    tp.kind = TeleporterKind::SkyIsland; tp.is_unlocked = false;
+    tp.x = -9788.0f; tp.y = 1810.0f; tp.z = 228.0f; tp.distance_m = 60.0f;
+    snap.teleporters = {tp};
+
+    CompletionPoiEntry p1{};
+    p1.unique_id = 7001; p1.kind = CompletionPoiKind::WorldPuzzleChest; p1.region = WorldRegion::Hernand;
+    p1.title = "Sunrise Plains Statue Ruins"; p1.internal_name = "Puzzle_Statue_Sunrise";
+    p1.has_coord = true; p1.x = -9700.0f; p1.y = 640.0f; p1.z = 200.0f; p1.distance_m = 105.0f;
+
+    CompletionPoiEntry p2{};
+    p2.unique_id = 7002; p2.kind = CompletionPoiKind::WorldPuzzleChest; p2.region = WorldRegion::Abyss;
+    p2.title = "Tree of Slumber Braziers"; p2.internal_name = "Abyss_Brazier_Slumber";
+    p2.has_coord = true; p2.x = -9788.0f; p2.y = 1810.0f; p2.z = 228.0f; p2.distance_m = 80.0f;
+
+    snap.completion_pois = {p1, p2};
+
+    const auto all_puz = build_puzzle_and_abyss_guide(snap, WorldRegion::All, PuzzleGuideCategory::All, false, UiLanguage::English);
+    CHECK(all_puz.size() == 3u);
+    CHECK(all_puz[0].category == PuzzleGuideCategory::AbyssUnlock);
+    CHECK(all_puz[0].solution_text.find("Axiom Force") != std::string::npos);
+
+    const auto statues = build_puzzle_and_abyss_guide(snap, WorldRegion::All, PuzzleGuideCategory::StatueRuin, false, UiLanguage::English);
+    CHECK(statues.size() == 1u);
+    CHECK(statues[0].solution_text.find("inward") != std::string::npos);
+
+    const auto braziers = build_puzzle_and_abyss_guide(snap, WorldRegion::All, PuzzleGuideCategory::BrazierElemental, false, UiLanguage::English);
+    CHECK(braziers.size() == 1u);
+    CHECK(braziers[0].solution_text.find("Ignite") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-default-ini") == 0) {
         const std::string out_utf8 = argv[2];
@@ -1693,6 +1835,9 @@ int main(int argc, char** argv) {
     run_test("cleanup_route_selects_nearest_missing_skips_excluded_and_detects_completion", cleanup_route_selects_nearest_missing_skips_excluded_and_detects_completion);
     run_test("completion_poi_classification_and_missing_only_filter_work", completion_poi_classification_and_missing_only_filter_work);
     run_test("vendor_offer_search_filters_by_item_merchant_region_and_buyable", vendor_offer_search_filters_by_item_merchant_region_and_buyable);
+    run_test("vendor_directory_groups_nearest_first_and_item_search_ranks_nearest_available", vendor_directory_groups_nearest_first_and_item_search_ranks_nearest_available);
+    run_test("progression_guide_orders_active_questlines_unlocked_steps_and_locked_prerequisites", progression_guide_orders_active_questlines_unlocked_steps_and_locked_prerequisites);
+    run_test("puzzle_and_abyss_guide_classifies_puzzles_and_attaches_solutions", puzzle_and_abyss_guide_classifies_puzzles_and_attaches_solutions);
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

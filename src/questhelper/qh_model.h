@@ -238,6 +238,7 @@ struct CompletionPoiEntry {
     std::string internal_name;
     std::string title;
     std::string subtitle;
+    std::string description;
     bool is_completed = false;
     bool has_coord = false;
     float x = 0.0f;
@@ -293,6 +294,32 @@ struct VendorItemOffer {
     std::string compass_dir;
 };
 
+enum class VendorItemCategory : uint8_t {
+    All = 0,
+    WeaponsGear = 1,
+    ConsumablesFood = 2,
+    MaterialsCrafting = 3,
+    MountsTransport = 4,
+    SpecialMisc = 5,
+};
+
+struct VendorDirectoryEntry {
+    uint32_t npc_sched_idx = 0xFFFFFFFFu;
+    MerchantCategory category = MerchantCategory::Unknown;
+    WorldRegion region = WorldRegion::All;
+    std::string merchant_name;
+    std::string merchant_role;
+    uint32_t buyable_count = 0;
+    uint32_t total_count = 0;
+    uint32_t category_mask = 0;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    std::string compass_dir;
+};
+
 inline constexpr uint32_t kCleanupMaskQuests = 1u << 0;
 inline constexpr uint32_t kCleanupMaskMemories = 1u << 1;
 inline constexpr uint32_t kCleanupMaskBounties = 1u << 2;
@@ -306,6 +333,56 @@ enum class CleanupTargetKind : uint8_t {
     Bounty = 2,
     Teleporter = 3,
     Poi = 4,
+};
+
+enum class ProgressionTier : uint8_t {
+    ActiveQuestline = 0,
+    UnlockedNextStep = 1,
+    LockedPrerequisite = 2,
+};
+
+enum class PuzzleGuideCategory : uint8_t {
+    All = 0,
+    AbyssUnlock = 1,
+    StatueRuin = 2,
+    BrazierElemental = 3,
+    ChestMechanism = 4,
+};
+
+struct PuzzleGuideEntry {
+    PuzzleGuideCategory category = PuzzleGuideCategory::AbyssUnlock;
+    uint32_t unique_id = 0;
+    WorldRegion region = WorldRegion::All;
+    std::string title;
+    std::string badge;
+    std::string solution_text;
+    bool is_completed = false;
+    bool is_sky_layer = false;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    std::string compass_dir;
+};
+
+struct ProgressionGuideItem {
+    ProgressionTier tier = ProgressionTier::UnlockedNextStep;
+    CleanupTargetKind kind = CleanupTargetKind::Quest;
+    uint32_t unique_id = 0;
+    WorldRegion region = WorldRegion::All;
+    std::string title;
+    std::string questline_name;
+    std::string status_badge;
+    std::string unlock_explanation;
+    bool is_main_story = false;
+    bool is_sky_layer = false;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    std::string compass_dir;
 };
 
 struct CleanupRouteTarget {
@@ -669,11 +746,54 @@ std::vector<size_t> filter_and_sort_completion_pois(
     bool show_completed,
     std::string_view search_query);
 
+VendorItemCategory classify_vendor_item_category(
+    std::string_view item_internal,
+    std::string_view item_name,
+    std::string_view merchant_role) noexcept;
+const char* vendor_item_category_label(VendorItemCategory cat, UiLanguage lang) noexcept;
+
+std::vector<VendorDirectoryEntry> build_vendor_directory(
+    const std::vector<VendorItemOffer>& offers,
+    WorldRegion region_filter,
+    bool buyable_only);
+
 std::vector<size_t> filter_and_sort_vendor_offers(
     const std::vector<VendorItemOffer>& offers,
     WorldRegion region_filter,
     bool buyable_only,
-    std::string_view search_query);
+    std::string_view search_query,
+    VendorItemCategory category_filter = VendorItemCategory::All,
+    uint32_t filter_npc_sched_idx = 0xFFFFFFFFu);
+
+std::vector<ProgressionGuideItem> build_progression_guide(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    UiLanguage lang,
+    uint32_t category_mask = kCleanupMaskAll);
+
+std::string build_region_progression_hint(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    UiLanguage lang);
+
+PuzzleGuideCategory classify_puzzle_guide_category(
+    std::string_view internal_name,
+    std::string_view title,
+    std::string_view subtitle,
+    bool is_sky_or_abyss) noexcept;
+
+std::string build_puzzle_solution_hint(
+    PuzzleGuideCategory cat,
+    std::string_view game_desc,
+    bool is_sky_layer,
+    UiLanguage lang);
+
+std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    PuzzleGuideCategory cat_filter,
+    bool show_completed,
+    UiLanguage lang);
 
 bool select_nearest_cleanup_target(
     const QuestWorldSnapshot& snap,

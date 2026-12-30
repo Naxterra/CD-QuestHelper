@@ -62,8 +62,10 @@ struct ResolvedQuestSymbols {
     uintptr_t fn_server_create_or_change_pin = 0;
     uintptr_t fn_server_remove_pin = 0;
     uintptr_t fn_update_lg_map_icon = 0;
+    uintptr_t fn_ui_control_show = 0;
     uintptr_t fn_wm_position_show_tooltip = 0;
     uintptr_t fn_wm_set_tooltip_mode = 0;
+    uintptr_t fn_wm_hide_all_tooltips = 0;
     uintptr_t fn_ui_set_rich_text = 0;
     uintptr_t fn_ui_remove_class = 0;
     uintptr_t fn_ui_class_add = 0;

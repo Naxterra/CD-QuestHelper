@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 namespace nax::qh {
 
@@ -331,6 +332,34 @@ std::vector<size_t> filter_and_sort_quests(
         return a.size() < b.size();
     };
 
+    // Identify NotStarted quests that are chain-locked behind an earlier incomplete mission in the same questline.
+    std::unordered_map<uint16_t, uint16_t> min_incomplete_by_parent;
+    min_incomplete_by_parent.reserve(128);
+    for (const auto& q : quests) {
+        if (q.parent_quest_idx == 0xFFFFu || q.lifecycle == QuestLifecycleStatus::Completed) {
+            continue;
+        }
+        auto it = min_incomplete_by_parent.find(q.parent_quest_idx);
+        if (it == min_incomplete_by_parent.end() || q.mission_idx < it->second) {
+            min_incomplete_by_parent[q.parent_quest_idx] = q.mission_idx;
+        }
+    }
+    auto availability_tier = [&](const QuestEntry& q) noexcept -> uint8_t {
+        if (q.lifecycle == QuestLifecycleStatus::Completed) {
+            return 3u;
+        }
+        if (q.is_active_journal_quest || q.lifecycle == QuestLifecycleStatus::InProgress) {
+            return 0u;
+        }
+        if (q.parent_quest_idx != 0xFFFFu) {
+            const auto it = min_incomplete_by_parent.find(q.parent_quest_idx);
+            if (it != min_incomplete_by_parent.end() && q.mission_idx > it->second) {
+                return 2u; // Locked behind an earlier incomplete step in the same questline
+            }
+        }
+        return q.is_available_quest ? 0u : 1u;
+    };
+
     const bool sort_by_distance_first =
         (sort_mode == QuestSortMode::Distance) ||
         (sort_mode == QuestSortMode::Recent &&
@@ -346,6 +375,13 @@ std::vector<size_t> filter_and_sort_quests(
             if (title_less_icase(a.title, b.title)) return true;
             if (title_less_icase(b.title, a.title)) return false;
             return a.mission_key < b.mission_key;
+        }
+
+        // Always rank obtainable (In Progress & unlocked Available) quests ahead of chain-locked/unavailable ones.
+        const uint8_t ta = availability_tier(a);
+        const uint8_t tb = availability_tier(b);
+        if (ta != tb) {
+            return ta < tb;
         }
 
         // Accepted active journal quests rank ahead of unaccepted world encounters in Recent mode.
@@ -2168,17 +2204,154 @@ std::vector<size_t> filter_and_sort_completion_pois(
     return out;
 }
 
+VendorItemCategory classify_vendor_item_category(
+    std::string_view item_internal,
+    std::string_view item_name,
+    std::string_view merchant_role) noexcept {
+    auto has_any = [&](std::initializer_list<const char*> needles) noexcept -> bool {
+        for (const char* n : needles) {
+            if (contains_icase(item_internal, n) || contains_icase(item_name, n)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (has_any({"permit", "ticket", "deed", "voucher", "contract", "blueprint", "recipe", "scroll",
+                 "strongbox", "key", "book", "tome", "journal", "letter", "map", "token", "emblem"})) {
+        return VendorItemCategory::SpecialMisc;
+    }
+    if (has_any({"barding", "saddle", "stirrup", "horse", "mount", "chamfron", "horseshoe", "wagon", "ship", "boat"})) {
+        return VendorItemCategory::MountsTransport;
+    }
+    if (has_any({"sword", "blade", "axe", "bow", "spear", "shield", "armor", "plate", "helm", "helmet",
+                 "cloak", "gauntlet", "glove", "boot", "greave", "cuirass", "tunic", "hat", "hood",
+                 "ring", "necklace", "earring", "belt", "amulet", "weapon", "equip", "outfit", "costume", "attire"})) {
+        return VendorItemCategory::WeaponsGear;
+    }
+    if (has_any({"potion", "elixir", "tonic", "bandage", "salve", "food", "bread", "meat", "stew", "soup",
+                 "cheese", "wine", "beer", "herb", "apple", "berry", "fish", "arrow", "bolt",
+                 "ammo", "bomb", "grenade", "flask", "meal", "ration", "juice"})) {
+        return VendorItemCategory::ConsumablesFood;
+    }
+    if (has_any({"iron", "steel", "copper", "silver", "gold", "ingot", "leather", "hide", "pelt",
+                 "wood", "timber", "plank", "cloth", "fabric", "linen", "silk", "wool", "thread",
+                 "stone", "brick", "crystal", "shard", "bone", "feather", "coal", "dye",
+                 "powder", "dust", "seed", "grain", "wheat", "barley", "flour", "nail", "rope"})) {
+        return VendorItemCategory::MaterialsCrafting;
+    }
+    if (contains_icase(merchant_role, "stable") || contains_icase(merchant_role, "mount")) {
+        return VendorItemCategory::MountsTransport;
+    }
+    if (contains_icase(merchant_role, "blacksmith") || contains_icase(merchant_role, "weapon") ||
+        contains_icase(merchant_role, "armor") || contains_icase(merchant_role, "tailor") ||
+        contains_icase(merchant_role, "jewel")) {
+        return VendorItemCategory::WeaponsGear;
+    }
+    if (contains_icase(merchant_role, "apothec") || contains_icase(merchant_role, "alchem") ||
+        contains_icase(merchant_role, "cook") || contains_icase(merchant_role, "tavern") ||
+        contains_icase(merchant_role, "inn") || contains_icase(merchant_role, "baker") ||
+        contains_icase(merchant_role, "butcher") || contains_icase(merchant_role, "grocer") ||
+        contains_icase(merchant_role, "fish")) {
+        return VendorItemCategory::ConsumablesFood;
+    }
+    if (contains_icase(merchant_role, "material") || contains_icase(merchant_role, "lumber") ||
+        contains_icase(merchant_role, "mine") || contains_icase(merchant_role, "craft")) {
+        return VendorItemCategory::MaterialsCrafting;
+    }
+    return VendorItemCategory::SpecialMisc;
+}
+
+const char* vendor_item_category_label(VendorItemCategory cat, UiLanguage lang) noexcept {
+    switch (cat) {
+        case VendorItemCategory::All:               return pick_lang_str(lang, "All", "Alle", "全部");
+        case VendorItemCategory::WeaponsGear:       return pick_lang_str(lang, "Gear", "Ausruest.", "装备");
+        case VendorItemCategory::ConsumablesFood:   return pick_lang_str(lang, "Food/Ammo", "Verbrauch", "消耗品");
+        case VendorItemCategory::MaterialsCrafting: return pick_lang_str(lang, "Materials", "Material", "材料");
+        case VendorItemCategory::MountsTransport:   return pick_lang_str(lang, "Mounts", "Reittiere", "坐骑");
+        case VendorItemCategory::SpecialMisc:       return pick_lang_str(lang, "Misc", "Sonstiges", "其他");
+    }
+    return "All";
+}
+
+std::vector<VendorDirectoryEntry> build_vendor_directory(
+    const std::vector<VendorItemOffer>& offers,
+    WorldRegion region_filter,
+    bool buyable_only) {
+    std::unordered_map<uint32_t, size_t> idx_by_npc;
+    std::vector<VendorDirectoryEntry> out;
+    out.reserve(512);
+    for (const auto& v : offers) {
+        if (buyable_only && !v.is_buyable) continue;
+        if (region_filter != WorldRegion::All && v.region != region_filter) continue;
+        const auto cat = classify_vendor_item_category(v.item_internal, v.item_name, v.merchant_role);
+        const uint32_t bit = 1u << static_cast<uint32_t>(cat);
+        auto it = idx_by_npc.find(v.npc_sched_idx);
+        if (it == idx_by_npc.end()) {
+            idx_by_npc[v.npc_sched_idx] = out.size();
+            VendorDirectoryEntry e{};
+            e.npc_sched_idx = v.npc_sched_idx;
+            e.category = v.category;
+            e.region = v.region;
+            e.merchant_name = v.merchant_name;
+            e.merchant_role = v.merchant_role;
+            e.buyable_count = v.is_buyable ? 1u : 0u;
+            e.total_count = 1u;
+            e.category_mask = bit;
+            e.has_coord = v.has_coord;
+            e.x = v.x;
+            e.y = v.y;
+            e.z = v.z;
+            e.distance_m = v.distance_m;
+            e.compass_dir = v.compass_dir;
+            out.push_back(std::move(e));
+        } else {
+            auto& e = out[it->second];
+            ++e.total_count;
+            if (v.is_buyable) ++e.buyable_count;
+            e.category_mask |= bit;
+            if (!e.has_coord && v.has_coord) {
+                e.has_coord = true;
+                e.x = v.x;
+                e.y = v.y;
+                e.z = v.z;
+                e.distance_m = v.distance_m;
+                e.compass_dir = v.compass_dir;
+            }
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const VendorDirectoryEntry& a, const VendorDirectoryEntry& b) {
+        const bool ha = a.has_coord && std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool hb = b.has_coord && std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb) {
+            const int da = static_cast<int>(std::floor(a.distance_m));
+            const int db = static_cast<int>(std::floor(b.distance_m));
+            if (da != db) return da < db;
+        }
+        if (a.buyable_count != b.buyable_count) return a.buyable_count > b.buyable_count;
+        return a.merchant_name < b.merchant_name;
+    });
+    return out;
+}
+
 std::vector<size_t> filter_and_sort_vendor_offers(
     const std::vector<VendorItemOffer>& offers,
     WorldRegion region_filter,
     bool buyable_only,
-    std::string_view search_query) {
+    std::string_view search_query,
+    VendorItemCategory category_filter,
+    uint32_t filter_npc_sched_idx) {
     std::vector<size_t> out;
     out.reserve(offers.size());
     for (size_t i = 0; i < offers.size(); ++i) {
         const auto& v = offers[i];
+        if (filter_npc_sched_idx != 0xFFFFFFFFu && v.npc_sched_idx != filter_npc_sched_idx) continue;
         if (buyable_only && !v.is_buyable) continue;
         if (region_filter != WorldRegion::All && v.region != region_filter) continue;
+        if (category_filter != VendorItemCategory::All) {
+            const auto cat = classify_vendor_item_category(v.item_internal, v.item_name, v.merchant_role);
+            if (cat != category_filter) continue;
+        }
         if (!search_query.empty()) {
             const bool hit = contains_icase(v.item_name, search_query) ||
                              contains_icase(v.item_internal, search_query) ||
@@ -2192,14 +2365,568 @@ std::vector<size_t> filter_and_sort_vendor_offers(
     std::sort(out.begin(), out.end(), [&](size_t a, size_t b) {
         const auto& va = offers[a];
         const auto& vb = offers[b];
-        const bool ha = va.has_coord && va.distance_m >= 0.0f;
-        const bool hb = vb.has_coord && vb.distance_m >= 0.0f;
+        if (va.is_buyable != vb.is_buyable) return va.is_buyable;
+        const bool ha = va.has_coord && std::isfinite(va.distance_m) && va.distance_m >= 0.0f;
+        const bool hb = vb.has_coord && std::isfinite(vb.distance_m) && vb.distance_m >= 0.0f;
         if (ha != hb) return ha;
-        if (ha && hb && std::fabs(va.distance_m - vb.distance_m) > 1.0f) {
-            return va.distance_m < vb.distance_m;
+        if (ha && hb) {
+            const int da = static_cast<int>(std::floor(va.distance_m));
+            const int db = static_cast<int>(std::floor(vb.distance_m));
+            if (da != db) return da < db;
         }
         if (va.item_name != vb.item_name) return va.item_name < vb.item_name;
         return va.merchant_name < vb.merchant_name;
+    });
+    return out;
+}
+
+std::vector<ProgressionGuideItem> build_progression_guide(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    UiLanguage lang,
+    uint32_t category_mask) {
+    std::vector<ProgressionGuideItem> out;
+    out.reserve(128);
+    if (category_mask == 0u) {
+        category_mask = kCleanupMaskAll;
+    }
+
+    const bool have_player = is_coord_nonzero(snap.player_x, snap.player_y, snap.player_z);
+
+    if ((category_mask & kCleanupMaskQuests) != 0u) {
+    // Group all quests by parent_quest_idx so we can identify questline order, active steps,
+    // what completing an active step unlocks next, and which not-started steps are locked behind an earlier step.
+    std::unordered_map<uint16_t, std::vector<const QuestEntry*>> chains;
+    for (const auto& q : snap.quests) {
+        if (q.parent_quest_idx != 0xFFFFu) {
+            chains[q.parent_quest_idx].push_back(&q);
+        }
+    }
+    for (auto& kv : chains) {
+        std::sort(kv.second.begin(), kv.second.end(), [](const QuestEntry* a, const QuestEntry* b) {
+            return a->mission_idx < b->mission_idx;
+        });
+    }
+
+    for (const auto& q : snap.quests) {
+        if (q.lifecycle == QuestLifecycleStatus::Completed) continue;
+        if (q.category == QuestCategory::Challenge && !q.is_active_journal_quest) continue;
+        if (region_filter != WorldRegion::All && q.region != region_filter) continue;
+        // Bounties are listed cleanly from snap.bounties below so they are not duplicated as a fake 12-step questline.
+        if (contains_icase(q.internal_name, "_Wanted") || contains_icase(q.title, "Bounty Notice")) continue;
+
+        const ObjectiveCoord& best = q.best_coord;
+        const bool has_best = best.valid && is_coord_nonzero(best.x, best.y, best.z);
+        ProgressionGuideItem item{};
+        item.kind = CleanupTargetKind::Quest;
+        item.unique_id = q.mission_key;
+        item.region = q.region;
+        item.title = q.title;
+        item.questline_name = !q.parent_quest_title.empty()
+            ? q.parent_quest_title
+            : std::string(quest_category_display_name(q.category, lang));
+        item.is_main_story = (q.category == QuestCategory::Main);
+        if (has_best) {
+            item.has_coord = true;
+            item.x = best.x;
+            item.y = best.y;
+            item.z = best.z;
+            item.is_sky_layer = (best.y > 1200.0f);
+            if (have_player) {
+                item.distance_m = horizontal_distance(snap.player_x, snap.player_z, best.x, best.z);
+                item.compass_dir = bearing_to_compass(compute_bearing_deg(snap.player_x, snap.player_z, best.x, best.z));
+            }
+        }
+
+        // Analyze questline chain position and earlier/next missions.
+        size_t pos_in_chain = 0;
+        size_t chain_len = 1;
+        const QuestEntry* earlier_incomplete = nullptr;
+        const QuestEntry* next_in_chain = nullptr;
+        if (q.parent_quest_idx != 0xFFFFu) {
+            const auto cit = chains.find(q.parent_quest_idx);
+            if (cit != chains.end() && cit->second.size() > 1) {
+                const auto& vec = cit->second;
+                chain_len = vec.size();
+                for (size_t i = 0; i < vec.size(); ++i) {
+                    if (vec[i]->mission_key == q.mission_key) {
+                        pos_in_chain = i;
+                        if (i + 1 < vec.size() && vec[i + 1]->lifecycle != QuestLifecycleStatus::Completed) {
+                            next_in_chain = vec[i + 1];
+                        }
+                        break;
+                    }
+                    if (vec[i]->lifecycle != QuestLifecycleStatus::Completed) {
+                        earlier_incomplete = vec[i];
+                    }
+                }
+            }
+        }
+
+        if (q.is_active_journal_quest || q.lifecycle == QuestLifecycleStatus::InProgress) {
+            item.tier = ProgressionTier::ActiveQuestline;
+            item.status_badge = pick_lang_str(lang, "ACTIVE", "AKTIV", "进行中");
+            if (chain_len > 1 && next_in_chain) {
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                    pick_lang_str(lang,
+                        "Questline step %zu/%zu (%s). Finish this to unlock: %s.",
+                        "Questreihe Schritt %zu/%zu (%s). Schaltet frei: %s.",
+                        "任务线第 %zu/%zu 步（%s）。完成后解锁：%s。"),
+                    pos_in_chain + 1, chain_len, item.questline_name.c_str(), next_in_chain->title.c_str());
+                item.unlock_explanation = buf;
+            } else if (chain_len > 1) {
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                    pick_lang_str(lang,
+                        "Final step %zu/%zu of %s. Follow the current objective to finish this questline.",
+                        "Letzter Schritt %zu/%zu von %s. Folge dem Ziel zum Abschluss.",
+                        "%s 第 %zu/%zu 步（最终步）。跟随目标完成该任务线。"),
+                    pos_in_chain + 1, chain_len, item.questline_name.c_str());
+                item.unlock_explanation = buf;
+            } else {
+                item.unlock_explanation = pick_lang_str(lang,
+                    "Active in your journal. Pin and complete the current objective.",
+                    "Aktiv im Tagebuch. Ziel markieren und abschliessen.",
+                    "已在日志中激活，可直接标记并完成当前目标。");
+            }
+        } else if (earlier_incomplete != nullptr) {
+            item.tier = ProgressionTier::LockedPrerequisite;
+            item.status_badge = pick_lang_str(lang, "LOCKED", "GESPERRT", "未解锁");
+            char buf[256];
+            std::snprintf(buf, sizeof(buf),
+                pick_lang_str(lang,
+                    "Locked step %zu/%zu: complete '%s' first to unlock this path.",
+                    "Gesperrter Schritt %zu/%zu: Schliesse zuerst '%s' ab.",
+                    "未解锁步骤 %zu/%zu：请先完成 '%s'。"),
+                pos_in_chain + 1, chain_len, earlier_incomplete->title.c_str());
+            item.unlock_explanation = buf;
+        } else {
+            item.tier = ProgressionTier::UnlockedNextStep;
+            item.status_badge = pick_lang_str(lang, "UNLOCKED", "OFFEN", "可接取");
+            if (chain_len > 1 && next_in_chain) {
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                    pick_lang_str(lang,
+                        "Starts questline (%s, %zu steps) -> unlocks '%s'. If NPC has no dialogue, raise Trust or check time of day.",
+                        "Startet Questreihe (%s, %zu Schritte) -> '%s'. Ohne Dialog: Vertrauen/Tageszeit pruefen.",
+                        "开启任务线（%s，共 %zu 步）-> 解锁 '%s'。若NPC无对话请提升好感或检查时间。"),
+                    item.questline_name.c_str(), chain_len, next_in_chain->title.c_str());
+                item.unlock_explanation = buf;
+            } else {
+                item.unlock_explanation = pick_lang_str(lang,
+                    "Available to start. If the quest giver offers no dialogue yet, raise NPC Trust ('?' topics) or check time of day.",
+                    "Bereit zum Start. Wenn der NPC keinen Dialog anbietet, Vertrauen ('?'-Themen) erhoehen oder Tageszeit pruefen.",
+                    "可接取任务。若NPC暂未提供对话，请先通过 '?' 话题提升好感度或检查游戏时间。");
+            }
+        }
+        out.push_back(std::move(item));
+    }
+    } // end kCleanupMaskQuests
+
+    // Include missing Visione Memory Fragments when kCleanupMaskMemories is enabled.
+    if ((category_mask & kCleanupMaskMemories) != 0u) {
+        std::vector<const MemoryFragmentEntry*> missing_mems;
+        for (const auto& m : snap.memory_fragments) {
+            if (m.is_learned) continue;
+            if (region_filter != WorldRegion::All && m.region != region_filter) continue;
+            if (!is_coord_nonzero(m.x, m.y, m.z)) continue;
+            missing_mems.push_back(&m);
+        }
+        std::sort(missing_mems.begin(), missing_mems.end(), [](const MemoryFragmentEntry* a, const MemoryFragmentEntry* b) {
+            const bool ha = std::isfinite(a->distance_m) && a->distance_m >= 0.0f;
+            const bool hb = std::isfinite(b->distance_m) && b->distance_m >= 0.0f;
+            if (ha != hb) return ha;
+            if (ha && hb) {
+                const int da = static_cast<int>(std::floor(a->distance_m));
+                const int db = static_cast<int>(std::floor(b->distance_m));
+                if (da != db) return da < db;
+            }
+            return a->knowledge_key < b->knowledge_key;
+        });
+        const size_t mem_cap = (category_mask == kCleanupMaskMemories) ? 60u : 15u;
+        for (size_t i = 0; i < missing_mems.size() && i < mem_cap; ++i) {
+            const auto* m = missing_mems[i];
+            ProgressionGuideItem item{};
+            item.kind = CleanupTargetKind::Memory;
+            item.unique_id = m->knowledge_key;
+            item.region = m->region;
+            item.title = m->title;
+            item.questline_name = !m->group_label.empty()
+                ? m->group_label
+                : std::string(pick_lang_str(lang, "Visione Memory", "Erinnerung", "记忆碎片"));
+            item.tier = ProgressionTier::UnlockedNextStep;
+            item.status_badge = pick_lang_str(lang, "MEMORY", "ERINN.", "记忆");
+            item.is_sky_layer = (m->y > 1200.0f);
+            item.has_coord = true;
+            item.x = m->x;
+            item.y = m->y;
+            item.z = m->z;
+            item.distance_m = m->distance_m;
+            item.compass_dir = m->compass_dir;
+            item.unlock_explanation = !m->description.empty()
+                ? m->description
+                : std::string(pick_lang_str(lang,
+                    "Unlearned Visione Memory Fragment. Approach and interact with it to learn.",
+                    "Ungelerntes Erinnerungsfragment. Naehe suchen und interagieren.",
+                    "未学习的记忆碎片。靠近并交互即可获取。"));
+            out.push_back(std::move(item));
+        }
+    }
+
+    // Include open/active Bounties in the selected region.
+    if ((category_mask & kCleanupMaskBounties) != 0u) {
+    for (const auto& b : snap.bounties) {
+        if (b.status == BountyStatus::Completed) continue;
+        if (region_filter != WorldRegion::All && b.region != region_filter) continue;
+        ProgressionGuideItem item{};
+        item.kind = CleanupTargetKind::Bounty;
+        item.unique_id = b.mission_key;
+        item.region = b.region;
+        item.title = b.title;
+        item.questline_name = pick_lang_str(lang, "Regional Bounty", "Kopfgeld", "区域悬赏");
+        const ObjectiveCoord& bc = b.outlaw_coord.valid ? b.outlaw_coord : b.turnin_coord;
+        if (bc.valid && is_coord_nonzero(bc.x, bc.y, bc.z)) {
+            item.has_coord = true;
+            item.x = bc.x;
+            item.y = bc.y;
+            item.z = bc.z;
+            item.is_sky_layer = (bc.y > 1200.0f);
+            if (have_player) {
+                item.distance_m = horizontal_distance(snap.player_x, snap.player_z, bc.x, bc.z);
+                item.compass_dir = bearing_to_compass(compute_bearing_deg(snap.player_x, snap.player_z, bc.x, bc.z));
+            }
+        }
+        if (b.status == BountyStatus::Active) {
+            item.tier = ProgressionTier::ActiveQuestline;
+            item.status_badge = pick_lang_str(lang, "BOUNTY", "KOPFGELD", "悬赏中");
+            item.unlock_explanation = pick_lang_str(lang,
+                "Active bounty: defeat the outlaw and turn in at the regional board.",
+                "Aktives Kopfgeld: Ziel besiegen und am regionalen Brett abgeben.",
+                "进行中的悬赏：追踪击败目标后返回区域悬赏板交付。");
+        } else {
+            item.tier = ProgressionTier::UnlockedNextStep;
+            item.status_badge = pick_lang_str(lang, "BOUNTY", "KOPFGELD", "悬赏");
+            item.unlock_explanation = pick_lang_str(lang,
+                "Pick up this poster from the regional Bounty Board first, then defeat the outlaw.",
+                "Zuerst am regionalen Kopfgeldbrett annehmen, dann Ziel besiegen.",
+                "先在区域悬赏板接取通缉令，然后击败目标。");
+        }
+        out.push_back(std::move(item));
+    }
+    } // end kCleanupMaskBounties
+
+    // Include missing Abyss Nexus teleporters (with clear Abyss / Sky Layer explanation).
+    if ((category_mask & kCleanupMaskTeleporters) != 0u) {
+    std::vector<const TeleporterEntry*> missing_tps;
+    for (const auto& tp : snap.teleporters) {
+        if (tp.is_unlocked) continue;
+        if (region_filter != WorldRegion::All && tp.region != region_filter) continue;
+        if (!is_coord_nonzero(tp.x, tp.y, tp.z)) continue;
+        missing_tps.push_back(&tp);
+    }
+    std::sort(missing_tps.begin(), missing_tps.end(), [](const TeleporterEntry* a, const TeleporterEntry* b) {
+        const bool ha = std::isfinite(a->distance_m) && a->distance_m >= 0.0f;
+        const bool hb = std::isfinite(b->distance_m) && b->distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb) {
+            const int da = static_cast<int>(std::floor(a->distance_m));
+            const int db = static_cast<int>(std::floor(b->distance_m));
+            if (da != db) return da < db;
+        }
+        return a->knowledge_key < b->knowledge_key;
+    });
+    const size_t tp_cap = (region_filter == WorldRegion::Abyss) ? 30u : 12u;
+    for (size_t i = 0; i < missing_tps.size() && i < tp_cap; ++i) {
+        const auto* tp = missing_tps[i];
+        ProgressionGuideItem item{};
+        item.kind = CleanupTargetKind::Teleporter;
+        item.unique_id = tp->knowledge_key;
+        item.region = tp->region;
+        item.title = tp->title;
+        item.questline_name = pick_lang_str(lang, "Abyss Nexus", "Abyss-Nexus", "深渊枢纽");
+        item.tier = ProgressionTier::UnlockedNextStep;
+        item.is_sky_layer = (tp->kind == TeleporterKind::SkyIsland || tp->region == WorldRegion::Abyss || tp->y > 1200.0f);
+        item.has_coord = true;
+        item.x = tp->x;
+        item.y = tp->y;
+        item.z = tp->z;
+        item.distance_m = tp->distance_m;
+        item.compass_dir = tp->compass_dir;
+        if (item.is_sky_layer) {
+            item.status_badge = pick_lang_str(lang, "ABYSS", "ABYSS", "深渊层");
+            item.unlock_explanation = pick_lang_str(lang,
+                "Abyss / Sky layer Nexus. Advance Main & Abyss story quests to unseal new Abyss sections, then attune this pedestal.",
+                "Abyss-/Himmelsschicht-Nexus. Haupt- & Abyss-Story weiterspielen, um neue Sektionen zu oeffnen, dann aktivieren.",
+                "深渊/天空层枢纽。推进主线与深渊剧情解锁新的深渊区域后，交互激活此传送点。");
+        } else {
+            item.status_badge = pick_lang_str(lang, "NEXUS", "NEXUS", "传送点");
+            item.unlock_explanation = pick_lang_str(lang,
+                "Unattuned Abyss Nexus teleporter. Approach and interact with the pedestal to unlock fast travel.",
+                "Inaktiver Abyss-Nexus. Naehe suchen und Podest aktivieren fuer Schnellreise.",
+                "未激活的深渊枢纽传送点。靠近并与底座交互即可解锁快速传送。");
+        }
+        out.push_back(std::move(item));
+    }
+    } // end kCleanupMaskTeleporters
+
+    // Include missing POIs / Knowledge / Mounts / Factions / Puzzles when kCleanupMaskPois is enabled.
+    if ((category_mask & kCleanupMaskPois) != 0u) {
+        std::vector<const CompletionPoiEntry*> missing_pois;
+        for (const auto& p : snap.completion_pois) {
+            if (p.is_completed) continue;
+            if (region_filter != WorldRegion::All && p.region != region_filter) continue;
+            if (!p.has_coord || !is_coord_nonzero(p.x, p.y, p.z)) continue;
+            missing_pois.push_back(&p);
+        }
+        std::sort(missing_pois.begin(), missing_pois.end(), [](const CompletionPoiEntry* a, const CompletionPoiEntry* b) {
+            const bool ha = std::isfinite(a->distance_m) && a->distance_m >= 0.0f;
+            const bool hb = std::isfinite(b->distance_m) && b->distance_m >= 0.0f;
+            if (ha != hb) return ha;
+            if (ha && hb) {
+                const int da = static_cast<int>(std::floor(a->distance_m));
+                const int db = static_cast<int>(std::floor(b->distance_m));
+                if (da != db) return da < db;
+            }
+            return a->unique_id < b->unique_id;
+        });
+        const size_t poi_cap = (category_mask == kCleanupMaskPois) ? 80u : 20u;
+        for (size_t i = 0; i < missing_pois.size() && i < poi_cap; ++i) {
+            const auto* p = missing_pois[i];
+            ProgressionGuideItem item{};
+            item.kind = CleanupTargetKind::Poi;
+            item.unique_id = p->unique_id;
+            item.region = p->region;
+            item.title = p->title;
+            item.questline_name = !p->subtitle.empty()
+                ? p->subtitle
+                : std::string(completion_poi_kind_display_name(p->kind, lang));
+            item.tier = ProgressionTier::UnlockedNextStep;
+            item.status_badge = pick_lang_str(lang, "POI", "ORT", "探索");
+            item.is_sky_layer = (p->region == WorldRegion::Abyss || p->y > 1200.0f);
+            item.has_coord = true;
+            item.x = p->x;
+            item.y = p->y;
+            item.z = p->z;
+            item.distance_m = p->distance_m;
+            item.compass_dir = p->compass_dir;
+            item.unlock_explanation = !p->description.empty()
+                ? p->description
+                : (item.is_sky_layer
+                    ? std::string(pick_lang_str(lang,
+                        "Sky / Abyss layer discovery. Switch World Map to Sky Layer (Middle Mouse / R3) and enter via a ground Spire gate.",
+                        "Himmelsschicht-Entdeckung. Weltkarte per Mausrad / R3 auf Himmelsschicht umschalten.",
+                        "天空/深渊层探索点。在地图按中键 / R3 切换至天空层，通过地面尖塔进入。"))
+                    : std::string(pick_lang_str(lang,
+                        "Undiscovered location or knowledge entry. Pin and visit this coordinate to discover it.",
+                        "Unentdeckter Ort oder Wissenseintrag. Markieren und besuchen zum Entdecken.",
+                        "未发现的地标或知识条目。标记并前往该坐标即可解锁。")));
+            out.push_back(std::move(item));
+        }
+    }
+
+    // Sort: Active Questlines first (Main Story first, then nearest), then Unlocked Next Steps (Quests -> Bounties -> Teleporters), then Locked Prerequisites.
+    std::sort(out.begin(), out.end(), [](const ProgressionGuideItem& a, const ProgressionGuideItem& b) {
+        if (a.tier != b.tier) return static_cast<uint8_t>(a.tier) < static_cast<uint8_t>(b.tier);
+        if (a.tier == ProgressionTier::ActiveQuestline && a.is_main_story != b.is_main_story) {
+            return a.is_main_story;
+        }
+        if (a.kind != b.kind) return static_cast<uint8_t>(a.kind) < static_cast<uint8_t>(b.kind);
+        const bool ha = a.has_coord && std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool hb = b.has_coord && std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb) {
+            const int da = static_cast<int>(std::floor(a.distance_m));
+            const int db = static_cast<int>(std::floor(b.distance_m));
+            if (da != db) return da < db;
+        }
+        return a.title < b.title;
+    });
+    return out;
+}
+
+std::string build_region_progression_hint(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    UiLanguage lang) {
+    if (region_filter == WorldRegion::Abyss) {
+        uint32_t abyss_tp_done = 0, abyss_tp_tot = 0;
+        for (const auto& tp : snap.teleporters) {
+            if (tp.region == WorldRegion::Abyss || tp.kind == TeleporterKind::SkyIsland) {
+                ++abyss_tp_tot;
+                if (tp.is_unlocked) ++abyss_tp_done;
+            }
+        }
+        char buf[320];
+        std::snprintf(buf, sizeof(buf),
+            pick_lang_str(lang,
+                "Abyss Guide (%u/%u Sky Nexus attuned): Sealed Abyss sections unlock via Main Story & Abyss questlines. Attune each Nexus pedestal to open fast travel to higher sky islands.",
+                "Abyss-Guide (%u/%u Himmels-Nexus aktiv): Versiegelte Abyss-Sektionen oeffnen ueber Haupt- & Abyss-Quests. Aktiviere jedes Podest fuer weitere Inseln.",
+                "深渊指引（已激活 %u/%u 天空枢纽）：未开放的深渊区域需推进主线与深渊任务解锁，激活各枢纽后可前往更多空岛。"),
+            abyss_tp_done, abyss_tp_tot);
+        return buf;
+    }
+    return pick_lang_str(lang,
+        "Order: Active questlines first -> Unlocked next steps -> Locked prerequisites. If an unlocked NPC has no dialogue, raise NPC Trust ('?' chat topics) or check time of day.",
+        "Reihenfolge: Aktive Questreihen -> Offene Schritte -> Gesperrte Voraussetzungen. Ohne NPC-Dialog: Vertrauen ('?'-Themen) oder Tageszeit pruefen.",
+        "排序：进行中任务线 -> 可接取步骤 -> 未解锁前置。若可接取NPC无对话，请通过 '?' 话题提升好感度或检查时间。");
+}
+
+PuzzleGuideCategory classify_puzzle_guide_category(
+    std::string_view internal_name,
+    std::string_view title,
+    std::string_view subtitle,
+    bool is_sky_or_abyss) noexcept {
+    auto has_any = [&](std::initializer_list<const char*> needles) noexcept -> bool {
+        for (const char* n : needles) {
+            if (contains_icase(internal_name, n) || contains_icase(title, n) || contains_icase(subtitle, n)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (has_any({"brazier", "torch", "flame", "fire", "cresset", "slumber", "frost", "lightning", "storm", "element"})) {
+        return PuzzleGuideCategory::BrazierElemental;
+    }
+    if (has_any({"statue", "ruin", "pillar", "sunrise", "pedestal", "altar", "monolith", "sanctum"})) {
+        return PuzzleGuideCategory::StatueRuin;
+    }
+    if (is_sky_or_abyss || has_any({"abyss", "spire", "skybridge", "sky_island", "skyisland", "nexus", "portal", "restoration", "axiom"})) {
+        return PuzzleGuideCategory::AbyssUnlock;
+    }
+    return PuzzleGuideCategory::ChestMechanism;
+}
+
+std::string build_puzzle_solution_hint(
+    PuzzleGuideCategory cat,
+    std::string_view game_desc,
+    bool is_sky_layer,
+    UiLanguage lang) {
+    std::string base;
+    switch (cat) {
+        case PuzzleGuideCategory::AbyssUnlock:
+            base = is_sky_layer
+                ? pick_lang_str(lang,
+                    "Sky/Abyss Layer (Middle Mouse/R3 on Map): Enter via the ground Spire gate (story-gated for late clusters), then hold Axiom Force (TAB/L3) to rotate blue pillars until they lock blue and open the Skybridge.",
+                    "Himmelsschicht (Mausrad/R3 auf Karte): Ueber das Turm-Tor betreten, dann Axiom-Kraft (TAB/L3) halten, um blaue Saeulen einzurasten und die Himmelsbruecke zu oeffnen.",
+                    "天空/深渊层（地图按中键/R3切换）：通过地面尖塔传送门进入（后期区域随主线解锁），按住原力（TAB/L3）旋转蓝色石柱使其锁定发蓝以开启天桥。")
+                : pick_lang_str(lang,
+                    "Abyss Spire / Nexus: Clear nearby ruin/pillar mechanisms or use Axiom Force (TAB/L3) on blue pillars to attune this Nexus and unlock its connected Abyss cluster.",
+                    "Abyss-Turm / Nexus: Aktiviere nahe Mechanismen oder nutze Axiom-Kraft (TAB/L3) an blauen Saeulen, um diesen Nexus und seinen Abyss-Abschnitt freizuschalten.",
+                    "深渊尖塔/枢纽：解开附近机关或对蓝色石柱使用原力（TAB/L3）激活此枢纽，解锁对应的深渊区域。");
+            break;
+        case PuzzleGuideCategory::StatueRuin:
+            base = pick_lang_str(lang,
+                "Statue / Ruin Solution: Rotate all statues to face inward toward the center pedestal. Watch for linked rotations and listen for the lock-in click; aligning all activates the Abyss Cresset & Artifact.",
+                "Statuen-/Ruinen-Loesung: Drehe alle Statuen nach innen zum mittleren Podest. Achte auf gekoppelte Drehungen und das Einrast-Klicken fuer das Abyss-Artefakt.",
+                "雕像/遗迹解法：将所有雕像旋转至朝向中央石台。注意联动旋转并留意锁定音效，全部对齐即可激活深渊火盆与神器。");
+            break;
+        case PuzzleGuideCategory::BrazierElemental:
+            base = pick_lang_str(lang,
+                "Brazier / Elemental Solution: Ignite unlit braziers using nearby fire sources or Flame/elemental skills. Check nearby wall murals or glowing floor runes for the required lighting order.",
+                "Feuerschalen-/Elementar-Loesung: Entzuende unbeleuchtete Schalen mit Feuerquellen oder Flammen-Skills. Wandbilder oder leuchtende Bodenrunen zeigen die Reihenfolge.",
+                "火盆/元素解法：使用附近火源或火焰/元素技能点燃未点亮的火盆。查看附近壁画或发光符文确认点燃顺序。");
+            break;
+        case PuzzleGuideCategory::ChestMechanism:
+        default:
+            base = pick_lang_str(lang,
+                "Chest / Mechanism Solution: Use Blinding Flash to reveal hidden light trails or switches, and Axiom Force (TAB/L3) on glowing blocks/mechanisms. Check elevation delta if above or below ground.",
+                "Truhen-/Mechanismus-Loesung: Nutze Blendblitz fuer verborgene Lichtspuren/Schalter und Axiom-Kraft (TAB/L3) fuer leuchtende Bloecke. Hoehendifferenz beachten.",
+                "宝箱/机关解法：使用闪光技能显现隐藏光路或开关，对发光方块使用原力（TAB/L3）。注意上下层高度差。");
+            break;
+    }
+    if (!game_desc.empty() && game_desc.size() <= 96u) {
+        base += "  |  ";
+        base.append(game_desc.data(), game_desc.size());
+    }
+    return base;
+}
+
+std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
+    const QuestWorldSnapshot& snap,
+    WorldRegion region_filter,
+    PuzzleGuideCategory cat_filter,
+    bool show_completed,
+    UiLanguage lang) {
+    std::vector<PuzzleGuideEntry> out;
+    out.reserve(128);
+
+    // 1. Add Abyss / Sky Island Nexus & Spires from snap.teleporters.
+    for (const auto& tp : snap.teleporters) {
+        if (!show_completed && tp.is_unlocked) continue;
+        const bool is_abyss = (tp.region == WorldRegion::Abyss || tp.kind == TeleporterKind::SkyIsland || tp.y > 1200.0f);
+        if (!is_abyss && region_filter != WorldRegion::Abyss) continue;
+        if (region_filter != WorldRegion::All && tp.region != region_filter) continue;
+        const auto cat = PuzzleGuideCategory::AbyssUnlock;
+        if (cat_filter != PuzzleGuideCategory::All && cat_filter != cat) continue;
+        PuzzleGuideEntry e{};
+        e.category = cat;
+        e.unique_id = tp.knowledge_key;
+        e.region = tp.region;
+        e.title = tp.title;
+        e.badge = tp.is_unlocked
+            ? pick_lang_str(lang, "DONE", "OK", "完成")
+            : pick_lang_str(lang, "ABYSS", "ABYSS", "深渊");
+        e.is_completed = tp.is_unlocked;
+        e.is_sky_layer = is_abyss;
+        e.has_coord = is_coord_nonzero(tp.x, tp.y, tp.z);
+        e.x = tp.x;
+        e.y = tp.y;
+        e.z = tp.z;
+        e.distance_m = tp.distance_m;
+        e.compass_dir = tp.compass_dir;
+        e.solution_text = build_puzzle_solution_hint(cat, tp.near_landmark, is_abyss, lang);
+        out.push_back(std::move(e));
+    }
+
+    // 2. Add World Puzzles, Chests, Ruins, and Abyss POIs from snap.completion_pois.
+    for (const auto& p : snap.completion_pois) {
+        if (!show_completed && p.is_completed) continue;
+        if (region_filter != WorldRegion::All && p.region != region_filter) continue;
+        const bool is_sky = (p.region == WorldRegion::Abyss || (p.has_coord && p.y > 1200.0f));
+        const bool is_puzzle = (p.kind == CompletionPoiKind::WorldPuzzleChest) || is_sky;
+        if (!is_puzzle) continue;
+        const auto cat = classify_puzzle_guide_category(p.internal_name, p.title, p.subtitle, is_sky);
+        if (cat_filter != PuzzleGuideCategory::All && cat_filter != cat) continue;
+        PuzzleGuideEntry e{};
+        e.category = cat;
+        e.unique_id = p.unique_id;
+        e.region = p.region;
+        e.title = p.title;
+        if (p.is_completed) {
+            e.badge = pick_lang_str(lang, "DONE", "OK", "完成");
+        } else if (cat == PuzzleGuideCategory::AbyssUnlock) {
+            e.badge = pick_lang_str(lang, "ABYSS", "ABYSS", "深渊");
+        } else if (cat == PuzzleGuideCategory::StatueRuin) {
+            e.badge = pick_lang_str(lang, "STATUE", "STATUE", "雕像");
+        } else if (cat == PuzzleGuideCategory::BrazierElemental) {
+            e.badge = pick_lang_str(lang, "BRAZIER", "FEUER", "火盆");
+        } else {
+            e.badge = pick_lang_str(lang, "PUZZLE", "RAETSEL", "谜题");
+        }
+        e.is_completed = p.is_completed;
+        e.is_sky_layer = is_sky;
+        e.has_coord = p.has_coord;
+        e.x = p.x;
+        e.y = p.y;
+        e.z = p.z;
+        e.distance_m = p.distance_m;
+        e.compass_dir = p.compass_dir;
+        e.solution_text = build_puzzle_solution_hint(cat, p.description, is_sky, lang);
+        out.push_back(std::move(e));
+    }
+
+    std::sort(out.begin(), out.end(), [](const PuzzleGuideEntry& a, const PuzzleGuideEntry& b) {
+        if (a.is_completed != b.is_completed) return !a.is_completed;
+        const bool ha = a.has_coord && std::isfinite(a.distance_m) && a.distance_m >= 0.0f;
+        const bool hb = b.has_coord && std::isfinite(b.distance_m) && b.distance_m >= 0.0f;
+        if (ha != hb) return ha;
+        if (ha && hb) {
+            const int da = static_cast<int>(std::floor(a.distance_m));
+            const int db = static_cast<int>(std::floor(b.distance_m));
+            if (da != db) return da < db;
+        }
+        return a.title < b.title;
     });
     return out;
 }

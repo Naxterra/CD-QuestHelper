@@ -70,6 +70,12 @@ private:
         uint32_t key2 = 0;
     };
 
+    struct ScrollbarState {
+        RECT track_rc{};
+        int max_scroll = 0;
+        int id = -1;
+    };
+
     static DWORD WINAPI ui_thread_proc(LPVOID param);
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -80,6 +86,7 @@ private:
     void handle_keydown(HWND hwnd, WPARAM vk, LPARAM lp);
     void handle_char(HWND hwnd, wchar_t ch);
     void handle_mouse_wheel(HWND hwnd, int x, int y, int delta);
+    void apply_scrollbar_y(HWND hwnd, int scroll_id, int logical_y);
     void set_search_focused(bool focused) noexcept;
     void cancel_hotkey_capture(HWND hwnd);
     void finish_hotkey_capture(HWND hwnd, uint32_t new_vk);
@@ -119,7 +126,7 @@ private:
     std::string nearby_query_utf8_;
 
     // UI-thread-only state
-    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = 100% Dashboard, 6 = Vendors, 7 = Settings
+    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Completion, 6 = Puzzles & Abyss, 7 = Vendors, 8 = Settings
     QuestCategory category_filter_ = QuestCategory::All;
     QuestSortMode quest_sort_mode_ = QuestSortMode::Distance;
     const QuestWorldSnapshot* cached_filter_snap_ptr_ = nullptr;
@@ -149,15 +156,26 @@ private:
     int teleporter_scroll_ = 0;
     std::vector<size_t> filtered_teleporter_indices_;
     WorldRegion dash_region_filter_ = WorldRegion::All;
+    int dash_sub_mode_ = 0; // 0 = Next Steps & Unlocks, 1 = All Categories
     CompletionPoiKind dash_poi_kind_filter_ = CompletionPoiKind::All;
     bool dash_show_completed_ = false;
     uint32_t dash_cleanup_mask_ = kCleanupMaskAll;
     std::string dash_search_utf8_;
     int dash_poi_scroll_ = 0;
     std::vector<size_t> filtered_poi_indices_;
+    std::vector<ProgressionGuideItem> cached_guide_items_;
+    WorldRegion puzzle_region_filter_ = WorldRegion::All;
+    PuzzleGuideCategory dash_puzzle_cat_ = PuzzleGuideCategory::All;
+    bool puzzle_show_completed_ = false;
+    std::string puzzle_search_utf8_;
+    int puzzle_scroll_ = 0;
+    std::vector<PuzzleGuideEntry> cached_puzzle_items_;
     WorldRegion vendor_region_filter_ = WorldRegion::All;
+    VendorItemCategory vendor_category_filter_ = VendorItemCategory::All;
     bool vendor_buyable_only_ = true;
     std::string vendor_search_utf8_;
+    uint32_t selected_vendor_npc_ = 0xFFFFFFFFu;
+    int vendor_dir_scroll_ = 0;
     int vendor_scroll_ = 0;
     std::vector<size_t> filtered_vendor_indices_;
     bool search_focused_ = false;
@@ -168,10 +186,12 @@ private:
     int nearby_scroll_ = 0;
     int capturing_hotkey_idx_ = -1;
     bool dragging_window_ = false;
+    int dragging_scrollbar_id_ = -1;
     bool has_custom_position_ = false;
     POINT drag_offset_{};
     std::vector<size_t> filtered_indices_;
     std::vector<HitRect> hit_rects_;
+    std::vector<ScrollbarState> scrollbars_;
     HFONT font_title_ = nullptr;
     HFONT font_section_ = nullptr;
     HFONT font_body_ = nullptr;

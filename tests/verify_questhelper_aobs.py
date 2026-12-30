@@ -176,8 +176,15 @@ def run_all(exe_path: str) -> int:
             code, cva,
             "48 8B 8E F0 05 00 00 66 44 89 ?? D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 F0 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??"
         )
+        assert_in_code(rip_rel(code, cva, o_wm_tt + 0x1D, 1, 5), "fn_ui_control_show")
         assert_in_code(rip_rel(code, cva, o_wm_tt + 0x2C, 1, 5), "fn_wm_position_show_tooltip")
         assert_in_code(rip_rel(code, cva, o_wm_tt + 0x36, 1, 5), "fn_wm_set_tooltip_mode")
+
+        o_wm_hide = find_unique(
+            code, cva,
+            "41 C6 86 5C 0B 00 00 0A 49 8B CE E8 ?? ?? ?? ??"
+        )
+        assert_in_code(rip_rel(code, cva, o_wm_hide + 0x0B, 1, 5), "fn_wm_hide_all_tooltips")
 
         o_rich = find_unique(
             code, cva,

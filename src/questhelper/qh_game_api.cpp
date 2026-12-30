@@ -172,8 +172,10 @@ using FnUpdateLevelGimmickMapIcon = void(__fastcall*)(
     uint32_t param5,
     uint8_t is_visible);
 
+using FnUiControlShow = void(__fastcall*)(void* ui_control);
 using FnWorldMapPositionShowTooltip = void(__fastcall*)(void* world_map, void* tooltip_ctrl);
 using FnWorldMapSetTooltipMode = void(__fastcall*)(void* world_map, uint8_t mode);
+using FnWorldMapHideAllTooltips = void(__fastcall*)(void* world_map);
 // Verified 7-parameter x64 ABI in UIGamePlayControlCharacterTooltip::slot[168] (0x011A9100..0x011A9119)
 // and fn_ui_set_rich_text prologue (0x00771C40): arg4=r9b, arg5=[rsp+0x20] reserved, arg6=[rsp+0x28] u8, arg7=[rsp+0x30] float.
 using FnUiSetRichText = uint8_t(__fastcall*)(
@@ -361,6 +363,7 @@ uint32_t g_last_hovered_mirrored_uid = 0u;
 bool g_custom_tooltip_active = false;
 bool g_world_map_was_open = false;
 uint64_t g_last_tooltip_refresh_ms = 0;
+uint8_t g_custom_tooltip_text_reapply = 0;
 uint64_t g_last_mirror_pos_sync_ms = 0;
 uint64_t g_last_mirror_reconcile_ms = 0;
 uint64_t g_last_tp_reconcile_ms = 0;
@@ -3079,7 +3082,7 @@ bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& o
 }
 
 bool seh_show_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* world_map,
-    const char* title_utf8, const char* desc_utf8, void* anchor_icon_override = nullptr) noexcept {
+    const char* title_utf8, const char* desc_utf8, bool text_only_refresh = false) noexcept {
     if (!world_map || !title_utf8 || !desc_utf8 || !syms.can_show_world_map_tooltips() || !has_valid_engine_tls()) {
         return false;
     }
@@ -3100,6 +3103,20 @@ bool seh_show_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* w
         *reinterpret_cast<uint16_t*>(tt + kCharTooltipOffsetGimmickId) = 0xFFFFu;
         tt[kCharTooltipOffsetExtraFlag] = 0u;
 
+        if (!text_only_refresh) {
+            // Transition CharacterTooltip into its visible state and position it ONCE on hover enter,
+            // matching Pearl Abyss's exact call sequence at 0x14101072F -> 0x14101073E -> 0x141010748.
+            if (syms.fn_ui_control_show) {
+                auto fn_show = reinterpret_cast<FnUiControlShow>(syms.fn_ui_control_show);
+                fn_show(tt);
+            }
+            auto fn_pos_show = reinterpret_cast<FnWorldMapPositionShowTooltip>(syms.fn_wm_position_show_tooltip);
+            auto fn_set_mode = reinterpret_cast<FnWorldMapSetTooltipMode>(syms.fn_wm_set_tooltip_mode);
+            fn_pos_show(world_map, tt);
+            fn_set_mode(world_map, kWorldMapTooltipModeChar);
+        }
+
+        // Write title/description AFTER fn_ui_control_show so UIControl::open never wipes our custom text.
         UiRichTextParserCfg parser_cfg{};
         auto fn_set_text = reinterpret_cast<FnUiSetRichText>(syms.fn_ui_set_rich_text);
         fn_set_text(&parser_cfg, title_utf8, title_elem, 0u, 0u, 0u, 0.0f);
@@ -3110,22 +3127,6 @@ bool seh_show_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* w
             auto fn_remove_cls = reinterpret_cast<FnUiRemoveClass>(syms.fn_ui_remove_class);
             fn_remove_cls(desc_style, syms.g_ui_hide_class_hash);
         }
-
-        // If WorldMap+0x5D0 (hovered) was null because WorldMap's native hit-test skipped the texture,
-        // temporarily anchor WorldMap+0x5D0 to the matched icon so fn_wm_position_show_tooltip positions it accurately.
-        void** hov_slot = reinterpret_cast<void**>(wm + kWorldMapOffsetHoveredIcon);
-        void* saved_hov = *hov_slot;
-        const bool swap_anchor = (anchor_icon_override != nullptr && saved_hov == nullptr);
-        if (swap_anchor) {
-            *hov_slot = anchor_icon_override;
-        }
-        auto fn_pos_show = reinterpret_cast<FnWorldMapPositionShowTooltip>(syms.fn_wm_position_show_tooltip);
-        auto fn_set_mode = reinterpret_cast<FnWorldMapSetTooltipMode>(syms.fn_wm_set_tooltip_mode);
-        fn_pos_show(world_map, tt);
-        fn_set_mode(world_map, kWorldMapTooltipModeChar);
-        if (swap_anchor) {
-            *hov_slot = saved_hov;
-        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -3133,12 +3134,20 @@ bool seh_show_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* w
 }
 
 void seh_hide_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* world_map) noexcept {
-    if (!world_map || !syms.fn_wm_set_tooltip_mode || !has_valid_engine_tls()) {
+    if (!world_map || !has_valid_engine_tls()) {
         return;
     }
     __try {
-        auto fn_set_mode = reinterpret_cast<FnWorldMapSetTooltipMode>(syms.fn_wm_set_tooltip_mode);
-        fn_set_mode(world_map, kWorldMapTooltipModeNone);
+        // Call fn_wm_set_tooltip_mode(0x0A) BEFORE hide_all so the engine sees the previous mode (4)
+        // and closes CharacterTooltip (WorldMap+0x5F0) cleanly without leaving a blank '?' panel.
+        if (syms.fn_wm_set_tooltip_mode) {
+            auto fn_set_mode = reinterpret_cast<FnWorldMapSetTooltipMode>(syms.fn_wm_set_tooltip_mode);
+            fn_set_mode(world_map, kWorldMapTooltipModeCleared);
+        }
+        if (syms.fn_wm_hide_all_tooltips) {
+            auto fn_hide_all = reinterpret_cast<FnWorldMapHideAllTooltips>(syms.fn_wm_hide_all_tooltips);
+            fn_hide_all(world_map);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -4356,57 +4365,11 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         }
     }
 
-    // 6. Show native hover tooltips for mod-placed Quest icons, undiscovered merchant icons, mirrored Minimap icons, and puzzle gimmicks.
-    // If WorldMap's native hit-test skipped a mod-placed Quest icon (e.g. MapSignExclamation 0x014C excluded by WorldMapConstInfo),
-    // fall back to WorldMap's verified cursor world coordinates (+0xAF0/+0xAF4) and zoom scale (+0xB00).
+    // 6. Show native hover tooltips strictly when WorldMap's own native hit-test (WorldMap+0x5D0) has a hovered icon.
+    // Never fabricate tooltips on empty ground when hovered is null.
     if (!hovered) {
-        if (!g_drawn_quest_map_markers.empty() &&
-            std::isfinite(hov_cursor_wx) && std::isfinite(hov_cursor_wz) &&
-            (hov_cursor_wx != 0.0f || hov_cursor_wz != 0.0f)) {
-            const float z_scale = (std::isfinite(hov_zoom_scale) && hov_zoom_scale > 0.001f) ? hov_zoom_scale : 1.0f;
-            const float hit_r = std::clamp(38.0f * z_scale, 35.0f, 600.0f);
-            const DrawnQuestMapMarker* best_q = nullptr;
-            float best_d = hit_r;
-            for (const auto& kv : g_drawn_quest_map_markers) {
-                const float d = horizontal_distance(hov_cursor_wx, hov_cursor_wz, kv.second.x, kv.second.z);
-                if (d < best_d) {
-                    best_d = d;
-                    best_q = &kv.second;
-                }
-            }
-            if (best_q) {
-                void* q_icon = wm.find_fn
-                    ? seh_call_find_map_icon(wm.find_fn, wm.obj, best_q->texture_id, &best_q->key, best_q->uid)
-                    : nullptr;
-                const bool same_q =
-                    (g_last_hovered_mirrored_icon == q_icon) &&
-                    (best_q->texture_id == g_last_hovered_mirrored_tex) &&
-                    ui_map_keys_equal(best_q->key, g_last_hovered_mirrored_key) &&
-                    (best_q->uid == g_last_hovered_mirrored_uid) &&
-                    g_custom_tooltip_active;
-                if (!same_q ||
-                    (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
-                    const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
-                    RawPlayerState ps{};
-                    const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
-                    const std::string desc = build_quest_map_tooltip_description(
-                        best_q->status, best_q->category, lang,
-                        have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
-                        best_q->x, best_q->y, best_q->z);
-                    if (seh_show_world_map_custom_tooltip(
-                            g_server_syms, wm.obj, best_q->title.c_str(), desc.c_str(), q_icon)) {
-                        g_last_hovered_mirrored_icon = q_icon;
-                        g_last_hovered_mirrored_tex = best_q->texture_id;
-                        g_last_hovered_mirrored_key = best_q->key;
-                        g_last_hovered_mirrored_uid = best_q->uid;
-                        g_custom_tooltip_active = true;
-                        g_last_tooltip_refresh_ms = now_ms;
-                    }
-                }
-                return;
-            }
-        }
         if (g_custom_tooltip_active) {
+            g_custom_tooltip_text_reapply = 0;
             clear_ui_tooltip_cache_on_ui_thread();
             seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
         }
@@ -4422,8 +4385,9 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 (hov_tex == g_last_hovered_mirrored_tex) &&
                 ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
                 (hov_uid == g_last_hovered_mirrored_uid);
-            if (!same_hovered_icon ||
-                (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
+            const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+            const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+            if (need_open || need_text_reapply) {
                 const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
                 RawPlayerState ps{};
                 const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
@@ -4431,13 +4395,15 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                     qit->second.status, qit->second.category, lang,
                     have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
                     qit->second.x, qit->second.y, qit->second.z);
-                if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, qit->second.title.c_str(), desc.c_str())) {
+                if (seh_show_world_map_custom_tooltip(
+                        g_server_syms, wm.obj, qit->second.title.c_str(), desc.c_str(), !need_open)) {
                     g_last_hovered_mirrored_icon = hovered;
                     g_last_hovered_mirrored_tex = hov_tex;
                     g_last_hovered_mirrored_key = hov_key;
                     g_last_hovered_mirrored_uid = hov_uid;
                     g_custom_tooltip_active = true;
                     g_last_tooltip_refresh_ms = now_ms;
+                    g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
                 }
             }
             return;
@@ -4551,15 +4517,17 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                     (hov_tex == g_last_hovered_mirrored_tex) &&
                     ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
                     (hov_uid == g_last_hovered_mirrored_uid);
-                if (!same_hovered_icon ||
-                    (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
-                    if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str())) {
+                const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+                const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+                if (need_open || need_text_reapply) {
+                    if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str(), !need_open)) {
                         g_last_hovered_mirrored_icon = hovered;
                         g_last_hovered_mirrored_tex = hov_tex;
                         g_last_hovered_mirrored_key = hov_key;
                         g_last_hovered_mirrored_uid = hov_uid;
                         g_custom_tooltip_active = true;
                         g_last_tooltip_refresh_ms = now_ms;
+                        g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
                     }
                 }
             }
@@ -4601,21 +4569,23 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
         (hov_uid == g_last_hovered_mirrored_uid);
 
-    if (!same_hovered_icon ||
-        (now_ms >= g_last_tooltip_refresh_ms && (now_ms - g_last_tooltip_refresh_ms) >= 250u)) {
+    const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+    const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+    if (need_open || need_text_reapply) {
         const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
         std::string title;
         std::string desc;
         resolve_mirrored_icon_tooltip(
             g_server_syms, hov_tex, matched_uid, hov_key.lg_idx,
             hov_pos[0], hov_pos[1], hov_pos[2], lang, title, desc);
-        if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str())) {
+        if (seh_show_world_map_custom_tooltip(g_server_syms, wm.obj, title.c_str(), desc.c_str(), !need_open)) {
             g_last_hovered_mirrored_icon = hovered;
             g_last_hovered_mirrored_tex = hov_tex;
             g_last_hovered_mirrored_key = hov_key;
             g_last_hovered_mirrored_uid = hov_uid;
             g_custom_tooltip_active = true;
             g_last_tooltip_refresh_ms = now_ms;
+            g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
         }
     }
 }
@@ -6720,8 +6690,16 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
     if (find_unique_pat("wm_char_tooltip_show",
             "48 8B 8E F0 05 00 00 66 44 89 ?? D0 00 00 00 C6 81 10 01 00 00 00 66 89 99 D2 00 00 00 E8 ?? ?? ?? ?? 48 8B 96 F0 05 00 00 48 8B CE E8 ?? ?? ?? ?? B2 04 48 8B CE E8 ?? ?? ?? ??",
             off)) {
+        resolve_call("fn_ui_control_show", off + 0x1D, syms_.fn_ui_control_show);
         resolve_call("fn_wm_position_show_tooltip", off + 0x2C, syms_.fn_wm_position_show_tooltip);
         resolve_call("fn_wm_set_tooltip_mode", off + 0x36, syms_.fn_wm_set_tooltip_mode);
+    }
+
+    // 25b. WorldMap hide-all-tooltips helper (0x14100842C: mov byte [r14+0xB5C], 0x0A; call fn_wm_hide_all_tooltips)
+    if (find_unique_pat("wm_hide_all_tooltips",
+            "41 C6 86 5C 0B 00 00 0A 49 8B CE E8 ?? ?? ?? ??",
+            off)) {
+        resolve_call("fn_wm_hide_all_tooltips", off + 0x0B, syms_.fn_wm_hide_all_tooltips);
     }
 
     // 26. UI rich text setter used by UIGamePlayControlCharacterTooltip (0x011A9106)
@@ -8121,6 +8099,9 @@ void QuestGameBridge::build_completion_poi_cache_once() {
         e.internal_name = kname;
         e.title = title;
         e.subtitle = !g_loc.empty() ? g_loc : format_friendly_gimmick_name(g_int);
+        if (ldesc) {
+            e.description = read_loc_str(l10n, ldesc);
+        }
         e.region = classify_region_from_identifier(kname);
         if (e.region == WorldRegion::All && !g_int.empty()) {
             e.region = classify_region_from_identifier(g_int);

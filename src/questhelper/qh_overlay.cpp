@@ -24,13 +24,14 @@ constexpr UINT kMsgRepaint = WM_APP + 202;
 constexpr UINT_PTR kTimerRefreshId = 77;
 constexpr uint64_t kPostCaptureCooldownMs = 250;
 
-// Dark-mode palette matching Nax-AutoLoot
+// Unified semantic dark-mode palette:
+// Blue = selected/active UI & Pin actions, Green = ON/Active/Done, Gold = highlights/distances, Red = destructive (Clear Pin / Stop Route) only.
 constexpr COLORREF kColBg = RGB(18, 20, 26);
 constexpr COLORREF kColPanel = RGB(24, 27, 35);
 constexpr COLORREF kColCard = RGB(31, 35, 45);
-constexpr COLORREF kColCardSel = RGB(48, 34, 38);
+constexpr COLORREF kColCardSel = RGB(34, 44, 60);
 constexpr COLORREF kColBorder = RGB(52, 58, 74);
-constexpr COLORREF kColBorderAcc = RGB(196, 62, 62);
+constexpr COLORREF kColBorderAcc = RGB(92, 162, 232);
 constexpr COLORREF kColAccent = RGB(204, 58, 58);
 constexpr COLORREF kColGold = RGB(230, 184, 92);
 constexpr COLORREF kColGreen = RGB(84, 198, 128);
@@ -39,7 +40,10 @@ constexpr COLORREF kColText = RGB(235, 238, 245);
 constexpr COLORREF kColMuted = RGB(152, 160, 178);
 constexpr COLORREF kColDim = RGB(112, 120, 138);
 constexpr COLORREF kColBtn = RGB(42, 47, 60);
-constexpr COLORREF kColBtnAccent = RGB(164, 46, 46);
+constexpr COLORREF kColBtnAccent = RGB(44, 98, 164);
+constexpr COLORREF kColBtnDanger = RGB(164, 48, 48);
+constexpr COLORREF kColToggleOnBg = RGB(28, 54, 42);
+constexpr COLORREF kColToggleOnBd = RGB(74, 178, 118);
 constexpr COLORREF kColInputBg = RGB(15, 17, 22);
 
 enum HitKind : int {
@@ -86,6 +90,16 @@ enum HitKind : int {
     kHitVendorRegion = 41,
     kHitVendorToggleBuyable = 42,
     kHitVendorPin = 43,
+    kHitDashMode = 44,
+    kHitDashPinGuide = 45,
+    kHitVendorSelectNpc = 46,
+    kHitVendorCategory = 47,
+    kHitVendorPinNpc = 48,
+    kHitDashPuzzleCat = 49,
+    kHitDashPinPuzzle = 50,
+    kHitPuzzleRegion = 51,
+    kHitPuzzleToggleCompleted = 52,
+    kHitScrollbar = 53,
 };
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -903,6 +917,12 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             const POINT pt = client_to_logical(raw_x, raw_y);
             for (auto it = hit_rects_.rbegin(); it != hit_rects_.rend(); ++it) {
                 if (PtInRect(&it->rc, pt)) {
+                    if (it->kind == kHitScrollbar) {
+                        dragging_scrollbar_id_ = it->arg1;
+                        SetCapture(hwnd);
+                        apply_scrollbar_y(hwnd, it->arg1, pt.y);
+                        return 0;
+                    }
                     handle_click(hwnd, pt.x, pt.y);
                     return 0;
                 }
@@ -929,6 +949,13 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_MOUSEMOVE: {
+            if (dragging_scrollbar_id_ >= 0) {
+                const int raw_x = static_cast<short>(LOWORD(lp));
+                const int raw_y = static_cast<short>(HIWORD(lp));
+                const POINT pt = client_to_logical(raw_x, raw_y);
+                apply_scrollbar_y(hwnd, dragging_scrollbar_id_, pt.y);
+                return 0;
+            }
             if (dragging_window_) {
                 POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
                 ClientToScreen(hwnd, &pt);
@@ -939,6 +966,13 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         }
         case WM_LBUTTONUP:
+            if (dragging_scrollbar_id_ >= 0) {
+                dragging_scrollbar_id_ = -1;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             if (dragging_window_) {
                 dragging_window_ = false;
                 if (GetCapture() == hwnd) {
@@ -948,6 +982,7 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         case WM_CAPTURECHANGED:
             dragging_window_ = false;
+            dragging_scrollbar_id_ = -1;
             if (capturing_hotkey_idx_ >= 0) {
                 capturing_hotkey_idx_ = -1;
                 capture_cooldown_until_ms_.store(GetTickCount64() + kPostCaptureCooldownMs, std::memory_order_release);
@@ -957,8 +992,9 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         case WM_CANCELMODE:
         case WM_KILLFOCUS:
-            if (dragging_window_) {
+            if (dragging_window_ || dragging_scrollbar_id_ >= 0) {
                 dragging_window_ = false;
+                dragging_scrollbar_id_ = -1;
                 if (GetCapture() == hwnd) {
                     ReleaseCapture();
                 }
@@ -1044,9 +1080,42 @@ void QuestOverlay::handle_mouse_wheel(HWND hwnd, int x, int /*y*/, int delta) {
     } else if (active_tab_ == 5) {
         dash_poi_scroll_ = std::max(0, dash_poi_scroll_ + step * 3);
     } else if (active_tab_ == 6) {
-        vendor_scroll_ = std::max(0, vendor_scroll_ + step * 3);
+        puzzle_scroll_ = std::max(0, puzzle_scroll_ + step * 3);
+    } else if (active_tab_ == 7) {
+        if (vendor_search_utf8_.empty() && x < 395) {
+            vendor_dir_scroll_ = std::max(0, vendor_dir_scroll_ + step * 3);
+        } else {
+            vendor_scroll_ = std::max(0, vendor_scroll_ + step * 3);
+        }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void QuestOverlay::apply_scrollbar_y(HWND hwnd, int scroll_id, int logical_y) {
+    for (const auto& sb : scrollbars_) {
+        if (sb.id != scroll_id || sb.max_scroll <= 0) {
+            continue;
+        }
+        const int span = std::max<int>(1, static_cast<int>(sb.track_rc.bottom - sb.track_rc.top));
+        const float ratio = std::clamp(
+            static_cast<float>(logical_y - sb.track_rc.top) / static_cast<float>(span), 0.0f, 1.0f);
+        const int val = std::clamp(static_cast<int>(std::lround(ratio * static_cast<float>(sb.max_scroll))), 0, sb.max_scroll);
+        switch (scroll_id) {
+            case 0: list_scroll_ = val; break;
+            case 1: detail_scroll_ = val; break;
+            case 2: memory_scroll_ = val; break;
+            case 3: bounty_scroll_ = val; break;
+            case 4: teleporter_scroll_ = val; break;
+            case 5: nearby_scroll_ = val; break;
+            case 6: dash_poi_scroll_ = val; break;
+            case 7: puzzle_scroll_ = val; break;
+            case 8: vendor_dir_scroll_ = val; break;
+            case 9: vendor_scroll_ = val; break;
+            default: break;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
 }
 
 void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
@@ -1089,7 +1158,8 @@ void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
             (active_tab_ == 3) ? teleporter_search_utf8_ :
             (active_tab_ == 4) ? nearby_search_utf8_ :
             (active_tab_ == 5) ? dash_search_utf8_ :
-            (active_tab_ == 6) ? vendor_search_utf8_ : quest_search_utf8_;
+            (active_tab_ == 6) ? puzzle_search_utf8_ :
+            (active_tab_ == 7) ? vendor_search_utf8_ : quest_search_utf8_;
         if (vk == VK_BACK && !target_str.empty()) {
             // Trim trailing UTF-8 codepoint.
             while (!target_str.empty() && (static_cast<unsigned char>(target_str.back()) & 0xC0) == 0x80) {
@@ -1111,6 +1181,8 @@ void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
             } else if (active_tab_ == 5) {
                 dash_poi_scroll_ = 0;
             } else if (active_tab_ == 6) {
+                puzzle_scroll_ = 0;
+            } else if (active_tab_ == 7) {
                 vendor_scroll_ = 0;
             } else {
                 list_scroll_ = 0;
@@ -1138,7 +1210,8 @@ void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
         (active_tab_ == 3) ? teleporter_search_utf8_ :
         (active_tab_ == 4) ? nearby_search_utf8_ :
         (active_tab_ == 5) ? dash_search_utf8_ :
-        (active_tab_ == 6) ? vendor_search_utf8_ : quest_search_utf8_;
+        (active_tab_ == 6) ? puzzle_search_utf8_ :
+        (active_tab_ == 7) ? vendor_search_utf8_ : quest_search_utf8_;
     if (target_str.size() >= 96) {
         return;
     }
@@ -1160,6 +1233,8 @@ void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
         } else if (active_tab_ == 5) {
             dash_poi_scroll_ = 0;
         } else if (active_tab_ == 6) {
+            puzzle_scroll_ = 0;
+        } else if (active_tab_ == 7) {
             vendor_scroll_ = 0;
         } else {
             list_scroll_ = 0;
@@ -1215,7 +1290,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
             }
             case kHitTab:
                 active_tab_ = it->arg1;
-                if (active_tab_ >= 1 && active_tab_ <= 6) {
+                if (active_tab_ >= 1 && active_tab_ <= 7) {
                     refresh_requested_.store(true, std::memory_order_release);
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -1250,6 +1325,9 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     dash_search_utf8_.clear();
                     dash_poi_scroll_ = 0;
                 } else if (active_tab_ == 6) {
+                    puzzle_search_utf8_.clear();
+                    puzzle_scroll_ = 0;
+                } else if (active_tab_ == 7) {
                     vendor_search_utf8_.clear();
                     vendor_scroll_ = 0;
                 } else {
@@ -1608,6 +1686,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 const uint32_t next = dash_cleanup_mask_ ^ bit;
                 if (next != 0u) {
                     dash_cleanup_mask_ = next;
+                    dash_poi_scroll_ = 0;
                     if (snap_copy.cleanup_route.active) {
                         CleanupRouteCommand ccmd{};
                         ccmd.type = CleanupRouteCommand::Type::UpdateFilter;
@@ -1648,14 +1727,107 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
             }
             case kHitVendorRegion:
                 vendor_region_filter_ = static_cast<WorldRegion>(it->arg1);
+                vendor_dir_scroll_ = 0;
                 vendor_scroll_ = 0;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             case kHitVendorToggleBuyable:
                 vendor_buyable_only_ = !vendor_buyable_only_;
+                vendor_dir_scroll_ = 0;
                 vendor_scroll_ = 0;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
+            case kHitVendorSelectNpc:
+                selected_vendor_npc_ = it->key1;
+                vendor_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitVendorCategory:
+                vendor_category_filter_ = static_cast<VendorItemCategory>(it->arg1);
+                vendor_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitVendorPinNpc: {
+                for (const auto& v : snap_copy.vendor_offers) {
+                    if (v.npc_sched_idx == it->key1 && v.has_coord) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = v.x;
+                        cmd.y = v.y;
+                        cmd.z = v.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = v.merchant_name;
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                        break;
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitDashMode:
+                dash_sub_mode_ = std::clamp(it->arg1, 0, 1);
+                dash_poi_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitDashPuzzleCat:
+                dash_puzzle_cat_ = static_cast<PuzzleGuideCategory>(it->arg1);
+                puzzle_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPuzzleRegion:
+                puzzle_region_filter_ = static_cast<WorldRegion>(it->arg1);
+                puzzle_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPuzzleToggleCompleted:
+                puzzle_show_completed_ = !puzzle_show_completed_;
+                puzzle_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitDashPinPuzzle: {
+                const size_t pidx = static_cast<size_t>(it->arg1);
+                if (pidx < cached_puzzle_items_.size() && cached_puzzle_items_[pidx].has_coord) {
+                    const auto& p = cached_puzzle_items_[pidx];
+                    PinCommand cmd{};
+                    cmd.type = PinCommand::Type::SetPin;
+                    cmd.x = p.x;
+                    cmd.y = p.y;
+                    cmd.z = p.z;
+                    cmd.icon_type = cfg_copy.pin_icon_type;
+                    cmd.color_index = cfg_copy.pin_color_index;
+                    cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                    cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                    cmd.label = p.title;
+                    queue_pin_command_from_ui(cmd);
+                    if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            case kHitDashPinGuide: {
+                const size_t gidx = static_cast<size_t>(it->arg1);
+                if (gidx < cached_guide_items_.size() && cached_guide_items_[gidx].has_coord) {
+                    const auto& g = cached_guide_items_[gidx];
+                    PinCommand cmd{};
+                    cmd.type = PinCommand::Type::SetPin;
+                    cmd.x = g.x;
+                    cmd.y = g.y;
+                    cmd.z = g.z;
+                    cmd.icon_type = cfg_copy.pin_icon_type;
+                    cmd.color_index = cfg_copy.pin_color_index;
+                    cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                    cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                    cmd.label = g.title;
+                    queue_pin_command_from_ui(cmd);
+                    if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
             case kHitVendorPin: {
                 for (const auto& v : snap_copy.vendor_offers) {
                     if (v.npc_sched_idx == it->key1 && v.item_idx == static_cast<uint16_t>(it->key2) && v.has_coord) {
@@ -1707,8 +1879,23 @@ void QuestOverlay::paint(HWND hwnd) {
     }
 
     hit_rects_.clear();
+    scrollbars_.clear();
+    struct PendingScrollbar {
+        RECT track_rc{};
+        int scroll_pos = 0;
+        int max_scroll = 0;
+        int visible_span = 1;
+        int scroll_id = -1;
+    };
+    std::vector<PendingScrollbar> pending_scrollbars;
     auto add_hit = [&](const RECT& rc, int kind, int arg1 = 0, uint32_t key1 = 0, uint32_t key2 = 0) {
         hit_rects_.push_back(HitRect{rc, kind, arg1, key1, key2});
+    };
+    auto draw_scrollbar = [&](RECT track_rc, int scroll_pos, int max_scroll, int visible_span, int scroll_id) {
+        if (max_scroll <= 0 || track_rc.bottom - track_rc.top < 28) {
+            return;
+        }
+        pending_scrollbars.push_back(PendingScrollbar{track_rc, scroll_pos, max_scroll, visible_span, scroll_id});
     };
 
     // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
@@ -1784,7 +1971,7 @@ void QuestOverlay::paint(HWND hwnd) {
 
     if (snap_copy.active_pin.has_mod_pin) {
         RECT rc_clr{kWinWidth - 294, 10, kWinWidth - 194, 36};
-        draw_round_box(hdc, rc_clr, kColBtnAccent, kColBorderAcc, 4);
+        draw_round_box(hdc, rc_clr, kColBtnDanger, RGB(204, 72, 72), 4);
         draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen", L"清除标记"), kColText, DT_CENTER);
         add_hit(rc_clr, kHitClearPin);
     }
@@ -1801,19 +1988,20 @@ void QuestOverlay::paint(HWND hwnd) {
         ? static_cast<uint32_t>(snap_copy.teleporters.size() - snap_copy.teleporter_unlocked_count)
         : 0u;
 
-    std::wstring tab_labels[8];
+    std::wstring tab_labels[9];
     tab_labels[0] = tr(L"Quests", L"Quests", L"任务");
     tab_labels[1] = tr(L"Memories", L"Erinner.", L"记忆") + (snap_copy.memory_fragments_ready ? (L" (" + std::to_wstring(mem_remaining) + L")") : L"");
     tab_labels[2] = tr(L"Bounties", L"Kopfgeld", L"悬赏") + (snap_copy.bounties_ready ? (L" (" + std::to_wstring(bty_remaining) + L")") : L"");
     tab_labels[3] = tr(L"Teleporters", L"Teleporter", L"传送点") + (snap_copy.teleporters_ready ? (L" (" + std::to_wstring(tp_remaining) + L")") : L"");
     tab_labels[4] = tr(L"Nearby", L"In Naehe", L"附近");
-    tab_labels[5] = snap_copy.cleanup_route.active ? tr(L"100% [AUTO]", L"100% [AUTO]", L"100% [自动]") : tr(L"100%", L"100%", L"100%进度");
-    tab_labels[6] = tr(L"Vendors", L"Haendler", L"商人");
-    tab_labels[7] = tr(L"Settings", L"Optionen", L"设置");
+    tab_labels[5] = snap_copy.cleanup_route.active ? tr(L"Completion*", L"Fortschr.*", L"完成度*") : tr(L"Completion", L"Fortschritt", L"完成度");
+    tab_labels[6] = tr(L"Puzzles & Abyss", L"Raetsel & Abyss", L"谜题与深渊");
+    tab_labels[7] = tr(L"Vendors", L"Haendler", L"商人");
+    tab_labels[8] = tr(L"Settings", L"Optionen", L"设置");
 
-    const int tab_widths[8] = {68, 110, 104, 118, 72, 92, 76, 76};
+    const int tab_widths[9] = {66, 110, 102, 116, 68, 98, 116, 74, 74};
     int tx = kPad;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         const int tw = tab_widths[i];
         RECT trc{tx, tab_y, tx + tw, tab_y + kTabHeight};
         const bool sel = (active_tab_ == i);
@@ -1824,10 +2012,10 @@ void QuestOverlay::paint(HWND hwnd) {
         tx += tw + 4;
     }
 
-    // Active Pin status strip on right side of tab bar
+    // Active Pin status strip in header bar so all 9 tabs fit cleanly without clipping
     if (snap_copy.active_pin.has_mod_pin) {
         std::wstring pin_str = tr(L"Pin: ", L"Pin: ", L"标记: ") + utf8_to_wide(snap_copy.active_pin.label);
-        draw_text_line(hdc, font_small_, RECT{tx + 4, tab_y, kWinWidth - kPad, tab_y + kTabHeight}, pin_str, kColGold, DT_RIGHT);
+        draw_text_line(hdc, font_small_, RECT{430, 8, kWinWidth - 302, kHeaderHeight}, pin_str, kColGold, DT_RIGHT);
     }
 
     const int body_y = tab_y + kTabHeight + 10;
@@ -1922,6 +2110,8 @@ void QuestOverlay::paint(HWND hwnd) {
         const int visible_rows = std::max(1, (list_h - 10) / item_h);
         const int max_scroll = std::max(0, static_cast<int>(filtered_indices_.size()) - visible_rows);
         list_scroll_ = std::clamp(list_scroll_, 0, max_scroll);
+        draw_scrollbar(RECT{list_panel.right - 9, list_panel.top + 4, list_panel.right - 2, list_panel.bottom - 4},
+            list_scroll_, max_scroll, visible_rows, 0);
 
         if (filtered_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_panel,
@@ -2109,6 +2299,8 @@ void QuestOverlay::paint(HWND hwnd) {
 
             SelectClipRgn(hdc, nullptr);
             DeleteObject(clip);
+            draw_scrollbar(RECT{det_panel.right - 9, det_panel.top + 4, det_panel.right - 2, det_panel.bottom - 4},
+                detail_scroll_, max_det_scroll, static_cast<int>(det_panel.bottom - det_panel.top), 1);
 
             // Bottom Action Bar
             const int act_y = det_panel.bottom + 8;
@@ -2218,6 +2410,8 @@ void QuestOverlay::paint(HWND hwnd) {
         const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
         const int max_sc = std::max<int>(0, static_cast<int>(filtered_memory_indices_.size()) - vis_rows);
         memory_scroll_ = std::clamp(memory_scroll_, 0, max_sc);
+        draw_scrollbar(RECT{list_rc.right - 9, list_rc.top + 4, list_rc.right - 2, list_rc.bottom - 4},
+            memory_scroll_, max_sc, vis_rows, 2);
 
         if (filtered_memory_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
@@ -2419,6 +2613,8 @@ void QuestOverlay::paint(HWND hwnd) {
         const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
         const int max_sc = std::max<int>(0, static_cast<int>(filtered_bounty_indices_.size()) - vis_rows);
         bounty_scroll_ = std::clamp(bounty_scroll_, 0, max_sc);
+        draw_scrollbar(RECT{list_rc.right - 9, list_rc.top + 4, list_rc.right - 2, list_rc.bottom - 4},
+            bounty_scroll_, max_sc, vis_rows, 3);
 
         if (filtered_bounty_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
@@ -2638,6 +2834,8 @@ void QuestOverlay::paint(HWND hwnd) {
         const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
         const int max_sc = std::max<int>(0, static_cast<int>(filtered_teleporter_indices_.size()) - vis_rows);
         teleporter_scroll_ = std::clamp(teleporter_scroll_, 0, max_sc);
+        draw_scrollbar(RECT{list_rc.right - 9, list_rc.top + 4, list_rc.right - 2, list_rc.bottom - 4},
+            teleporter_scroll_, max_sc, vis_rows, 4);
 
         if (filtered_teleporter_indices_.empty()) {
             draw_text_line(hdc, font_body_, list_rc,
@@ -2828,6 +3026,8 @@ void QuestOverlay::paint(HWND hwnd) {
         const int vis_rows = std::max<int>(1, static_cast<int>(list_rc.bottom - list_rc.top - 12) / row_h);
         const int max_sc = std::max<int>(0, static_cast<int>(snap_copy.nearby_matches.size()) - vis_rows);
         nearby_scroll_ = std::clamp(nearby_scroll_, 0, max_sc);
+        draw_scrollbar(RECT{list_rc.right - 9, list_rc.top + 4, list_rc.right - 2, list_rc.bottom - 4},
+            nearby_scroll_, max_sc, vis_rows, 5);
 
         if (snap_copy.nearby_matches.empty()) {
             const int mid_y = (list_rc.top + list_rc.bottom) / 2;
@@ -2898,7 +3098,7 @@ void QuestOverlay::paint(HWND hwnd) {
         // Left pane: Per-Region Completion Cards
         const auto summaries = compute_region_completion_summaries(snap_copy);
         draw_text_line(hdc, font_section_, RECT{left_rc.left + 12, left_rc.top + 8, left_rc.right - 12, left_rc.top + 28},
-            tr(L"Region 100% Completion", L"Regionen 100%-Fortschritt", L"区域 100% 完成度"), kColText);
+            tr(L"Region Completion", L"Regionen-Fortschritt", L"区域完成度"), kColText);
         int ry = left_rc.top + 32;
         const int card_h = 56;
         for (const auto& s : summaries) {
@@ -2948,7 +3148,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 hdr, cr.active ? kColGreen : kColText);
 
             RECT start_btn{right_top.right - 210, right_top.top + 8, right_top.right - 104, right_top.top + 32};
-            draw_round_box(hdc, start_btn, cr.active ? kColBtnAccent : kColGreen, kColBorder, 4);
+            draw_round_box(hdc, start_btn, cr.active ? kColBtnDanger : kColGreen, cr.active ? RGB(204, 72, 72) : kColBorder, 4);
             draw_text_line(hdc, font_bold_, start_btn,
                 cr.active ? tr(L"Stop Route", L"Stoppen", L"停止路线") : tr(L"Start Route", L"Starten", L"开始路线"),
                 cr.active ? kColText : RGB(14, 22, 18), DT_CENTER);
@@ -2960,7 +3160,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 cr.active ? kColText : kColDim, DT_CENTER);
             add_hit(skip_btn, kHitCleanupSkip, 0);
 
-            // Category mask toggles
+            // Category mask toggles (green = ON, muted dark = OFF)
             struct MaskPill { uint32_t bit; const wchar_t* en; const wchar_t* de; const wchar_t* zh; };
             const MaskPill mpills[5] = {
                 {kCleanupMaskQuests, L"Quests", L"Quests", L"任务"},
@@ -2974,8 +3174,9 @@ void QuestOverlay::paint(HWND hwnd) {
             for (const auto& mp : mpills) {
                 const bool on = (dash_cleanup_mask_ & mp.bit) != 0u;
                 RECT mrc{mx, my, mx + 98, my + 24};
-                draw_round_box(hdc, mrc, on ? kColCardSel : kColCard, on ? kColBorderAcc : kColBorder, 4);
-                draw_text_line(hdc, font_small_, mrc, tr(mp.en, mp.de, mp.zh), on ? kColText : kColMuted, DT_CENTER);
+                draw_round_box(hdc, mrc, on ? kColToggleOnBg : kColInputBg, on ? kColToggleOnBd : kColBorder, 4);
+                std::wstring lbl = (on ? L"\x2713 " : L"") + tr(mp.en, mp.de, mp.zh);
+                draw_text_line(hdc, font_small_, mrc, lbl, on ? kColGreen : kColDim, DT_CENTER);
                 add_hit(mrc, kHitCleanupToggleMask, static_cast<int>(mp.bit));
                 mx += 104;
             }
@@ -2999,108 +3200,347 @@ void QuestOverlay::paint(HWND hwnd) {
                        L"自动在罗盘上标记最近的未完成目标，并在实时完成或发现后自动切换下一个。"),
                     kColMuted);
             } else {
-                draw_text_line(hdc, font_body_, RECT{right_top.left + 12, right_top.top + 74, right_top.right - 12, right_top.top + 98},
-                    tr(L"Select a region on the left and categories above, then click Start Route.",
-                       L"Links eine Region und oben Kategorien waehlen, dann Starten klicken.",
-                       L"在左侧选择区域并在上方勾选类别，然后点击开始路线。"),
+                draw_text_line(hdc, font_body_, RECT{right_top.left + 12, right_top.top + 72, right_top.right - 12, right_top.top + 96},
+                    tr(L"Toggle categories above to filter the list below & Cleanup Route, then click Start Route.",
+                       L"Kategorien oben filtern die Liste unten & Route, dann Starten klicken.",
+                       L"上方开关实时筛选下方列表与自动路线，点击开始路线即可自动标记。"),
                     kColMuted);
-                std::wstring st = tr(L"Region: ", L"Region: ", L"区域: ") +
-                    utf8_to_wide(region_display_name(dash_region_filter_, cfg_copy.language));
-                draw_text_line(hdc, font_small_, RECT{right_top.left + 12, right_top.top + 102, right_top.right - 12, right_top.bottom - 8},
-                    st, kColBlue);
+                CleanupRouteTarget preview_t{};
+                uint32_t preview_rem = 0;
+                select_nearest_cleanup_target(snap_copy, dash_region_filter_, dash_cleanup_mask_, {}, preview_t, preview_rem);
+                char st_buf[160];
+                std::snprintf(st_buf, sizeof(st_buf), "%s: %s  |  Matching missing targets: %u",
+                    tr_u8("Region", "Region", "区域"),
+                    region_display_name(dash_region_filter_, cfg_copy.language),
+                    preview_rem);
+                draw_text_line(hdc, font_small_, RECT{right_top.left + 12, right_top.top + 100, right_top.right - 12, right_top.bottom - 8},
+                    utf8_to_wide(st_buf), kColBlue);
             }
         }
 
-        // Right bottom pane: Expanded 100% Categories (POIs, Knowledge/Books, Mounts, Factions, Puzzles)
+        // Right bottom pane: Next Steps & Unlocks (filtered by category pills above) | All Categories
         {
-            const CompletionPoiKind kinds[6] = {
-                CompletionPoiKind::All, CompletionPoiKind::LandmarkPoi, CompletionPoiKind::KnowledgeBook,
-                CompletionPoiKind::MountTaming, CompletionPoiKind::Faction, CompletionPoiKind::WorldPuzzleChest
-            };
-            int kx = right_bot.left + 10;
             const int ky = right_bot.top + 8;
-            for (int i = 0; i < 6; ++i) {
-                const bool sel = (dash_poi_kind_filter_ == kinds[i]);
-                const int kw = (i == 0) ? 44 : 70;
-                RECT krc{kx, ky, kx + kw, ky + 24};
-                draw_round_box(hdc, krc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
-                draw_text_line(hdc, font_small_, krc,
-                    utf8_to_wide(completion_poi_kind_display_name(kinds[i], cfg_copy.language)),
-                    sel ? kColText : kColMuted, DT_CENTER);
-                add_hit(krc, kHitDashPoiKind, static_cast<int>(kinds[i]));
-                kx += kw + 4;
-            }
-            RECT tog_rc{right_bot.right - 112, ky, right_bot.right - 10, ky + 24};
-            draw_round_box(hdc, tog_rc, dash_show_completed_ ? kColCardSel : kColCard, kColBorder, 4);
-            draw_text_line(hdc, font_small_, tog_rc,
-                dash_show_completed_ ? tr(L"Show Done: ON", L"Erledigt: AN", L"显示已完成") : tr(L"Missing Only", L"Nur Fehlende", L"仅显示未完成"),
-                dash_show_completed_ ? kColGreen : kColGold, DT_CENTER);
-            add_hit(tog_rc, kHitDashToggleCompleted, 0);
+            RECT mode_guide_rc{right_bot.left + 10, ky, right_bot.left + 186, ky + 24};
+            RECT mode_all_rc{right_bot.left + 192, ky, right_bot.left + 324, ky + 24};
+            draw_round_box(hdc, mode_guide_rc, dash_sub_mode_ == 0 ? kColBtnAccent : kColCard,
+                dash_sub_mode_ == 0 ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_bold_, mode_guide_rc,
+                tr(L"Next Steps & Unlocks", L"Naechste Schritte", L"下一步与解锁"),
+                dash_sub_mode_ == 0 ? kColText : kColMuted, DT_CENTER);
+            add_hit(mode_guide_rc, kHitDashMode, 0);
 
-            // Search box
-            RECT sbox{right_bot.left + 10, ky + 30, right_bot.right - 56, ky + 54};
-            draw_round_box(hdc, sbox, kColInputBg, search_focused_ ? kColBorderAcc : kColBorder, 4);
-            std::wstring s_disp = dash_search_utf8_.empty()
-                ? tr(L"Filter POIs, books, mounts, factions, puzzles...", L"Orte, Buecher, Reittiere, Fraktionen filtern...", L"筛选地标、书籍、坐骑、阵营、谜题...")
-                : utf8_to_wide(dash_search_utf8_);
-            draw_text_line(hdc, font_small_, RECT{sbox.left + 8, sbox.top, sbox.right - 8, sbox.bottom},
-                s_disp, dash_search_utf8_.empty() ? kColDim : kColText);
-            add_hit(sbox, kHitSearchBox, 0);
-            RECT clr_rc{sbox.right + 4, sbox.top, right_bot.right - 10, sbox.bottom};
-            draw_round_box(hdc, clr_rc, kColBtn, kColBorder, 4);
-            draw_text_line(hdc, font_small_, clr_rc, L"X", kColMuted, DT_CENTER);
-            add_hit(clr_rc, kHitSearchClear, 0);
+            draw_round_box(hdc, mode_all_rc, dash_sub_mode_ == 1 ? kColBtnAccent : kColCard,
+                dash_sub_mode_ == 1 ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_bold_, mode_all_rc,
+                tr(L"All Categories", L"Alle Kategorien", L"全部分类"),
+                dash_sub_mode_ == 1 ? kColText : kColMuted, DT_CENTER);
+            add_hit(mode_all_rc, kHitDashMode, 1);
 
-            filtered_poi_indices_ = filter_and_sort_completion_pois(
-                snap_copy.completion_pois, dash_region_filter_, dash_poi_kind_filter_,
-                dash_show_completed_, dash_search_utf8_);
-            const int list_top = ky + 60;
-            const int row_h = 36;
-            const int visible_rows = std::max<int>(1, static_cast<int>(right_bot.bottom - list_top - 6) / row_h);
-            const int max_scroll = std::max(0, static_cast<int>(filtered_poi_indices_.size()) - visible_rows);
-            dash_poi_scroll_ = std::clamp(dash_poi_scroll_, 0, max_scroll);
+            if (dash_sub_mode_ == 0) {
+                const std::string hint_str = build_region_progression_hint(snap_copy, dash_region_filter_, cfg_copy.language);
+                RECT hint_rc{right_bot.left + 10, ky + 29, right_bot.right - 10, ky + 61};
+                draw_round_box(hdc, hint_rc, kColInputBg, kColBorder, 4);
+                draw_text_wrapped(hdc, font_small_, RECT{hint_rc.left + 8, hint_rc.top + 3, hint_rc.right - 8, hint_rc.bottom - 2},
+                    utf8_to_wide(hint_str), kColBlue);
 
-            if (filtered_poi_indices_.empty()) {
-                draw_text_line(hdc, font_body_, RECT{right_bot.left + 12, list_top + 10, right_bot.right - 12, list_top + 36},
-                    tr(L"No matching completion entries in this filter.", L"Keine passenden Eintraege in diesem Filter.", L"当前筛选条件下无匹配条目。"),
-                    kColMuted);
+                cached_guide_items_ = build_progression_guide(snap_copy, dash_region_filter_, cfg_copy.language, dash_cleanup_mask_);
+                const int list_top = ky + 66;
+                const int row_h = 64;
+                const int visible_rows = std::max<int>(1, static_cast<int>(right_bot.bottom - list_top - 6) / row_h);
+                const int max_scroll = std::max(0, static_cast<int>(cached_guide_items_.size()) - visible_rows);
+                dash_poi_scroll_ = std::clamp(dash_poi_scroll_, 0, max_scroll);
+                draw_scrollbar(RECT{right_bot.right - 8, list_top, right_bot.right - 2, right_bot.bottom - 6},
+                    dash_poi_scroll_, max_scroll, visible_rows, 6);
+
+                if (cached_guide_items_.empty()) {
+                    draw_text_line(hdc, font_body_, RECT{right_bot.left + 12, list_top + 10, right_bot.right - 12, list_top + 36},
+                        tr(L"All tracked questlines and progression milestones in this region are complete!",
+                           L"Alle verfolgten Questreihen und Meilensteine in dieser Region sind abgeschlossen!",
+                           L"该区域所有已追踪的任务线与进度里程碑均已完成！"),
+                        kColGreen);
+                } else {
+                    for (int r = 0; r < visible_rows; ++r) {
+                        const size_t idx = static_cast<size_t>(dash_poi_scroll_ + r);
+                        if (idx >= cached_guide_items_.size()) break;
+                        const auto& g = cached_guide_items_[idx];
+                        RECT rrc{right_bot.left + 10, list_top + r * row_h, right_bot.right - 10, list_top + (r + 1) * row_h - 4};
+                        draw_round_box(hdc, rrc, kColCard, kColBorder, 4);
+
+                        COLORREF badge_col = kColGold;
+                        if (g.tier == ProgressionTier::ActiveQuestline) badge_col = kColGreen;
+                        else if (g.tier == ProgressionTier::LockedPrerequisite) badge_col = RGB(230, 110, 96);
+                        else if (g.is_sky_layer) badge_col = kColBlue;
+
+                        const std::wstring badge_w = L"[" + utf8_to_wide(g.status_badge) + L"]";
+                        draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.left + 84, rrc.top + 20},
+                            badge_w, badge_col);
+
+                        std::string title_line = g.title;
+                        if (!g.questline_name.empty() && g.questline_name != g.title) {
+                            title_line += "  (" + g.questline_name + ")";
+                        }
+                        draw_text_line(hdc, font_bold_, RECT{rrc.left + 88, rrc.top + 3, rrc.right - 216, rrc.top + 20},
+                            utf8_to_wide(title_line), g.tier == ProgressionTier::LockedPrerequisite ? kColMuted : kColText);
+
+                        draw_text_wrapped(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 76, rrc.bottom - 3},
+                            utf8_to_wide(g.unlock_explanation),
+                            g.tier == ProgressionTier::LockedPrerequisite ? kColGold : kColMuted);
+
+                        if (g.has_coord) {
+                            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                                ? format_elevation_delta(snap_copy.player_y, g.y)
+                                : std::string{};
+                            std::wstring dstr = (g.distance_m >= 0.0f)
+                                ? utf8_to_wide(format_distance(g.distance_m) + " " + g.compass_dir + elev)
+                                : L"";
+                            draw_text_line(hdc, font_small_, RECT{rrc.right - 214, rrc.top + 3, rrc.right - 74, rrc.top + 20},
+                                dstr, g.is_sky_layer ? kColBlue : kColGold, DT_RIGHT);
+                            RECT prc{rrc.right - 68, rrc.top + 14, rrc.right - 6, rrc.bottom - 14};
+                            draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                            draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                            add_hit(prc, kHitDashPinGuide, static_cast<int>(idx));
+                        }
+                    }
+                }
             } else {
-                for (int r = 0; r < visible_rows; ++r) {
-                    const size_t idx = static_cast<size_t>(dash_poi_scroll_ + r);
-                    if (idx >= filtered_poi_indices_.size()) break;
-                    const auto& p = snap_copy.completion_pois[filtered_poi_indices_[idx]];
-                    RECT rrc{right_bot.left + 10, list_top + r * row_h, right_bot.right - 10, list_top + (r + 1) * row_h - 4};
-                    draw_round_box(hdc, rrc, kColCard, kColBorder, 4);
+                const CompletionPoiKind kinds[6] = {
+                    CompletionPoiKind::All, CompletionPoiKind::LandmarkPoi, CompletionPoiKind::KnowledgeBook,
+                    CompletionPoiKind::MountTaming, CompletionPoiKind::Faction, CompletionPoiKind::WorldPuzzleChest
+                };
+                int kx = right_bot.left + 10;
+                const int ky2 = ky + 29;
+                for (int i = 0; i < 6; ++i) {
+                    const bool sel = (dash_poi_kind_filter_ == kinds[i]);
+                    const int kw = (i == 0) ? 44 : 70;
+                    RECT krc{kx, ky2, kx + kw, ky2 + 24};
+                    draw_round_box(hdc, krc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
+                    draw_text_line(hdc, font_small_, krc,
+                        utf8_to_wide(completion_poi_kind_display_name(kinds[i], cfg_copy.language)),
+                        sel ? kColText : kColMuted, DT_CENTER);
+                    add_hit(krc, kHitDashPoiKind, static_cast<int>(kinds[i]));
+                    kx += kw + 4;
+                }
+                RECT tog_rc{right_bot.right - 112, ky2, right_bot.right - 10, ky2 + 24};
+                draw_round_box(hdc, tog_rc, dash_show_completed_ ? kColCardSel : kColCard, kColBorder, 4);
+                draw_text_line(hdc, font_small_, tog_rc,
+                    dash_show_completed_ ? tr(L"Show Done: ON", L"Erledigt: AN", L"显示已完成") : tr(L"Missing Only", L"Nur Fehlende", L"仅显示未完成"),
+                    dash_show_completed_ ? kColGreen : kColGold, DT_CENTER);
+                add_hit(tog_rc, kHitDashToggleCompleted, 0);
 
-                    const std::wstring badge = p.is_completed ? tr(L"[DONE]", L"[OK]", L"[完成]") : tr(L"[OPEN]", L"[OFFEN]", L"[未完成]");
-                    draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top, rrc.left + 64, rrc.bottom},
-                        badge, p.is_completed ? kColGreen : kColGold);
-                    draw_text_line(hdc, font_bold_, RECT{rrc.left + 68, rrc.top + 1, rrc.right - 190, rrc.top + 17},
-                        utf8_to_wide(p.title), kColText);
-                    std::string sub = std::string(completion_poi_kind_display_name(p.kind, cfg_copy.language));
-                    if (!p.subtitle.empty()) sub += "  -  " + p.subtitle;
-                    draw_text_line(hdc, font_small_, RECT{rrc.left + 68, rrc.top + 17, rrc.right - 190, rrc.bottom - 1},
-                        utf8_to_wide(sub), kColMuted);
+                // Search box
+                RECT sbox{right_bot.left + 10, ky2 + 29, right_bot.right - 56, ky2 + 53};
+                draw_round_box(hdc, sbox, kColInputBg, search_focused_ ? kColBorderAcc : kColBorder, 4);
+                std::wstring s_disp = dash_search_utf8_.empty()
+                    ? tr(L"Filter POIs, books, mounts, factions, puzzles...", L"Orte, Buecher, Reittiere, Fraktionen filtern...", L"筛选地标、书籍、坐骑、阵营、谜题...")
+                    : utf8_to_wide(dash_search_utf8_);
+                draw_text_line(hdc, font_small_, RECT{sbox.left + 8, sbox.top, sbox.right - 8, sbox.bottom},
+                    s_disp, dash_search_utf8_.empty() ? kColDim : kColText);
+                add_hit(sbox, kHitSearchBox, 0);
+                RECT clr_rc{sbox.right + 4, sbox.top, right_bot.right - 10, sbox.bottom};
+                draw_round_box(hdc, clr_rc, kColBtn, kColBorder, 4);
+                draw_text_line(hdc, font_small_, clr_rc, L"X", kColMuted, DT_CENTER);
+                add_hit(clr_rc, kHitSearchClear, 0);
 
-                    if (p.has_coord) {
-                        const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
-                            ? format_elevation_delta(snap_copy.player_y, p.y)
-                            : std::string{};
-                        std::wstring dstr = (p.distance_m >= 0.0f)
-                            ? utf8_to_wide(format_distance(p.distance_m) + " " + p.compass_dir + elev)
-                            : L"";
-                        draw_text_line(hdc, font_small_, RECT{rrc.right - 216, rrc.top, rrc.right - 74, rrc.bottom},
-                            dstr, kColGold, DT_RIGHT);
-                        RECT prc{rrc.right - 68, rrc.top + 4, rrc.right - 6, rrc.bottom - 4};
-                        draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
-                        draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
-                        add_hit(prc, kHitDashPinPoi, 0, p.unique_id);
+                filtered_poi_indices_ = filter_and_sort_completion_pois(
+                    snap_copy.completion_pois, dash_region_filter_, dash_poi_kind_filter_,
+                    dash_show_completed_, dash_search_utf8_);
+                const int list_top = ky2 + 58;
+                const int row_h = 36;
+                const int visible_rows = std::max<int>(1, static_cast<int>(right_bot.bottom - list_top - 6) / row_h);
+                const int max_scroll = std::max(0, static_cast<int>(filtered_poi_indices_.size()) - visible_rows);
+                dash_poi_scroll_ = std::clamp(dash_poi_scroll_, 0, max_scroll);
+                draw_scrollbar(RECT{right_bot.right - 8, list_top, right_bot.right - 2, right_bot.bottom - 6},
+                    dash_poi_scroll_, max_scroll, visible_rows, 6);
+
+                if (filtered_poi_indices_.empty()) {
+                    draw_text_line(hdc, font_body_, RECT{right_bot.left + 12, list_top + 10, right_bot.right - 12, list_top + 36},
+                        tr(L"No matching completion entries in this filter.", L"Keine passenden Eintraege in diesem Filter.", L"当前筛选条件下无匹配条目。"),
+                        kColMuted);
+                } else {
+                    for (int r = 0; r < visible_rows; ++r) {
+                        const size_t idx = static_cast<size_t>(dash_poi_scroll_ + r);
+                        if (idx >= filtered_poi_indices_.size()) break;
+                        const auto& p = snap_copy.completion_pois[filtered_poi_indices_[idx]];
+                        RECT rrc{right_bot.left + 10, list_top + r * row_h, right_bot.right - 10, list_top + (r + 1) * row_h - 4};
+                        draw_round_box(hdc, rrc, kColCard, kColBorder, 4);
+
+                        const std::wstring badge = p.is_completed ? tr(L"[DONE]", L"[OK]", L"[完成]") : tr(L"[OPEN]", L"[OFFEN]", L"[未完成]");
+                        draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top, rrc.left + 64, rrc.bottom},
+                            badge, p.is_completed ? kColGreen : kColGold);
+                        draw_text_line(hdc, font_bold_, RECT{rrc.left + 68, rrc.top + 1, rrc.right - 216, rrc.top + 17},
+                            utf8_to_wide(p.title), kColText);
+                        std::string sub = std::string(completion_poi_kind_display_name(p.kind, cfg_copy.language));
+                        if (!p.subtitle.empty()) sub += "  -  " + p.subtitle;
+                        if (p.has_coord && p.y > 1200.0f) sub += "  [Sky / Abyss Layer]";
+                        draw_text_line(hdc, font_small_, RECT{rrc.left + 68, rrc.top + 17, rrc.right - 216, rrc.bottom - 1},
+                            utf8_to_wide(sub), kColMuted);
+
+                        if (p.has_coord) {
+                            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                                ? format_elevation_delta(snap_copy.player_y, p.y)
+                                : std::string{};
+                            std::wstring dstr = (p.distance_m >= 0.0f)
+                                ? utf8_to_wide(format_distance(p.distance_m) + " " + p.compass_dir + elev)
+                                : L"";
+                            draw_text_line(hdc, font_small_, RECT{rrc.right - 216, rrc.top, rrc.right - 74, rrc.bottom},
+                                dstr, (p.y > 1200.0f) ? kColBlue : kColGold, DT_RIGHT);
+                            RECT prc{rrc.right - 68, rrc.top + 4, rrc.right - 6, rrc.bottom - 4};
+                            draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                            draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                            add_hit(prc, kHitDashPinPoi, 0, p.unique_id);
+                        }
                     }
                 }
             }
         }
     } else if (active_tab_ == 6) {
-        // Tab 6: Item-to-Vendor Search & Unlock Hints (Milestone 4)
+        // Tab 6: Dedicated Puzzles & Abyss Section Unlocks Guide
+        RECT panel_rc{kPad, body_y, kWinWidth - kPad, body_y + body_h};
+        draw_round_box(hdc, panel_rc, kColPanel, kColBorder, 6);
+
+        // Region pills + Show Done / Missing Only toggle
+        const WorldRegion pregs[7] = {
+            WorldRegion::All, WorldRegion::Hernand, WorldRegion::Pailune,
+            WorldRegion::Demeniss, WorldRegion::Delesyia, WorldRegion::CrimsonDesert, WorldRegion::Abyss
+        };
+        int rx = panel_rc.left + 12;
+        const int ry = panel_rc.top + 10;
+        for (int i = 0; i < 7; ++i) {
+            const bool sel = (puzzle_region_filter_ == pregs[i]);
+            const int rw = (i == 0) ? 46 : (i == 5 ? 110 : 82);
+            RECT rrc{rx, ry, rx + rw, ry + 24};
+            draw_round_box(hdc, rrc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, rrc, utf8_to_wide(region_display_name(pregs[i], cfg_copy.language)),
+                sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(rrc, kHitPuzzleRegion, static_cast<int>(pregs[i]));
+            rx += rw + 5;
+        }
+        RECT ptog_rc{panel_rc.right - 134, ry, panel_rc.right - 12, ry + 24};
+        draw_round_box(hdc, ptog_rc, puzzle_show_completed_ ? kColCardSel : kColCard, kColBorder, 4);
+        draw_text_line(hdc, font_small_, ptog_rc,
+            puzzle_show_completed_ ? tr(L"Show Done: ON", L"Erledigt: AN", L"显示已完成") : tr(L"Missing Only", L"Nur Fehlende", L"仅显示未完成"),
+            puzzle_show_completed_ ? kColGreen : kColGold, DT_CENTER);
+        add_hit(ptog_rc, kHitPuzzleToggleCompleted, 0);
+
+        // Abyss Section Unlock Guide Banner
+        RECT guide_rc{panel_rc.left + 12, ry + 32, panel_rc.right - 12, ry + 84};
+        draw_round_box(hdc, guide_rc, kColInputBg, RGB(60, 118, 168), 5);
+        draw_text_line(hdc, font_bold_, RECT{guide_rc.left + 10, guide_rc.top + 4, guide_rc.right - 10, guide_rc.top + 20},
+            tr(L"How to Unlock Abyss Sections & Sky Islands", L"So schaltest du Abyss-Abschnitte & Himmelsinseln frei", L"深渊区域与天空岛解锁方法"),
+            kColBlue);
+        draw_text_wrapped(hdc, font_small_, RECT{guide_rc.left + 10, guide_rc.top + 21, guide_rc.right - 10, guide_rc.bottom - 3},
+            tr(L"1) Press Middle Mouse / R3 on World Map to toggle the Sky Layer.  2) Enter each Abyss cluster through its ground Spire gate (late clusters unlock via Main Story).  3) Hold Axiom Force (TAB / L3) to grab and rotate blue pillars until they lock blue and activate the Skybridge portal.  4) Clear each island's Restoration puzzle for an Abyss Artifact & permanent fast-travel point.",
+               L"1) Mausrad / R3 auf Weltkarte fuer Himmelsschicht.  2) Betritt neue Abyss-Cluster ueber Boden-Turmtore (spaete Sektionen per Hauptstory).  3) Halte Axiom-Kraft (TAB / L3) an blauen Saeulen bis sie blau einrasten fuer die Himmelsbruecke.  4) Loese Insel-Raetsel fuer Abyss-Artefakte & Schnellreise.",
+               L"1) 世界地图按鼠标中键 / R3 切换天空层。  2) 通过地面尖塔传送门进入各深渊集群（后期区域随主线解锁）。  3) 按住原力（TAB / L3）旋转蓝色石柱直至锁定发蓝以开启天桥。  4) 完成空岛复原谜题获取深渊神器与永久传送点。"),
+            kColText);
+
+        // Category pills + Search box
+        struct PuzCatPill { PuzzleGuideCategory cat; const wchar_t* en; const wchar_t* de; const wchar_t* zh; int w; };
+        const PuzCatPill ppills[5] = {
+            {PuzzleGuideCategory::All,              L"All",              L"Alle",       L"全部", 48},
+            {PuzzleGuideCategory::AbyssUnlock,      L"Abyss & Spires",   L"Abyss",      L"深渊与尖塔", 104},
+            {PuzzleGuideCategory::StatueRuin,       L"Statues & Ruins",  L"Statuen",    L"雕像与遗迹", 108},
+            {PuzzleGuideCategory::BrazierElemental, L"Braziers & Fire",  L"Feuersch.",  L"火盆与元素", 108},
+            {PuzzleGuideCategory::ChestMechanism,   L"Chests & Locks",   L"Truhen",     L"宝箱与机关", 104},
+        };
+        int px = panel_rc.left + 12;
+        const int py = ry + 92;
+        for (const auto& pp : ppills) {
+            const bool sel = (dash_puzzle_cat_ == pp.cat);
+            RECT prc{px, py, px + pp.w, py + 24};
+            draw_round_box(hdc, prc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
+            draw_text_line(hdc, font_small_, prc, tr(pp.en, pp.de, pp.zh), sel ? kColText : kColMuted, DT_CENTER);
+            add_hit(prc, kHitDashPuzzleCat, static_cast<int>(pp.cat));
+            px += pp.w + 5;
+        }
+
+        RECT sbox{px + 4, py, panel_rc.right - 56, py + 24};
+        draw_round_box(hdc, sbox, kColInputBg, search_focused_ ? kColBorderAcc : kColBorder, 4);
+        std::wstring s_disp = puzzle_search_utf8_.empty()
+            ? tr(L"Filter puzzles, ruins, or Abyss spots...", L"Raetsel, Ruinen oder Abyss filtern...", L"筛选谜题、遗迹或深渊地点...")
+            : utf8_to_wide(puzzle_search_utf8_);
+        draw_text_line(hdc, font_small_, RECT{sbox.left + 8, sbox.top, sbox.right - 8, sbox.bottom},
+            s_disp, puzzle_search_utf8_.empty() ? kColDim : kColText);
+        add_hit(sbox, kHitSearchBox, 0);
+        RECT clr_rc{sbox.right + 4, sbox.top, panel_rc.right - 12, sbox.bottom};
+        draw_round_box(hdc, clr_rc, kColBtn, kColBorder, 4);
+        draw_text_line(hdc, font_small_, clr_rc, L"X", kColMuted, DT_CENTER);
+        add_hit(clr_rc, kHitSearchClear, 0);
+
+        auto raw_puzzles = build_puzzle_and_abyss_guide(
+            snap_copy, puzzle_region_filter_, dash_puzzle_cat_, puzzle_show_completed_, cfg_copy.language);
+        cached_puzzle_items_.clear();
+        cached_puzzle_items_.reserve(raw_puzzles.size());
+        for (auto& item : raw_puzzles) {
+            if (!puzzle_search_utf8_.empty()) {
+                auto ci_has = [](std::string_view hay, std::string_view needle) {
+                    if (needle.empty()) return true;
+                    auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(),
+                        [](char a, char b) {
+                            return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+                        });
+                    return it != hay.end();
+                };
+                if (!ci_has(item.title, puzzle_search_utf8_) && !ci_has(item.solution_text, puzzle_search_utf8_)) {
+                    continue;
+                }
+            }
+            cached_puzzle_items_.push_back(std::move(item));
+        }
+
+        const int list_top = py + 32;
+        const int row_h = 62;
+        const int visible_rows = std::max<int>(1, static_cast<int>(panel_rc.bottom - list_top - 8) / row_h);
+        const int max_scroll = std::max(0, static_cast<int>(cached_puzzle_items_.size()) - visible_rows);
+        puzzle_scroll_ = std::clamp(puzzle_scroll_, 0, max_scroll);
+        draw_scrollbar(RECT{panel_rc.right - 9, list_top, panel_rc.right - 2, panel_rc.bottom - 8},
+            puzzle_scroll_, max_scroll, visible_rows, 7);
+
+        if (cached_puzzle_items_.empty()) {
+            draw_text_line(hdc, font_body_, RECT{panel_rc.left + 14, list_top + 12, panel_rc.right - 14, list_top + 40},
+                tr(L"No matching puzzles or Abyss entries in this filter.",
+                   L"Keine passenden Raetsel oder Abyss-Eintraege in diesem Filter.",
+                   L"当前筛选条件下无匹配的谜题或深渊条目。"),
+                kColMuted);
+        } else {
+            for (int r = 0; r < visible_rows; ++r) {
+                const size_t idx = static_cast<size_t>(puzzle_scroll_ + r);
+                if (idx >= cached_puzzle_items_.size()) break;
+                const auto& p = cached_puzzle_items_[idx];
+                RECT rrc{panel_rc.left + 12, list_top + r * row_h, panel_rc.right - 12, list_top + (r + 1) * row_h - 4};
+                draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
+
+                COLORREF bcol = kColGold;
+                if (p.is_completed) bcol = kColGreen;
+                else if (p.is_sky_layer) bcol = kColBlue;
+                const std::wstring bw = L"[" + utf8_to_wide(p.badge) + L"]";
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 10, rrc.top + 3, rrc.left + 88, rrc.top + 20}, bw, bcol);
+
+                std::string tline = p.title + "  -  " + region_display_name(p.region, cfg_copy.language);
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 92, rrc.top + 3, rrc.right - 220, rrc.top + 20},
+                    utf8_to_wide(tline), kColText);
+                draw_text_wrapped(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 22, rrc.right - 88, rrc.bottom - 3},
+                    utf8_to_wide(p.solution_text), kColMuted);
+
+                if (p.has_coord) {
+                    const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                        ? format_elevation_delta(snap_copy.player_y, p.y)
+                        : std::string{};
+                    std::wstring dstr = (p.distance_m >= 0.0f)
+                        ? utf8_to_wide(format_distance(p.distance_m) + " " + p.compass_dir + elev)
+                        : L"";
+                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 216, rrc.top + 3, rrc.right - 86, rrc.top + 20},
+                        dstr, p.is_sky_layer ? kColBlue : kColGold, DT_RIGHT);
+                    RECT prc{rrc.right - 78, rrc.top + 14, rrc.right - 8, rrc.bottom - 14};
+                    draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                    draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                    add_hit(prc, kHitDashPinPuzzle, static_cast<int>(idx));
+                }
+            }
+        }
+    } else if (active_tab_ == 7) {
+        // Tab 7: Nearby Vendors Directory (Categorized Inventory) + Nearest-First Item Search
         RECT panel_rc{kPad, body_y, kWinWidth - kPad, body_y + body_h};
         draw_round_box(hdc, panel_rc, kColPanel, kColBorder, 6);
 
@@ -3132,9 +3572,9 @@ void QuestOverlay::paint(HWND hwnd) {
         RECT sbox{panel_rc.left + 12, vy + 32, panel_rc.right - 64, vy + 58};
         draw_round_box(hdc, sbox, kColInputBg, search_focused_ ? kColBorderAcc : kColBorder, 4);
         std::wstring s_disp = vendor_search_utf8_.empty()
-            ? tr(L"Search any item, merchant name, or shop role (e.g. Arrow, Iron, Blacksmith)...",
-                 L"Nach Item, Haendler oder Rolle suchen (z.B. Pfeil, Eisen, Schmied)...",
-                 L"搜索任意物品、商人名称或商店类型...")
+            ? tr(L"Search any item to find the nearest vendor (e.g. Arrow, Iron, Plate)...",
+                 L"Item suchen, um den naechsten Haendler zu finden (z.B. Pfeil, Eisen)...",
+                 L"搜索任意物品以查找最近的可购买商人（如箭矢、铁矿等）...")
             : utf8_to_wide(vendor_search_utf8_);
         draw_text_line(hdc, font_body_, RECT{sbox.left + 10, sbox.top, sbox.right - 10, sbox.bottom},
             s_disp, vendor_search_utf8_.empty() ? kColDim : kColText);
@@ -3144,59 +3584,220 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_text_line(hdc, font_small_, clr_rc, L"X", kColMuted, DT_CENTER);
         add_hit(clr_rc, kHitSearchClear, 0);
 
-        filtered_vendor_indices_ = filter_and_sort_vendor_offers(
-            snap_copy.vendor_offers, vendor_region_filter_, vendor_buyable_only_, vendor_search_utf8_);
+        const VendorItemCategory vcats[6] = {
+            VendorItemCategory::All, VendorItemCategory::WeaponsGear, VendorItemCategory::ConsumablesFood,
+            VendorItemCategory::MaterialsCrafting, VendorItemCategory::MountsTransport, VendorItemCategory::SpecialMisc
+        };
 
-        char cnt_buf[96];
-        std::snprintf(cnt_buf, sizeof(cnt_buf), "Showing %zu of %zu vendor offers",
-            filtered_vendor_indices_.size(), snap_copy.vendor_offers.size());
-        draw_text_line(hdc, font_small_, RECT{panel_rc.left + 12, vy + 62, panel_rc.right - 12, vy + 78},
-            utf8_to_wide(cnt_buf), kColMuted);
-
-        const int list_top = vy + 82;
-        const int row_h = 42;
-        const int visible_rows = std::max<int>(1, static_cast<int>(panel_rc.bottom - list_top - 8) / row_h);
-        const int max_scroll = std::max(0, static_cast<int>(filtered_vendor_indices_.size()) - visible_rows);
-        vendor_scroll_ = std::clamp(vendor_scroll_, 0, max_scroll);
-
-        if (filtered_vendor_indices_.empty()) {
-            draw_text_line(hdc, font_body_, RECT{panel_rc.left + 14, list_top + 12, panel_rc.right - 14, list_top + 40},
-                tr(L"No matching vendor offers found. Try a shorter item or merchant name.",
-                   L"Keine passenden Haendler-Angebote gefunden.",
-                   L"未找到匹配的商人商品。"),
-                kColMuted);
-        } else {
-            for (int r = 0; r < visible_rows; ++r) {
-                const size_t idx = static_cast<size_t>(vendor_scroll_ + r);
-                if (idx >= filtered_vendor_indices_.size()) break;
-                const auto& v = snap_copy.vendor_offers[filtered_vendor_indices_[idx]];
-                RECT rrc{panel_rc.left + 12, list_top + r * row_h, panel_rc.right - 12, list_top + (r + 1) * row_h - 4};
-                draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
-
-                draw_text_line(hdc, font_bold_, RECT{rrc.left + 10, rrc.top + 2, rrc.left + 320, rrc.top + 20},
-                    utf8_to_wide(v.item_name), kColText);
-                std::string mline = v.merchant_name;
-                if (!v.merchant_role.empty() && v.merchant_role != v.merchant_name) {
-                    mline += " (" + v.merchant_role + ")";
+        if (vendor_search_utf8_.empty()) {
+            // Mode A: Master-Detail Nearby Vendors Directory + Selected Vendor Categorized Inventory
+            const auto dir = build_vendor_directory(snap_copy.vendor_offers, vendor_region_filter_, vendor_buyable_only_);
+            const VendorDirectoryEntry* sel_vendor = nullptr;
+            for (const auto& d : dir) {
+                if (d.npc_sched_idx == selected_vendor_npc_) {
+                    sel_vendor = &d;
+                    break;
                 }
-                mline += "  -  ";
-                mline += region_display_name(v.region, cfg_copy.language);
-                draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 20, rrc.right - 260, rrc.bottom - 2},
-                    utf8_to_wide(mline), kColMuted);
+            }
+            if (!sel_vendor && !dir.empty()) {
+                selected_vendor_npc_ = dir[0].npc_sched_idx;
+                sel_vendor = &dir[0];
+            }
 
-                draw_text_line(hdc, font_small_, RECT{rrc.left + 330, rrc.top + 2, rrc.right - 200, rrc.top + 20},
-                    utf8_to_wide(v.unlock_hint), v.max_stock > 0 ? kColGold : kColGreen);
+            RECT left_pane{panel_rc.left + 12, vy + 66, panel_rc.left + 372, panel_rc.bottom - 10};
+            RECT right_pane{left_pane.right + 10, vy + 66, panel_rc.right - 12, panel_rc.bottom - 10};
+            draw_round_box(hdc, left_pane, kColInputBg, kColBorder, 5);
+            draw_round_box(hdc, right_pane, kColInputBg, kColBorder, 5);
 
-                if (v.has_coord) {
-                    std::wstring dstr = (v.distance_m >= 0.0f)
-                        ? utf8_to_wide(format_distance(v.distance_m) + " " + v.compass_dir)
-                        : L"";
-                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 196, rrc.top, rrc.right - 88, rrc.bottom},
-                        dstr, kColGold, DT_RIGHT);
-                    RECT prc{rrc.right - 80, rrc.top + 7, rrc.right - 8, rrc.bottom - 7};
-                    draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
-                    draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
-                    add_hit(prc, kHitVendorPin, 0, v.npc_sched_idx, v.item_idx);
+            char hdr_buf[96];
+            std::snprintf(hdr_buf, sizeof(hdr_buf), "Nearby Vendors (%zu)", dir.size());
+            draw_text_line(hdc, font_bold_, RECT{left_pane.left + 10, left_pane.top + 6, left_pane.right - 10, left_pane.top + 24},
+                utf8_to_wide(hdr_buf), kColText);
+
+            const int dir_top = left_pane.top + 28;
+            const int dir_row_h = 44;
+            const int dir_vis = std::max<int>(1, static_cast<int>(left_pane.bottom - dir_top - 4) / dir_row_h);
+            const int dir_max = std::max(0, static_cast<int>(dir.size()) - dir_vis);
+            vendor_dir_scroll_ = std::clamp(vendor_dir_scroll_, 0, dir_max);
+            draw_scrollbar(RECT{left_pane.right - 6, dir_top, left_pane.right - 1, left_pane.bottom - 4},
+                vendor_dir_scroll_, dir_max, dir_vis, 8);
+
+            if (dir.empty()) {
+                draw_text_line(hdc, font_small_, RECT{left_pane.left + 10, dir_top + 8, left_pane.right - 10, dir_top + 32},
+                    tr(L"No vendors match this region filter.", L"Keine Haendler in dieser Region.", L"当前区域无匹配商人。"),
+                    kColMuted);
+            } else {
+                for (int r = 0; r < dir_vis; ++r) {
+                    const size_t idx = static_cast<size_t>(vendor_dir_scroll_ + r);
+                    if (idx >= dir.size()) break;
+                    const auto& d = dir[idx];
+                    const bool is_sel = (d.npc_sched_idx == selected_vendor_npc_);
+                    RECT crc{left_pane.left + 6, dir_top + r * dir_row_h, left_pane.right - 6, dir_top + (r + 1) * dir_row_h - 4};
+                    draw_round_box(hdc, crc, is_sel ? kColCardSel : kColCard, is_sel ? kColBorderAcc : kColBorder, 4);
+                    add_hit(crc, kHitVendorSelectNpc, 0, d.npc_sched_idx);
+
+                    draw_text_line(hdc, font_bold_, RECT{crc.left + 8, crc.top + 2, crc.right - 68, crc.top + 19},
+                        utf8_to_wide(d.merchant_name), kColText);
+                    char sub_buf[160];
+                    if (d.has_coord && d.distance_m >= 0.0f) {
+                        std::snprintf(sub_buf, sizeof(sub_buf), "%s %s  -  %u items  -  %s",
+                            format_distance(d.distance_m).c_str(), d.compass_dir.c_str(),
+                            vendor_buyable_only_ ? d.buyable_count : d.total_count,
+                            d.merchant_role.empty() ? region_display_name(d.region, cfg_copy.language) : d.merchant_role.c_str());
+                    } else {
+                        std::snprintf(sub_buf, sizeof(sub_buf), "%u items  -  %s",
+                            vendor_buyable_only_ ? d.buyable_count : d.total_count,
+                            d.merchant_role.empty() ? region_display_name(d.region, cfg_copy.language) : d.merchant_role.c_str());
+                    }
+                    draw_text_line(hdc, font_small_, RECT{crc.left + 8, crc.top + 20, crc.right - 68, crc.bottom - 2},
+                        utf8_to_wide(sub_buf), d.has_coord ? kColGold : kColMuted);
+
+                    if (d.has_coord) {
+                        RECT prc{crc.right - 56, crc.top + 8, crc.right - 6, crc.bottom - 8};
+                        draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                        draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                        add_hit(prc, kHitVendorPinNpc, 0, d.npc_sched_idx);
+                    }
+                }
+            }
+
+            // Right pane: Selected vendor's categorized inventory
+            if (sel_vendor) {
+                std::string vhdr = sel_vendor->merchant_name;
+                if (!sel_vendor->merchant_role.empty() && sel_vendor->merchant_role != sel_vendor->merchant_name) {
+                    vhdr += "  -  " + sel_vendor->merchant_role;
+                }
+                draw_text_line(hdc, font_bold_, RECT{right_pane.left + 10, right_pane.top + 6, right_pane.right - 106, right_pane.top + 24},
+                    utf8_to_wide(vhdr), kColText);
+                if (sel_vendor->has_coord) {
+                    RECT pin_v{right_pane.right - 98, right_pane.top + 5, right_pane.right - 8, right_pane.top + 27};
+                    draw_round_box(hdc, pin_v, kColBtnAccent, kColBorderAcc, 4);
+                    draw_text_line(hdc, font_small_, pin_v, tr(L"Pin Vendor", L"Haendler", L"标记商人"), kColText, DT_CENTER);
+                    add_hit(pin_v, kHitVendorPinNpc, 0, sel_vendor->npc_sched_idx);
+                }
+
+                // Category pills
+                int cx = right_pane.left + 8;
+                const int cy = right_pane.top + 32;
+                for (int i = 0; i < 6; ++i) {
+                    const bool sel = (vendor_category_filter_ == vcats[i]);
+                    const int cw = (i == 0) ? 44 : 80;
+                    RECT crc{cx, cy, cx + cw, cy + 22};
+                    draw_round_box(hdc, crc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
+                    draw_text_line(hdc, font_small_, crc,
+                        utf8_to_wide(vendor_item_category_label(vcats[i], cfg_copy.language)),
+                        sel ? kColText : kColMuted, DT_CENTER);
+                    add_hit(crc, kHitVendorCategory, static_cast<int>(vcats[i]));
+                    cx += cw + 4;
+                }
+
+                filtered_vendor_indices_ = filter_and_sort_vendor_offers(
+                    snap_copy.vendor_offers, vendor_region_filter_, vendor_buyable_only_,
+                    "", vendor_category_filter_, sel_vendor->npc_sched_idx);
+
+                const int ilist_top = cy + 28;
+                const int irow_h = 34;
+                const int ivis = std::max<int>(1, static_cast<int>(right_pane.bottom - ilist_top - 4) / irow_h);
+                const int imax = std::max(0, static_cast<int>(filtered_vendor_indices_.size()) - ivis);
+                vendor_scroll_ = std::clamp(vendor_scroll_, 0, imax);
+                draw_scrollbar(RECT{right_pane.right - 7, ilist_top, right_pane.right - 1, right_pane.bottom - 4},
+                    vendor_scroll_, imax, ivis, 9);
+
+                if (filtered_vendor_indices_.empty()) {
+                    draw_text_line(hdc, font_small_, RECT{right_pane.left + 10, ilist_top + 10, right_pane.right - 10, ilist_top + 34},
+                        tr(L"No items in this category for the selected vendor.", L"Keine Items in dieser Kategorie.", L"该商人在当前分类下无商品。"),
+                        kColMuted);
+                } else {
+                    for (int r = 0; r < ivis; ++r) {
+                        const size_t idx = static_cast<size_t>(vendor_scroll_ + r);
+                        if (idx >= filtered_vendor_indices_.size()) break;
+                        const auto& v = snap_copy.vendor_offers[filtered_vendor_indices_[idx]];
+                        RECT irc{right_pane.left + 8, ilist_top + r * irow_h, right_pane.right - 8, ilist_top + (r + 1) * irow_h - 4};
+                        draw_round_box(hdc, irc, kColCard, kColBorder, 4);
+
+                        const auto icat = classify_vendor_item_category(v.item_internal, v.item_name, v.merchant_role);
+                        draw_text_line(hdc, font_bold_, RECT{irc.left + 8, irc.top, irc.right - 196, irc.bottom},
+                            utf8_to_wide(v.item_name), kColText);
+                        draw_text_line(hdc, font_small_, RECT{irc.right - 192, irc.top, irc.right - 116, irc.bottom},
+                            utf8_to_wide(vendor_item_category_label(icat, cfg_copy.language)), kColBlue, DT_CENTER);
+                        draw_text_line(hdc, font_small_, RECT{irc.right - 112, irc.top, irc.right - 8, irc.bottom},
+                            utf8_to_wide(v.unlock_hint), v.max_stock > 0 ? kColGold : kColGreen, DT_RIGHT);
+                    }
+                }
+            }
+        } else {
+            // Mode B: Item Search — Nearest Available Vendor First
+            int cx = panel_rc.left + 12;
+            const int cy = vy + 64;
+            for (int i = 0; i < 6; ++i) {
+                const bool sel = (vendor_category_filter_ == vcats[i]);
+                const int cw = (i == 0) ? 46 : 84;
+                RECT crc{cx, cy, cx + cw, cy + 22};
+                draw_round_box(hdc, crc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 4);
+                draw_text_line(hdc, font_small_, crc,
+                    utf8_to_wide(vendor_item_category_label(vcats[i], cfg_copy.language)),
+                    sel ? kColText : kColMuted, DT_CENTER);
+                add_hit(crc, kHitVendorCategory, static_cast<int>(vcats[i]));
+                cx += cw + 5;
+            }
+
+            filtered_vendor_indices_ = filter_and_sort_vendor_offers(
+                snap_copy.vendor_offers, vendor_region_filter_, vendor_buyable_only_,
+                vendor_search_utf8_, vendor_category_filter_);
+
+            char cnt_buf[128];
+            std::snprintf(cnt_buf, sizeof(cnt_buf), "Nearest available matches: %zu",
+                filtered_vendor_indices_.size());
+            draw_text_line(hdc, font_small_, RECT{cx + 8, cy, panel_rc.right - 12, cy + 22},
+                utf8_to_wide(cnt_buf), kColGold, DT_RIGHT);
+
+            const int list_top = cy + 28;
+            const int row_h = 42;
+            const int visible_rows = std::max<int>(1, static_cast<int>(panel_rc.bottom - list_top - 8) / row_h);
+            const int max_scroll = std::max(0, static_cast<int>(filtered_vendor_indices_.size()) - visible_rows);
+            vendor_scroll_ = std::clamp(vendor_scroll_, 0, max_scroll);
+            draw_scrollbar(RECT{panel_rc.right - 9, list_top, panel_rc.right - 2, panel_rc.bottom - 8},
+                vendor_scroll_, max_scroll, visible_rows, 9);
+
+            if (filtered_vendor_indices_.empty()) {
+                draw_text_line(hdc, font_body_, RECT{panel_rc.left + 14, list_top + 12, panel_rc.right - 14, list_top + 40},
+                    tr(L"No matching vendor offers found. Try a shorter item or merchant name.",
+                       L"Keine passenden Haendler-Angebote gefunden.",
+                       L"未找到匹配的商人商品。"),
+                    kColMuted);
+            } else {
+                for (int r = 0; r < visible_rows; ++r) {
+                    const size_t idx = static_cast<size_t>(vendor_scroll_ + r);
+                    if (idx >= filtered_vendor_indices_.size()) break;
+                    const auto& v = snap_copy.vendor_offers[filtered_vendor_indices_[idx]];
+                    RECT rrc{panel_rc.left + 12, list_top + r * row_h, panel_rc.right - 12, list_top + (r + 1) * row_h - 4};
+                    draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
+
+                    draw_text_line(hdc, font_bold_, RECT{rrc.left + 10, rrc.top + 2, rrc.left + 320, rrc.top + 20},
+                        utf8_to_wide(v.item_name), kColText);
+                    std::string mline = v.merchant_name;
+                    if (!v.merchant_role.empty() && v.merchant_role != v.merchant_name) {
+                        mline += " (" + v.merchant_role + ")";
+                    }
+                    mline += "  -  ";
+                    mline += region_display_name(v.region, cfg_copy.language);
+                    draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 20, rrc.right - 260, rrc.bottom - 2},
+                        utf8_to_wide(mline), kColMuted);
+
+                    draw_text_line(hdc, font_small_, RECT{rrc.left + 330, rrc.top + 2, rrc.right - 200, rrc.top + 20},
+                        utf8_to_wide(v.unlock_hint), v.max_stock > 0 ? kColGold : kColGreen);
+
+                    if (v.has_coord) {
+                        std::wstring dstr = (v.distance_m >= 0.0f)
+                            ? utf8_to_wide(format_distance(v.distance_m) + " " + v.compass_dir)
+                            : L"";
+                        draw_text_line(hdc, font_bold_, RECT{rrc.right - 196, rrc.top, rrc.right - 88, rrc.bottom},
+                            dstr, kColGold, DT_RIGHT);
+                        RECT prc{rrc.right - 80, rrc.top + 7, rrc.right - 8, rrc.bottom - 7};
+                        draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 4);
+                        draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                        add_hit(prc, kHitVendorPin, 0, v.npc_sched_idx, v.item_idx);
+                    }
                 }
             }
         }
@@ -3355,6 +3956,27 @@ void QuestOverlay::paint(HWND hwnd) {
                L"Tipp: Esc bricht ab, Entf loescht optionale Tasten. Maus 3/4/5 unterstuetzt. Aenderungen speichern atomar in NaxQuestHelper.ini.",
                L"提示：Esc 取消，Del 清除可选键，支持鼠标侧键。设置自动原子保存到 NaxQuestHelper.ini。"),
             kColMuted);
+    }
+
+    // Paint all active scrollbars last so they always render and hit-test above list row cards.
+    for (const auto& psb : pending_scrollbars) {
+        draw_round_box(hdc, psb.track_rc, kColInputBg, kColBorder, 3);
+        const int track_h = static_cast<int>(psb.track_rc.bottom - psb.track_rc.top);
+        const int total_span = std::max(1, psb.visible_span + psb.max_scroll);
+        const int thumb_h = std::clamp(
+            static_cast<int>(static_cast<float>(track_h) * static_cast<float>(psb.visible_span) / static_cast<float>(total_span)),
+            24, track_h);
+        const int travel = std::max(0, track_h - thumb_h);
+        const int thumb_top = psb.track_rc.top + (travel > 0
+            ? static_cast<int>(static_cast<float>(travel) * static_cast<float>(std::clamp(psb.scroll_pos, 0, psb.max_scroll)) / static_cast<float>(psb.max_scroll))
+            : 0);
+        RECT thumb_rc{psb.track_rc.left + 1, thumb_top + 1, psb.track_rc.right - 1, thumb_top + thumb_h - 1};
+        const bool active_drag = (dragging_scrollbar_id_ == psb.scroll_id);
+        draw_round_box(hdc, thumb_rc, active_drag ? kColBorderAcc : RGB(84, 94, 118),
+            active_drag ? kColText : kColBorder, 3);
+        scrollbars_.push_back(ScrollbarState{psb.track_rc, psb.max_scroll, psb.scroll_id});
+        RECT hit_rc{psb.track_rc.left - 4, psb.track_rc.top, psb.track_rc.right + 4, psb.track_rc.bottom};
+        add_hit(hit_rc, kHitScrollbar, psb.scroll_id);
     }
 
     SetMapMode(hdc, MM_TEXT);
