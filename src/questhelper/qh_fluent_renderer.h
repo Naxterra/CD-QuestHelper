@@ -20,6 +20,29 @@ enum class FluentFont : uint8_t {
     Small = 4,
 };
 
+enum class FluentSurface : uint8_t {
+    Panel = 0,
+    Card = 1,
+    CardSelected = 2,
+    Button = 3,
+    ButtonAccent = 4,
+    ButtonDanger = 5,
+    Input = 6,
+    Pill = 7,
+};
+
+enum class NavIconKind : uint8_t {
+    Quests = 0,
+    Memories = 1,
+    Bounties = 2,
+    Teleporters = 3,
+    Nearby = 4,
+    Completion = 5,
+    Puzzles = 6,
+    Vendors = 7,
+    Settings = 8,
+};
+
 class FluentRenderer {
 public:
     FluentRenderer() = default;
@@ -41,13 +64,19 @@ public:
 
     void push_clip(const RECT& rc) noexcept;
     void pop_clip() noexcept;
+    void set_offset(float ox, float oy) noexcept;
 
     void fill_rect(const RECT& rc, COLORREF col, float alpha = 1.0f) noexcept;
-    void draw_round_box(const RECT& rc, COLORREF fill, COLORREF border, float radius = 6.0f,
+    void draw_line(float x1, float y1, float x2, float y2, COLORREF col, float alpha = 1.0f, float stroke = 1.0f) noexcept;
+    void draw_round_box(const RECT& rc, COLORREF fill, COLORREF border, float radius = 8.0f,
                         bool hovered = false, float fill_alpha = 1.0f) noexcept;
+    void draw_nav_rail_bg(int rail_w, int logical_h) noexcept;
+    void draw_nav_icon(NavIconKind kind, float cx, float cy, COLORREF col, bool active) noexcept;
+    void draw_brand_emblem(float cx, float cy) noexcept;
     void draw_accent_pill(float x, float y, float w, float h, COLORREF col, float alpha = 1.0f) noexcept;
     void draw_toggle_switch(const RECT& rc, bool on, bool hovered) noexcept;
     void draw_progress_bar(const RECT& rc, float fraction, COLORREF fill_col) noexcept;
+    void draw_floating_scrollbar(const RECT& thumb_rc, bool active_or_hovered) noexcept;
     void draw_window_frame(int logical_w, int logical_h, COLORREF border_col) noexcept;
 
     void draw_text_line(FluentFont font, const RECT& rc, const std::wstring& text,
@@ -59,6 +88,7 @@ private:
     bool ensure_render_target(HWND hwnd) noexcept;
     void recreate_text_formats(UiLanguage lang) noexcept;
     IDWriteTextFormat* format_for(FluentFont font) const noexcept;
+    void fill_vertical_gradient(const D2D1_ROUNDED_RECT& rr, D2D1_COLOR_F top_col, D2D1_COLOR_F bot_col) noexcept;
     static D2D1_COLOR_F to_d2d_color(COLORREF c, float alpha = 1.0f) noexcept;
     static D2D1_COLOR_F brighten(COLORREF c, float delta, float alpha = 1.0f) noexcept;
 
@@ -80,8 +110,11 @@ private:
     UiLanguage font_lang_ = UiLanguage::English;
     bool acrylic_active_ = false;
     bool in_frame_ = false;
-    int logical_w_ = 940;
-    int logical_h_ = 620;
+    int logical_w_ = 1104;
+    int logical_h_ = 640;
+    float scale_x_ = 1.0f;
+    float scale_y_ = 1.0f;
+    float surface_alpha_scale_ = 1.0f;
 };
 
 } // namespace nax::qh

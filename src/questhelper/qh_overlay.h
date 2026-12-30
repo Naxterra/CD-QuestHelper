@@ -212,8 +212,8 @@ private:
     static constexpr FluentFont font_body_ = FluentFont::Body;
     static constexpr FluentFont font_bold_ = FluentFont::Bold;
     static constexpr FluentFont font_small_ = FluentFont::Small;
-    int current_win_w_ = 940;
-    int current_win_h_ = 620;
+    int current_win_w_ = 1104;
+    int current_win_h_ = 640;
     uint16_t applied_scale_percent_ = kDefaultUiScalePercent;
     uint8_t applied_opacity_ = 242;
     bool applied_acrylic_ = true;
@@ -225,9 +225,8 @@ private:
     bool has_saved_floating_rc_ = false;
     POINT hover_logical_{-1, -1};
     bool tracking_mouse_leave_ = false;
-    float tab_indicator_x_ = 14.0f;
-    float tab_indicator_w_ = 66.0f;
-    bool tab_indicator_init_ = false;
+    float nav_indicator_y_ = 70.0f;
+    bool nav_indicator_init_ = false;
     bool anim_timer_active_ = false;
 };
 

@@ -13,9 +13,11 @@ namespace nax::qh {
 
 namespace {
 
-constexpr int kWinWidth = 940;
-constexpr int kWinHeight = 620;
-constexpr int kHeaderHeight = 46;
+constexpr int kNavRailWidth = 164;
+constexpr int kWinWidth = 940; // Content pane logical width (0..940 inside content offset)
+constexpr int kFullWinWidth = kNavRailWidth + kWinWidth; // 1104 total logical width
+constexpr int kWinHeight = 640;
+constexpr int kHeaderHeight = 48;
 constexpr int kTabHeight = 34;
 constexpr int kLeftPaneWidth = 345;
 constexpr int kPad = 14;
@@ -580,7 +582,7 @@ void QuestOverlay::run_ui_loop() {
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         kClassName,
         L"Nax-QuestHelper",
-        WS_POPUP,
+        WS_POPUP | WS_THICKFRAME | WS_CAPTION,
         80, 80, current_win_w_, current_win_h_,
         nullptr, nullptr, hinst, this);
 
@@ -639,7 +641,7 @@ bool QuestOverlay::is_current_position_on_screen() const noexcept {
 void QuestOverlay::compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept {
     const uint16_t clamped_pct = std::clamp(scale_percent, kMinUiScalePercent, kMaxUiScalePercent);
     const double req_scale = static_cast<double>(clamped_pct) / 100.0;
-    int w = static_cast<int>(std::lround(static_cast<double>(kWinWidth) * req_scale));
+    int w = static_cast<int>(std::lround(static_cast<double>(kFullWinWidth) * req_scale));
     int h = static_cast<int>(std::lround(static_cast<double>(kWinHeight) * req_scale));
 
     RECT mon_rc{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
@@ -652,12 +654,12 @@ void QuestOverlay::compute_scaled_window_size(HWND hwnd, uint16_t scale_percent,
             mon_rc = mi.rcMonitor;
         }
     }
-    const int max_w = std::max<int>(640, static_cast<int>(mon_rc.right - mon_rc.left) - 24);
+    const int max_w = std::max<int>(720, static_cast<int>(mon_rc.right - mon_rc.left) - 24);
     const int max_h = std::max<int>(422, static_cast<int>(mon_rc.bottom - mon_rc.top) - 24);
     if (w > max_w || h > max_h) {
-        const double fit = std::min(static_cast<double>(max_w) / static_cast<double>(kWinWidth),
+        const double fit = std::min(static_cast<double>(max_w) / static_cast<double>(kFullWinWidth),
                                     static_cast<double>(max_h) / static_cast<double>(kWinHeight));
-        w = std::max<int>(640, static_cast<int>(std::lround(static_cast<double>(kWinWidth) * fit)));
+        w = std::max<int>(720, static_cast<int>(std::lround(static_cast<double>(kFullWinWidth) * fit)));
         h = std::max<int>(422, static_cast<int>(std::lround(static_cast<double>(kWinHeight) * fit)));
     }
     out_w = w;
@@ -719,7 +721,7 @@ POINT QuestOverlay::client_to_logical(int px, int py) const noexcept {
     const int w = std::max(1, current_win_w_);
     const int h = std::max(1, current_win_h_);
     return POINT{
-        (px * kWinWidth) / w,
+        (px * kFullWinWidth) / w,
         (py * kWinHeight) / h,
     };
 }
@@ -759,19 +761,19 @@ void QuestOverlay::position_docked_sidebar(HWND hwnd) {
         }
     }
 
-    const int avail_w = std::max<int>(640, static_cast<int>(target.right - target.left));
+    const int avail_w = std::max<int>(720, static_cast<int>(target.right - target.left));
     const int avail_h = std::max<int>(420, static_cast<int>(target.bottom - target.top));
-    int scaled_w = kWinWidth;
+    int scaled_w = kFullWinWidth;
     int scaled_h = kWinHeight;
     compute_scaled_window_size(hwnd, applied_scale_percent_, scaled_w, scaled_h);
 
     // Keep docked sidebar compact (at most 42% of game window width) so the center of the World Map stays clear.
-    const int max_dock_w = std::max<int>(640, static_cast<int>(static_cast<double>(avail_w) * 0.42));
+    const int max_dock_w = std::max<int>(720, static_cast<int>(static_cast<double>(avail_w) * 0.42));
     int dock_w = std::min(scaled_w, max_dock_w);
-    int dock_h = static_cast<int>(std::lround(static_cast<double>(dock_w) * (static_cast<double>(kWinHeight) / static_cast<double>(kWinWidth))));
+    int dock_h = static_cast<int>(std::lround(static_cast<double>(dock_w) * (static_cast<double>(kWinHeight) / static_cast<double>(kFullWinWidth))));
     if (dock_h > avail_h - 48) {
         dock_h = avail_h - 48;
-        dock_w = std::max<int>(640, static_cast<int>(std::lround(static_cast<double>(dock_h) * (static_cast<double>(kWinWidth) / static_cast<double>(kWinHeight)))));
+        dock_w = std::max<int>(720, static_cast<int>(std::lround(static_cast<double>(dock_h) * (static_cast<double>(kFullWinWidth) / static_cast<double>(kWinHeight)))));
     }
 
     const int x = static_cast<int>(target.right) - dock_w - 14;
@@ -1073,6 +1075,13 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        case WM_NCCALCSIZE:
+            if (wp == TRUE) {
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCHITTEST:
+            return HTCLIENT;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT:
@@ -1280,7 +1289,7 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 void QuestOverlay::handle_mouse_wheel(HWND hwnd, int x, int /*y*/, int delta) {
     const int step = (delta > 0) ? -1 : 1;
     if (active_tab_ == 0) {
-        if (x < kLeftPaneWidth + kPad) {
+        if (x < kNavRailWidth + kLeftPaneWidth + kPad) {
             list_scroll_ = std::max(0, list_scroll_ + step * 2);
         } else {
             detail_scroll_ = std::clamp(detail_scroll_ + step * 36, 0, std::max(0, last_max_detail_scroll_));
@@ -2135,7 +2144,7 @@ void QuestOverlay::paint(HWND hwnd) {
         snap_ptr = snapshot_;
     }
 
-    if (!renderer_.begin_frame(hwnd, kWinWidth, kWinHeight, cfg_copy.overlay_opacity)) {
+    if (!renderer_.begin_frame(hwnd, kFullWinWidth, kWinHeight, cfg_copy.overlay_opacity)) {
         EndPaint(hwnd, &ps);
         return;
     }
@@ -2151,17 +2160,22 @@ void QuestOverlay::paint(HWND hwnd) {
         int scroll_id = -1;
     };
     std::vector<PendingScrollbar> pending_scrollbars;
+    int content_ox = 0;
     auto is_hovered = [&](const RECT& rc) -> bool {
-        return hover_logical_.x >= 0 && PtInRect(&rc, hover_logical_) != FALSE;
+        if (hover_logical_.x < 0) return false;
+        POINT adj{hover_logical_.x - content_ox, hover_logical_.y};
+        return PtInRect(&rc, adj) != FALSE;
     };
     auto add_hit = [&](const RECT& rc, int kind, int arg1 = 0, uint32_t key1 = 0, uint32_t key2 = 0) {
-        hit_rects_.push_back(HitRect{rc, kind, arg1, key1, key2});
+        RECT abs_rc{rc.left + content_ox, rc.top, rc.right + content_ox, rc.bottom};
+        hit_rects_.push_back(HitRect{abs_rc, kind, arg1, key1, key2});
     };
     auto draw_scrollbar = [&](RECT track_rc, int scroll_pos, int max_scroll, int visible_span, int scroll_id) {
         if (max_scroll <= 0 || track_rc.bottom - track_rc.top < 28) {
             return;
         }
-        pending_scrollbars.push_back(PendingScrollbar{track_rc, scroll_pos, max_scroll, visible_span, scroll_id});
+        RECT abs_track{track_rc.left + content_ox, track_rc.top, track_rc.right + content_ox, track_rc.bottom};
+        pending_scrollbars.push_back(PendingScrollbar{abs_track, scroll_pos, max_scroll, visible_span, scroll_id});
     };
 
     static const QuestWorldSnapshot kEmptySnap{};
@@ -2184,59 +2198,16 @@ void QuestOverlay::paint(HWND hwnd) {
         }
     };
 
-    // Header bar (translucent Fluent surface over Windows 11 Acrylic backdrop)
-    RECT hdr_rc{1, 1, kWinWidth - 1, kHeaderHeight};
-    fill_solid_rect(hdc, hdr_rc, kColPanel);
-    renderer_.draw_accent_pill(1.0f, 1.0f, static_cast<float>(kWinWidth - 2), 2.5f, kColAccent, 0.95f);
+    // =========================================================================
+    // 1. Left Fluent NavigationView Rail (x = 0 .. kNavRailWidth)
+    // =========================================================================
+    renderer_.draw_nav_rail_bg(kNavRailWidth, kWinHeight);
+    renderer_.draw_brand_emblem(24.0f, 25.0f);
+    draw_text_line(hdc, font_bold_, RECT{40, 10, kNavRailWidth - 8, 28}, L"QuestHelper", kColText);
+    draw_text_line(hdc, font_small_, RECT{40, 26, kNavRailWidth - 8, 42}, kQuestHelperVersionW, kColGold);
+    renderer_.draw_line(12.0f, static_cast<float>(kHeaderHeight), static_cast<float>(kNavRailWidth - 12),
+                        static_cast<float>(kHeaderHeight), RGB(255, 255, 255), 0.08f, 1.0f);
 
-    const std::wstring title_txt = std::wstring(L"Nax-QuestHelper ") + kQuestHelperVersionW;
-    draw_text_line(hdc, font_title_, RECT{16, 6, 260, kHeaderHeight}, title_txt, kColText);
-
-    // Player coordinates badge
-    std::wstring status_txt = snap_copy.world_ready
-        ? (tr(L"Pos ", L"Pos ", L"坐标 ") + utf8_to_wide(format_coords(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)))
-        : tr(L"Waiting for game world...", L"Warte auf Spielwelt...", L"等待进入游戏世界...");
-    draw_text_line(hdc, font_small_, RECT{240, 8, 520, kHeaderHeight}, status_txt,
-        snap_copy.world_ready ? kColMuted : kColGold);
-
-    // Header buttons: Dock/Float (when World Map open or docked), Clear Pin (if pinned), Refresh, EN/DE/中文, Close
-    RECT rc_close{kWinWidth - 40, 10, kWinWidth - 12, 36};
-    draw_round_box(hdc, rc_close, kColBtn, kColBorder, 5, is_hovered(rc_close));
-    draw_text_line(hdc, font_bold_, rc_close, L"X", kColText, DT_CENTER);
-    add_hit(rc_close, kHitClose);
-
-    RECT rc_lang{kWinWidth - 94, 10, kWinWidth - 48, 36};
-    draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 5, is_hovered(rc_lang));
-    draw_text_line(hdc, font_bold_, rc_lang, tr(L"EN", L"DE", L"中文"), kColGold, DT_CENTER);
-    add_hit(rc_lang, kHitLang);
-
-    RECT rc_ref{kWinWidth - 186, 10, kWinWidth - 102, 36};
-    draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 5, is_hovered(rc_ref));
-    draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis.", L"刷新"), kColText, DT_CENTER);
-    add_hit(rc_ref, kHitRefresh);
-
-    int next_hdr_right = kWinWidth - 194;
-    if (snap_copy.active_pin.has_mod_pin) {
-        RECT rc_clr{next_hdr_right - 100, 10, next_hdr_right, 36};
-        draw_round_box(hdc, rc_clr, kColBtnDanger, RGB(204, 72, 72), 5, is_hovered(rc_clr));
-        draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen", L"清除标记"), kColText, DT_CENTER);
-        add_hit(rc_clr, kHitClearPin);
-        next_hdr_right = rc_clr.left - 8;
-    }
-
-    if (world_map_open_ || docked_for_world_map_) {
-        RECT rc_dock{next_hdr_right - 84, 10, next_hdr_right, 36};
-        draw_round_box(hdc, rc_dock, docked_for_world_map_ ? kColToggleOnBg : kColBtn,
-                       docked_for_world_map_ ? kColToggleOnBd : kColBorder, 5, is_hovered(rc_dock));
-        draw_text_line(hdc, font_small_, rc_dock,
-            docked_for_world_map_ ? tr(L"Map Dock", L"Angedockt", L"已停靠") : tr(L"Dock Map", L"Andocken", L"停靠地图"),
-            docked_for_world_map_ ? kColGreen : kColText, DT_CENTER);
-        add_hit(rc_dock, kHitDockToggle);
-        next_hdr_right = rc_dock.left - 8;
-    }
-
-    // Tab Bar (9 tabs) with smooth animated Fluent accent indicator
-    const int tab_y = kHeaderHeight + 4;
     const uint32_t mem_remaining = (snap_copy.memory_fragments.size() >= snap_copy.memory_learned_count)
         ? static_cast<uint32_t>(snap_copy.memory_fragments.size() - snap_copy.memory_learned_count)
         : 0u;
@@ -2247,68 +2218,175 @@ void QuestOverlay::paint(HWND hwnd) {
         ? static_cast<uint32_t>(snap_copy.teleporters.size() - snap_copy.teleporter_unlocked_count)
         : 0u;
 
-    std::wstring tab_labels[9];
-    tab_labels[0] = tr(L"Quests", L"Quests", L"任务");
-    tab_labels[1] = tr(L"Memories", L"Erinner.", L"记忆") + (snap_copy.memory_fragments_ready ? (L" (" + std::to_wstring(mem_remaining) + L")") : L"");
-    tab_labels[2] = tr(L"Bounties", L"Kopfgeld", L"悬赏") + (snap_copy.bounties_ready ? (L" (" + std::to_wstring(bty_remaining) + L")") : L"");
-    tab_labels[3] = tr(L"Teleporters", L"Teleporter", L"传送点") + (snap_copy.teleporters_ready ? (L" (" + std::to_wstring(tp_remaining) + L")") : L"");
-    tab_labels[4] = tr(L"Nearby", L"In Naehe", L"附近");
-    tab_labels[5] = snap_copy.cleanup_route.active ? tr(L"Completion*", L"Fortschr.*", L"完成度*") : tr(L"Completion", L"Fortschritt", L"完成度");
-    tab_labels[6] = tr(L"Puzzles & Abyss", L"Raetsel & Abyss", L"谜题与深渊");
-    tab_labels[7] = tr(L"Vendors", L"Haendler", L"商人");
-    tab_labels[8] = tr(L"Settings", L"Optionen", L"设置");
+    const std::wstring nav_labels[9] = {
+        tr(L"Quests", L"Quests", L"任务"),
+        tr(L"Memories", L"Erinner.", L"记忆"),
+        tr(L"Bounties", L"Kopfgeld", L"悬赏"),
+        tr(L"Teleporters", L"Teleporter", L"传送点"),
+        tr(L"Nearby", L"In Naehe", L"附近"),
+        snap_copy.cleanup_route.active ? tr(L"Completion*", L"Fortschr.*", L"完成度*") : tr(L"Completion", L"Fortschritt", L"完成度"),
+        tr(L"Puzzles & Abyss", L"Raetsel & Abyss", L"谜题与深渊"),
+        tr(L"Vendors", L"Haendler", L"商人"),
+        tr(L"Settings", L"Optionen", L"设置"),
+    };
+    const std::wstring page_titles[9] = {
+        tr(L"Quests & Objectives", L"Quests & Ziele", L"任务与目标"),
+        tr(L"Visione Memory Fragments", L"Visione-Erinnerungsfragmente", L"视觉记忆碎片"),
+        tr(L"Regional Bounties", L"Regionale Kopfgelder", L"地区悬赏"),
+        tr(L"Abyss Nexus Teleporters", L"Abyss-Nexus-Teleporter", L"深渊枢纽传送点"),
+        tr(L"Nearby Loot, Crops & NPCs", L"Beute, Ressourcen & NPCs", L"附近战利品与资源"),
+        tr(L"100% Completion & Route", L"100% Fortschritt & Route", L"100% 完成度与路线"),
+        tr(L"Puzzles & Abyss Guide", L"Raetsel- & Abyss-Guide", L"谜题与深渊指南"),
+        tr(L"Nearby Vendors & Items", L"Haendler & Sortiment", L"附近商人与商品"),
+        tr(L"Settings & Hotkeys", L"Einstellungen & Tasten", L"设置与快捷键"),
+    };
+    const std::wstring nav_badges[9] = {
+        L"",
+        snap_copy.memory_fragments_ready ? std::to_wstring(mem_remaining) : L"",
+        snap_copy.bounties_ready ? std::to_wstring(bty_remaining) : L"",
+        snap_copy.teleporters_ready ? std::to_wstring(tp_remaining) : L"",
+        L"",
+        snap_copy.cleanup_route.active ? L"ON" : L"",
+        L"",
+        L"",
+        L"",
+    };
 
-    const int tab_widths[9] = {66, 110, 102, 116, 68, 98, 116, 74, 74};
-    int tx = kPad;
-    float target_ind_x = static_cast<float>(kPad);
-    float target_ind_w = static_cast<float>(tab_widths[0]);
+    const int nav_top = kHeaderHeight + 12;
+    const int nav_item_h = 36;
+    const int nav_gap = 4;
+    float target_ind_y = static_cast<float>(nav_top + 8);
     for (int i = 0; i < 9; ++i) {
-        const int tw = tab_widths[i];
-        RECT trc{tx, tab_y, tx + tw, tab_y + kTabHeight};
+        const int y0 = nav_top + i * (nav_item_h + nav_gap);
+        RECT nrc{10, y0, kNavRailWidth - 10, y0 + nav_item_h};
         const bool sel = (active_tab_ == i);
+        const bool hov = is_hovered(nrc);
         if (sel) {
-            target_ind_x = static_cast<float>(tx) + 8.0f;
-            target_ind_w = static_cast<float>(tw) - 16.0f;
+            target_ind_y = static_cast<float>(y0) + 8.0f;
+            draw_round_box(hdc, nrc, RGB(36, 48, 68), RGB(92, 162, 232), 6, hov);
+        } else if (hov) {
+            draw_round_box(hdc, nrc, RGB(34, 39, 52), RGB(52, 58, 74), 6, true);
         }
-        draw_round_box(hdc, trc, sel ? kColCardSel : kColPanel, sel ? kColBorderAcc : kColBorder, 6, is_hovered(trc));
+        const COLORREF icol = (i == 5 && snap_copy.cleanup_route.active)
+            ? kColGreen
+            : (sel ? kColBlue : (hov ? kColText : kColMuted));
+        renderer_.draw_nav_icon(static_cast<NavIconKind>(i), static_cast<float>(nrc.left + 18),
+                                static_cast<float>(y0 + nav_item_h / 2), icol, sel);
+
+        const int text_right = nav_badges[i].empty() ? (nrc.right - 8) : (nrc.right - 40);
         const COLORREF tcol = (i == 5 && snap_copy.cleanup_route.active) ? kColGreen : (sel ? kColText : kColMuted);
-        draw_text_line(hdc, font_bold_, trc, tab_labels[i], tcol, DT_CENTER);
-        add_hit(trc, kHitTab, i);
-        tx += tw + 4;
+        draw_text_line(hdc, sel ? font_bold_ : font_body_, RECT{nrc.left + 34, y0, text_right, y0 + nav_item_h},
+            nav_labels[i], tcol);
+
+        if (!nav_badges[i].empty()) {
+            RECT brc{nrc.right - 36, y0 + 9, nrc.right - 6, y0 + nav_item_h - 9};
+            const bool is_on = (i == 5 && snap_copy.cleanup_route.active);
+            draw_round_box(hdc, brc, is_on ? kColToggleOnBg : RGB(24, 28, 38),
+                           is_on ? kColToggleOnBd : RGB(52, 58, 74), 8);
+            draw_text_line(hdc, font_small_, brc, nav_badges[i], is_on ? kColGreen : kColGold, DT_CENTER);
+        }
+        add_hit(nrc, kHitTab, i);
     }
 
-    if (!tab_indicator_init_) {
-        tab_indicator_x_ = target_ind_x;
-        tab_indicator_w_ = target_ind_w;
-        tab_indicator_init_ = true;
+    // Smooth 60fps animated Fluent vertical left indicator pill on the NavigationView rail
+    if (!nav_indicator_init_) {
+        nav_indicator_y_ = target_ind_y;
+        nav_indicator_init_ = true;
     } else {
-        const float dx = target_ind_x - tab_indicator_x_;
-        const float dw = target_ind_w - tab_indicator_w_;
-        if (std::fabs(dx) > 0.6f || std::fabs(dw) > 0.6f) {
-            tab_indicator_x_ += dx * 0.32f;
-            tab_indicator_w_ += dw * 0.32f;
+        const float dy = target_ind_y - nav_indicator_y_;
+        if (std::fabs(dy) > 0.6f) {
+            nav_indicator_y_ += dy * 0.32f;
             if (!anim_timer_active_) {
                 SetTimer(hwnd, kTimerAnimId, 16, nullptr);
                 anim_timer_active_ = true;
             }
         } else {
-            tab_indicator_x_ = target_ind_x;
-            tab_indicator_w_ = target_ind_w;
+            nav_indicator_y_ = target_ind_y;
             if (anim_timer_active_) {
                 KillTimer(hwnd, kTimerAnimId);
                 anim_timer_active_ = false;
             }
         }
     }
-    renderer_.draw_accent_pill(tab_indicator_x_, static_cast<float>(tab_y + kTabHeight - 3), tab_indicator_w_, 2.5f, kColBlue, 0.98f);
+    renderer_.draw_accent_pill(12.0f, nav_indicator_y_, 3.2f, 20.0f, kColBlue, 0.98f);
 
-    // Active Pin status strip in header bar so all 9 tabs fit cleanly without clipping
-    if (snap_copy.active_pin.has_mod_pin && next_hdr_right > 440) {
-        std::wstring pin_str = tr(L"Pin: ", L"Pin: ", L"标记: ") + utf8_to_wide(snap_copy.active_pin.label);
-        draw_text_line(hdc, font_small_, RECT{430, 8, next_hdr_right, kHeaderHeight}, pin_str, kColGold, DT_RIGHT);
+    // Bottom live status card inside the Navigation Rail
+    RECT rail_stat{10, kWinHeight - 104, kNavRailWidth - 10, kWinHeight - 12};
+    draw_round_box(hdc, rail_stat, kColCard, kColBorder, 7);
+    draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 6, rail_stat.right - 8, rail_stat.top + 22},
+        snap_copy.world_ready ? tr(L"PLAYER POS", L"POSITION", L"玩家坐标") : tr(L"STATUS", L"STATUS", L"状态"),
+        kColDim);
+    std::wstring coord_short = snap_copy.world_ready
+        ? utf8_to_wide(format_coords(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z))
+        : tr(L"Waiting...", L"Warte...", L"等待中...");
+    draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 22, rail_stat.right - 8, rail_stat.top + 40},
+        coord_short, snap_copy.world_ready ? kColText : kColGold);
+    if (snap_copy.active_pin.has_mod_pin) {
+        renderer_.draw_line(static_cast<float>(rail_stat.left + 8), static_cast<float>(rail_stat.top + 45),
+                            static_cast<float>(rail_stat.right - 8), static_cast<float>(rail_stat.top + 45),
+                            RGB(255, 255, 255), 0.08f, 1.0f);
+        draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 48, rail_stat.right - 8, rail_stat.top + 64},
+            tr(L"ACTIVE PIN", L"AKTIVER PIN", L"当前标记"), kColGold);
+        draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 64, rail_stat.right - 8, rail_stat.bottom - 6},
+            utf8_to_wide(snap_copy.active_pin.label), kColText);
+    } else {
+        draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 52, rail_stat.right - 8, rail_stat.bottom - 8},
+            renderer_.is_acrylic_active() ? L"Fluent Acrylic" : L"Fluent Layered", kColDim);
     }
 
-    const int body_y = tab_y + kTabHeight + 10;
+    // =========================================================================
+    // 2. Top Page Header Bar (x = kNavRailWidth .. kFullWinWidth, y = 0 .. kHeaderHeight)
+    // =========================================================================
+    const int page_idx = std::clamp(active_tab_, 0, 8);
+    draw_text_line(hdc, font_title_, RECT{kNavRailWidth + kPad, 6, kFullWinWidth - 380, kHeaderHeight},
+        page_titles[page_idx], kColText);
+    renderer_.draw_line(static_cast<float>(kNavRailWidth + kPad), static_cast<float>(kHeaderHeight),
+                        static_cast<float>(kFullWinWidth - kPad), static_cast<float>(kHeaderHeight),
+                        RGB(255, 255, 255), 0.08f, 1.0f);
+
+    // Header buttons: Close (Windows 11 red hover), Language, Refresh, Clear Pin, Map Dock
+    RECT rc_close{kFullWinWidth - 42, 10, kFullWinWidth - 12, 38};
+    const bool close_hov = is_hovered(rc_close);
+    draw_round_box(hdc, rc_close, close_hov ? kColBtnDanger : kColBtn, close_hov ? RGB(220, 76, 84) : kColBorder, 6, close_hov);
+    draw_text_line(hdc, font_bold_, rc_close, L"\x00D7", kColText, DT_CENTER);
+    add_hit(rc_close, kHitClose);
+
+    RECT rc_lang{kFullWinWidth - 96, 10, kFullWinWidth - 50, 38};
+    draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 6, is_hovered(rc_lang));
+    draw_text_line(hdc, font_bold_, rc_lang, tr(L"EN", L"DE", L"中文"), kColGold, DT_CENTER);
+    add_hit(rc_lang, kHitLang);
+
+    RECT rc_ref{kFullWinWidth - 188, 10, kFullWinWidth - 104, 38};
+    draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 6, is_hovered(rc_ref));
+    draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis.", L"刷新"), kColText, DT_CENTER);
+    add_hit(rc_ref, kHitRefresh);
+
+    int next_hdr_right = kFullWinWidth - 196;
+    if (snap_copy.active_pin.has_mod_pin) {
+        RECT rc_clr{next_hdr_right - 98, 10, next_hdr_right, 38};
+        draw_round_box(hdc, rc_clr, kColBtnDanger, RGB(204, 72, 72), 6, is_hovered(rc_clr));
+        draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen", L"清除标记"), kColText, DT_CENTER);
+        add_hit(rc_clr, kHitClearPin);
+        next_hdr_right = rc_clr.left - 8;
+    }
+
+    if (world_map_open_ || docked_for_world_map_) {
+        RECT rc_dock{next_hdr_right - 88, 10, next_hdr_right, 38};
+        draw_round_box(hdc, rc_dock, docked_for_world_map_ ? kColToggleOnBg : kColBtn,
+                       docked_for_world_map_ ? kColToggleOnBd : kColBorder, 6, is_hovered(rc_dock));
+        draw_text_line(hdc, font_small_, rc_dock,
+            docked_for_world_map_ ? tr(L"Map Dock", L"Angedockt", L"已停靠") : tr(L"Dock Map", L"Andocken", L"停靠地图"),
+            docked_for_world_map_ ? kColGreen : kColText, DT_CENTER);
+        add_hit(rc_dock, kHitDockToggle);
+        next_hdr_right = rc_dock.left - 8;
+    }
+
+    // =========================================================================
+    // 3. Content Area (translated by +kNavRailWidth so all 9 tabs use 0..kWinWidth)
+    // =========================================================================
+    content_ox = kNavRailWidth;
+    renderer_.set_offset(static_cast<float>(kNavRailWidth), 0.0f);
+    const int body_y = kHeaderHeight + 10;
     const int body_h = kWinHeight - body_y - kPad;
 
     if (active_tab_ == 0) {
@@ -4237,9 +4315,12 @@ void QuestOverlay::paint(HWND hwnd) {
             kColMuted);
     }
 
-    // Paint all active scrollbars last so they always render and hit-test above list row cards.
+    // Restore full-window origin before painting floating scrollbars and outer glass rim.
+    content_ox = 0;
+    renderer_.set_offset(0.0f, 0.0f);
+
+    // Paint thin modern Fluent floating scrollbars above list row cards.
     for (const auto& psb : pending_scrollbars) {
-        draw_round_box(hdc, psb.track_rc, kColInputBg, kColBorder, 3);
         const int track_h = static_cast<int>(psb.track_rc.bottom - psb.track_rc.top);
         const int total_span = std::max(1, psb.visible_span + psb.max_scroll);
         const int thumb_h = std::clamp(
@@ -4249,16 +4330,16 @@ void QuestOverlay::paint(HWND hwnd) {
         const int thumb_top = psb.track_rc.top + (travel > 0
             ? static_cast<int>(static_cast<float>(travel) * static_cast<float>(std::clamp(psb.scroll_pos, 0, psb.max_scroll)) / static_cast<float>(psb.max_scroll))
             : 0);
-        RECT thumb_rc{psb.track_rc.left + 1, thumb_top + 1, psb.track_rc.right - 1, thumb_top + thumb_h - 1};
         const bool active_drag = (dragging_scrollbar_id_ == psb.scroll_id);
-        draw_round_box(hdc, thumb_rc, active_drag ? kColBorderAcc : RGB(84, 94, 118),
-            active_drag ? kColText : kColBorder, 3);
-        scrollbars_.push_back(ScrollbarState{psb.track_rc, psb.max_scroll, psb.scroll_id});
         RECT hit_rc{psb.track_rc.left - 4, psb.track_rc.top, psb.track_rc.right + 4, psb.track_rc.bottom};
+        const bool sb_hov = active_drag || is_hovered(hit_rc);
+        RECT thumb_rc{psb.track_rc.left + (sb_hov ? 1 : 2), thumb_top + 1, psb.track_rc.right - 1, thumb_top + thumb_h - 1};
+        renderer_.draw_floating_scrollbar(thumb_rc, sb_hov);
+        scrollbars_.push_back(ScrollbarState{psb.track_rc, psb.max_scroll, psb.scroll_id});
         add_hit(hit_rc, kHitScrollbar, psb.scroll_id);
     }
 
-    renderer_.draw_window_frame(kWinWidth, kWinHeight, kColBorder);
+    renderer_.draw_window_frame(kFullWinWidth, kWinHeight, kColBorder);
     renderer_.end_frame();
     EndPaint(hwnd, &ps);
 }
