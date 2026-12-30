@@ -155,6 +155,7 @@ struct ActivePinStatus {
     float y = 0.0f;
     float z = 0.0f;
     std::string label;
+    std::string detail;
 };
 
 struct MemoryFragmentEntry {
@@ -566,7 +567,26 @@ std::string build_quest_map_tooltip_description(
     float player_z,
     float target_x,
     float target_y,
+    float target_z,
+    std::string_view explanation = {});
+
+std::string build_mod_pin_tooltip_description(
+    std::string_view label,
+    std::string_view detail,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
     float target_z);
+
+std::string build_teleporter_map_tooltip_description(
+    const TeleporterEntry& tp,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z);
 
 // Filter and sort quests for UI display (returns indices into `quests`).
 // By default (`show_world_encounters == false`), only accepted in-journal quests (`is_active_journal_quest`)
@@ -673,6 +693,7 @@ bool is_puzzle_gimmick_minimap_texture(uint16_t texture_id) noexcept;
 bool is_mirrorable_minimap_texture(uint16_t texture_id) noexcept;
 const char* world_map_fallback_template_for_minimap_texture(uint16_t texture_id) noexcept;
 const char* minimap_icon_category_label(uint16_t texture_id, UiLanguage lang) noexcept;
+const char* minimap_icon_explanation_hint(uint16_t texture_id, UiLanguage lang) noexcept;
 std::string build_minimap_tooltip_description(
     uint16_t texture_id,
     UiLanguage lang,

@@ -459,6 +459,7 @@ bool QuestOverlay::try_trigger_pin_selected_from_hotkey() noexcept {
         cmd.is_trace_pin = cfg_.pin_use_trace_waypoint;
         cmd.replace_previous = cfg_.replace_previous_mod_pin;
         cmd.label = target->title;
+        cmd.detail = target->description;
         pending_pin_cmd_ = std::move(cmd);
         return true;
     } catch (...) {
@@ -1648,6 +1649,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = q->title + " - " + st->objective_text;
+                        cmd.detail = q->description;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                     }
@@ -1668,6 +1670,15 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = q->title;
+                        for (const auto& step : q->steps) {
+                            if (step.status == StepStatus::Active && !step.objective_text.empty()) {
+                                cmd.detail = step.objective_text;
+                                break;
+                            }
+                        }
+                        if (cmd.detail.empty()) {
+                            cmd.detail = q->description;
+                        }
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                     }
@@ -1707,6 +1718,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                     cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                     cmd.label = found->matched_for + ": " + found->display_name;
+                    cmd.detail = found->matched_for;
                     queue_pin_command_from_ui(cmd);
                     if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                 }
@@ -1854,6 +1866,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                     cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                     cmd.label = "Memory: " + m->title;
+                    cmd.detail = m->description;
                     queue_pin_command_from_ui(cmd);
                     if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                 }
@@ -1894,6 +1907,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = b->title;
+                        cmd.detail = b->description;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                     }
@@ -1914,6 +1928,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = b->title + " (Turn-in)";
+                        cmd.detail = b->region_title;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                     }
@@ -1952,6 +1967,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                     cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                     cmd.label = "Nexus: " + tp->title;
+                    cmd.detail = teleporter_unlock_hint(*tp, cfg_copy.language);
                     queue_pin_command_from_ui(cmd);
                     if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                 }
@@ -1994,6 +2010,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = p.title;
+                        cmd.detail = !p.description.empty() ? p.description : p.subtitle;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                         break;
@@ -2081,6 +2098,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = v.merchant_name;
+                        cmd.detail = !v.merchant_role.empty() ? v.merchant_role : v.unlock_hint;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                         break;
@@ -2123,6 +2141,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                     cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                     cmd.label = p.title;
+                    cmd.detail = p.solution_text;
                     queue_pin_command_from_ui(cmd);
                     if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                 }
@@ -2143,6 +2162,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                     cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                     cmd.label = g.title;
+                    cmd.detail = g.unlock_explanation;
                     queue_pin_command_from_ui(cmd);
                     if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                 }
@@ -2162,6 +2182,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                         cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
                         cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
                         cmd.label = v.merchant_name + ": " + v.item_name;
+                        cmd.detail = !v.unlock_hint.empty() ? v.unlock_hint : v.merchant_role;
                         queue_pin_command_from_ui(cmd);
                         if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
                         break;

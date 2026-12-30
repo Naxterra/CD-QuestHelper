@@ -203,6 +203,7 @@ struct PinCommand {
     bool is_trace_pin = true;
     bool replace_previous = true;
     std::string label;
+    std::string detail;
 };
 
 class QuestGameBridge {
@@ -310,9 +311,11 @@ private:
         QuestCategory category = QuestCategory::Side;
         bool is_world_start_stub = false;
         std::string title;
+        std::string summary;
         ObjectiveCoord start_coord{};
         std::vector<uint32_t> sub_mission_keys;
         std::vector<ObjectiveCoord> sub_coords;
+        std::vector<std::string> sub_titles;
     };
     std::vector<CachedQuestMapCatalogEntry> cached_quest_map_catalog_;
     uint64_t last_quest_map_sync_ms_ = 0;
@@ -369,6 +372,7 @@ private:
     mutable std::mutex pin_mutex_;
     ActivePinStatus active_pin_{};
     std::string pending_pin_label_;
+    std::string pending_pin_detail_;
     bool pin_in_flight_ = false;
     uint64_t pin_in_flight_since_ms_ = 0;
 

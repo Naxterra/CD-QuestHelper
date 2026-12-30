@@ -1010,6 +1010,110 @@ const char* minimap_icon_category_label(uint16_t texture_id, UiLanguage lang) no
     }
 }
 
+const char* minimap_icon_explanation_hint(uint16_t texture_id, UiLanguage lang) noexcept {
+    switch (texture_id) {
+        case kTexTreasureBox:
+            return pick_lang_str(
+                lang,
+                "Open this chest to collect loot and region rewards.",
+                "Oeffne diese Truhe fuer Beute und Regionsbelohnungen.",
+                "打开此宝箱以获取战利品与区域奖励。");
+        case kTexAbyssTreasureBox:
+            return pick_lang_str(
+                lang,
+                "Abyss treasure chest; may require clearing nearby puzzle or enemies.",
+                "Abyss-Schatztruhe; erfordert eventuell ein nahes Raetsel oder Gegner.",
+                "深渊宝箱；可能需要先解开附近机关或击败敌人。");
+        case kTexKnowledgeBoardpaper:
+            return pick_lang_str(
+                lang,
+                "Inspect this note or book to unlock its Knowledge entry.",
+                "Untersuche dieses Buch oder diese Notiz fuer einen Wissenseintrag.",
+                "调查此笔记或书籍以解锁知识条目。");
+        case kTexRequestBoard:
+            return pick_lang_str(
+                lang,
+                "Check this board to pick up local bounties and residents' requests.",
+                "Pruefe dieses Brett fuer lokale Kopfgelder und Bewohner-Auftraege.",
+                "查看此委托板以接取当地悬赏和居民委托。");
+        case kTexNpcPatrigio:
+        case kTexNpcWanderingMerchant:
+        case kTexNpcSmuggler:
+        case kTexNpcLegendary:
+        case kTexNpcSecret:
+        case kTexNpcRare:
+            return pick_lang_str(
+                lang,
+                "Special vendor offering rare or rotating goods.",
+                "Spezialhaendler mit seltenen oder wechselnden Waren.",
+                "出售稀有或轮换商品的特殊商人。");
+        case 0x00E7u:
+        case 0x00EAu:
+        case 0x013Eu:
+        case 0x0149u:
+        case 0x0154u:
+            return pick_lang_str(
+                lang,
+                "Carry or move this power source into a nearby battery slot or conduit.",
+                "Trage oder bewege diese Energiequelle in einen nahen Batterie-Steckplatz.",
+                "搬运此能源或电池并将其放入附近的电池插槽或导管。");
+        case 0x00E8u:
+        case 0x00E9u:
+        case 0x00EBu:
+        case 0x00ECu:
+            return pick_lang_str(
+                lang,
+                "Insert a nearby power source or battery here to power the mechanism.",
+                "Setze hier eine nahe Energiequelle ein, um den Mechanismus zu aktivieren.",
+                "在此插入附近的能源或电池以启动机关。");
+        case 0x00E3u:
+        case 0x00E4u:
+        case 0x00E5u:
+        case 0x00E6u:
+        case 0x012Cu:
+        case 0x012Du:
+        case 0x013Bu:
+            return pick_lang_str(
+                lang,
+                "Activate or toggle this switch to trigger the connected puzzle.",
+                "Betaetige diesen Schalter, um das verbundene Raetsel auszuloesen.",
+                "启动或切换此开关以触发关联的解谜机关。");
+        case 0x00DAu:
+        case 0x00DBu:
+        case 0x00DCu:
+        case 0x00DDu:
+        case 0x00DEu:
+        case 0x00DFu:
+            return pick_lang_str(
+                lang,
+                "Conduct or align energy through this Tesla coil to complete the circuit.",
+                "Leite Energie durch diese Tesla-Spule, um den Stromkreis zu schliessen.",
+                "通过此特斯拉线圈传导或对齐能量以接通电路。");
+        case 0x00E0u:
+        case 0x00E1u:
+        case 0x00E2u:
+        case 0x012Eu:
+        case 0x0140u:
+        case 0x0151u:
+        case 0x0155u:
+        case 0x0164u:
+            return pick_lang_str(
+                lang,
+                "Interactive puzzle component needed to unlock a nearby mechanism.",
+                "Interaktives Raetsel-Bauteil zum Freischalten eines nahen Mechanismus.",
+                "用于解锁附近机关的交互式解谜部件。");
+        default:
+            if (is_puzzle_gimmick_minimap_texture(texture_id)) {
+                return pick_lang_str(
+                    lang,
+                    "Interactive quest or puzzle mechanism; inspect or use Axiom Force nearby.",
+                    "Interaktives Quest- oder Raetselobjekt; untersuchen oder Axiom-Kraft nutzen.",
+                    "任务或解谜交互机关；靠近调查或使用公理之力。");
+            }
+            return "";
+    }
+}
+
 std::string build_minimap_tooltip_description(
     uint16_t texture_id,
     UiLanguage lang,
@@ -1032,6 +1136,11 @@ std::string build_minimap_tooltip_description(
             desc += dir;
         }
         desc += elev;
+    }
+    const char* hint = minimap_icon_explanation_hint(texture_id, lang);
+    if (hint && hint[0] != '\0') {
+        desc += "\n";
+        desc += hint;
     }
     return desc;
 }
@@ -1768,6 +1877,63 @@ const char* quest_category_display_name(QuestCategory category, UiLanguage lang)
     }
 }
 
+namespace {
+
+std::string sanitize_tooltip_explanation(std::string_view raw, size_t max_bytes = 180u) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), max_bytes));
+    bool in_tag = false;
+    bool prev_space = true;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const char c = raw[i];
+        if (c == '<') {
+            in_tag = true;
+            if (!prev_space && !out.empty()) {
+                out.push_back(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if (in_tag) {
+            if (c == '>') {
+                in_tag = false;
+            }
+            continue;
+        }
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!prev_space && !out.empty()) {
+                out.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push_back(c);
+            prev_space = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    if (out.size() > max_bytes) {
+        size_t cut = max_bytes;
+        // Avoid splitting a multi-byte UTF-8 sequence.
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) {
+            --cut;
+        }
+        const size_t sp = out.rfind(' ', cut);
+        if (sp != std::string::npos && sp + 24u >= cut) {
+            cut = sp;
+        }
+        out.resize(cut);
+        while (!out.empty() && out.back() == ' ') {
+            out.pop_back();
+        }
+        out += "...";
+    }
+    return out;
+}
+
+} // namespace
+
 std::string build_quest_map_tooltip_description(
     QuestLifecycleStatus status,
     QuestCategory category,
@@ -1777,7 +1943,8 @@ std::string build_quest_map_tooltip_description(
     float player_z,
     float target_x,
     float target_y,
-    float target_z) {
+    float target_z,
+    std::string_view explanation) {
     std::string desc = quest_lifecycle_display_name(status, lang);
     desc += " - ";
     desc += quest_category_display_name(category, lang);
@@ -1789,6 +1956,77 @@ std::string build_quest_map_tooltip_description(
         desc += " ";
         desc += bearing_to_compass(bearing);
         desc += format_elevation_delta(player_y, target_y);
+    }
+    const std::string clean_exp = sanitize_tooltip_explanation(explanation, 160u);
+    if (!clean_exp.empty()) {
+        desc += "\n";
+        desc += clean_exp;
+    }
+    return desc;
+}
+
+std::string build_mod_pin_tooltip_description(
+    std::string_view label,
+    std::string_view detail,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z,
+    float target_x,
+    float target_y,
+    float target_z) {
+    (void)lang;
+    std::string desc = sanitize_tooltip_explanation(label, 120u);
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(target_x, target_y, target_z)) {
+        const float dist = horizontal_distance(player_x, player_z, target_x, target_z);
+        const float bearing = compute_bearing_deg(player_x, player_z, target_x, target_z);
+        if (!desc.empty()) {
+            desc += "\n";
+        }
+        desc += format_distance(dist);
+        desc += " ";
+        desc += bearing_to_compass(bearing);
+        desc += format_elevation_delta(player_y, target_y);
+    }
+    const std::string clean_detail = sanitize_tooltip_explanation(detail, 180u);
+    if (!clean_detail.empty() && clean_detail != desc) {
+        if (!desc.empty()) {
+            desc += "\n";
+        }
+        desc += clean_detail;
+    }
+    return desc;
+}
+
+std::string build_teleporter_map_tooltip_description(
+    const TeleporterEntry& tp,
+    UiLanguage lang,
+    float player_x,
+    float player_y,
+    float player_z) {
+    std::string desc = pick_lang_str(lang, "Missing", "Fehlt", "未激活");
+    desc += " - ";
+    desc += teleporter_kind_display_name(tp.kind, lang);
+    if (is_coord_nonzero(player_x, player_y, player_z) && is_coord_nonzero(tp.x, tp.y, tp.z)) {
+        const float dist = horizontal_distance(player_x, player_z, tp.x, tp.z);
+        const float bearing = compute_bearing_deg(player_x, player_z, tp.x, tp.z);
+        desc += "  |  ";
+        desc += format_distance(dist);
+        desc += " ";
+        desc += bearing_to_compass(bearing);
+        desc += format_elevation_delta(player_y, tp.y);
+    }
+    const std::string hint = teleporter_unlock_hint(tp, lang);
+    if (!hint.empty()) {
+        desc += "\n";
+        desc += sanitize_tooltip_explanation(hint, 180u);
+    } else {
+        desc += "\n";
+        desc += pick_lang_str(
+            lang,
+            "Stand on the Abyss Nexus pad to activate fast travel.",
+            "Stelle dich auf das Abyss-Nexus-Pad, um die Schnellreise freizuschalten.",
+            "站到深渊节点传送台上即可永久激活快速传送。");
     }
     return desc;
 }

@@ -1970,6 +1970,60 @@ int main(int argc, char** argv) {
         tp_plain.title = "Region Cave";
         CHECK(teleporter_unlock_hint(tp_plain, UiLanguage::English).empty());
     });
+    run_test("world_map_marker_tooltips_include_distance_and_explanations", []() {
+        using namespace nax::qh;
+
+        // 1. Active Mod Pin tooltip includes label, distance, compass, elevation, and sanitized detail.
+        const std::string pin_tt = build_mod_pin_tooltip_description(
+            "Tree of Slumber", "Step 1.<br/>Sword-stab the glowing crystal.",
+            UiLanguage::English, 100.0f, 50.0f, 100.0f, 100.0f, 80.0f, 250.0f);
+        CHECK(pin_tt.find("Tree of Slumber") != std::string::npos);
+        CHECK(pin_tt.find("150 m N") != std::string::npos);
+        CHECK(pin_tt.find("30m") != std::string::npos);
+        CHECK(pin_tt.find("<br/>") == std::string::npos);
+        CHECK(pin_tt.find("Sword-stab") != std::string::npos);
+
+        // 2. Quest marker tooltip includes status, category, distance, and objective explanation.
+        const std::string quest_tt = build_quest_map_tooltip_description(
+            QuestLifecycleStatus::InProgress, QuestCategory::Side, UiLanguage::English,
+            100.0f, 50.0f, 100.0f, 100.0f, 50.0f, 300.0f, "Collect 2 Short Hair Hides");
+        CHECK(quest_tt.find("In Progress") != std::string::npos);
+        CHECK(quest_tt.find("200 m N") != std::string::npos);
+        CHECK(quest_tt.find("Collect 2 Short Hair Hides") != std::string::npos);
+
+        // 3. Unactivated Grey Abyss Nexus tooltip includes distance and specific unlock hint or fallback.
+        TeleporterEntry tp_sky{};
+        tp_sky.title = "Sky Island Nexus #31 (Tree of Slumber)";
+        tp_sky.kind = TeleporterKind::SkyIsland;
+        tp_sky.x = 100.0f; tp_sky.y = 1150.0f; tp_sky.z = 220.0f;
+        const std::string tp_sky_tt = build_teleporter_map_tooltip_description(
+            tp_sky, UiLanguage::English, 100.0f, 50.0f, 100.0f);
+        CHECK(tp_sky_tt.find("Missing") != std::string::npos);
+        CHECK(tp_sky_tt.find("120 m N") != std::string::npos);
+        CHECK(tp_sky_tt.find("Sword-stab") != std::string::npos);
+
+        TeleporterEntry tp_field{};
+        tp_field.title = "Region Cave";
+        tp_field.kind = TeleporterKind::Field;
+        tp_field.x = 200.0f; tp_field.y = 50.0f; tp_field.z = 100.0f;
+        const std::string tp_field_tt = build_teleporter_map_tooltip_description(
+            tp_field, UiLanguage::German, 100.0f, 50.0f, 100.0f);
+        CHECK(tp_field_tt.find("Fehlt") != std::string::npos);
+        CHECK(tp_field_tt.find("100 m E") != std::string::npos);
+        CHECK(tp_field_tt.find("Abyss-Nexus-Pad") != std::string::npos);
+
+        // 4. Puzzle gimmick minimap tooltip includes localized category, distance, and interaction hint.
+        const std::string bat_en = build_minimap_tooltip_description(
+            kTexGimmickKuKuBattery, UiLanguage::English, 100.0f, 50.0f, 100.0f, 100.0f, 50.0f, 150.0f);
+        CHECK(bat_en.find("Power Source / Battery") != std::string::npos);
+        CHECK(bat_en.find("50 m N") != std::string::npos);
+        CHECK(bat_en.find("battery slot") != std::string::npos);
+
+        const std::string bat_zh = build_minimap_tooltip_description(
+            kTexGimmickKuKuBattery, UiLanguage::Chinese, 100.0f, 50.0f, 100.0f, 100.0f, 50.0f, 150.0f);
+        CHECK(bat_zh.find("能源 / 电池") != std::string::npos);
+        CHECK(bat_zh.find("电池插槽") != std::string::npos);
+    });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

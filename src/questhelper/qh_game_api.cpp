@@ -257,6 +257,8 @@ std::atomic<uint32_t> g_non_teleportable_icons_locked{0};
 std::atomic<uint32_t> g_fast_travel_lock_fail_count{0};
 std::unique_ptr<TpKnLookupTable> g_tp_kn_table_owner;
 std::atomic<const TpKnLookupTable*> g_tp_kn_table_ptr{nullptr};
+std::unique_ptr<std::unordered_map<uint64_t, TeleporterEntry>> g_tp_tooltip_map_owner;
+std::atomic<const std::unordered_map<uint64_t, TeleporterEntry>*> g_tp_tooltip_map_ptr{nullptr};
 std::atomic<bool> g_reveal_teleporters_atomic{true};
 std::atomic<bool> g_reveal_unknown_merchants_atomic{true};
 std::atomic<bool> g_mirror_minimap_icons_atomic{true};
@@ -282,6 +284,7 @@ struct QuestMapMarkerDesired {
     QuestCategory category = QuestCategory::Side;
     uint16_t texture_id = 0xFFFFu;
     std::string title;
+    std::string explanation;
     std::string fallback_template;
     float x = 0.0f;
     float y = 0.0f;
@@ -295,6 +298,7 @@ struct DrawnQuestMapMarker {
     QuestLifecycleStatus status = QuestLifecycleStatus::NotStarted;
     QuestCategory category = QuestCategory::Side;
     std::string title;
+    std::string explanation;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
@@ -307,6 +311,7 @@ struct DesiredModPinMarker {
     float y = 0.0f;
     float z = 0.0f;
     std::string label;
+    std::string detail;
 };
 
 std::mutex g_mod_pin_map_mutex;
@@ -323,10 +328,11 @@ struct DrawnModPinMarker {
     float y = 0.0f;
     float z = 0.0f;
     std::string label;
+    std::string detail;
 };
 DrawnModPinMarker g_drawn_mod_pin{};
 
-void publish_desired_mod_pin(bool active, float x, float y, float z, const std::string& label) noexcept {
+void publish_desired_mod_pin(bool active, float x, float y, float z, const std::string& label, const std::string& detail = {}) noexcept {
     try {
         std::lock_guard<std::mutex> lk(g_mod_pin_map_mutex);
         g_desired_mod_pin.active = active && is_coord_nonzero(x, y, z);
@@ -334,6 +340,7 @@ void publish_desired_mod_pin(bool active, float x, float y, float z, const std::
         g_desired_mod_pin.y = y;
         g_desired_mod_pin.z = z;
         g_desired_mod_pin.label = label;
+        g_desired_mod_pin.detail = detail;
         g_mod_pin_sync_requested.store(true, std::memory_order_release);
     } catch (...) {
     }
@@ -4177,6 +4184,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 cur.status = d.status;
                 cur.category = d.category;
                 cur.title = d.title;
+                cur.explanation = d.explanation;
                 const bool moved = horizontal_distance(cur.x, cur.z, d.x, d.z) > 2.0f ||
                                    std::fabs(cur.y - d.y) > 2.0f;
                 const bool missing_on_open = just_opened && wm.find_fn &&
@@ -4247,6 +4255,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 drawn.status = d.status;
                 drawn.category = d.category;
                 drawn.title = d.title;
+                drawn.explanation = d.explanation;
                 drawn.x = d.x;
                 drawn.y = d.y;
                 drawn.z = d.z;
@@ -4352,8 +4361,10 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                     g_drawn_mod_pin.y = desired.y;
                     g_drawn_mod_pin.z = desired.z;
                     g_drawn_mod_pin.label = desired.label;
+                    g_drawn_mod_pin.detail = desired.detail;
                 } else {
                     g_drawn_mod_pin.label = desired.label;
+                    g_drawn_mod_pin.detail = desired.detail;
                     if (!g_drawn_mod_pin.on_minimap && mm.obj && mm.add_fn) {
                         float ppos[3] = {g_drawn_mod_pin.x, g_drawn_mod_pin.y, g_drawn_mod_pin.z};
                         float mm_pin_scale = 1.25f;
@@ -4604,15 +4615,13 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
         const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
         const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
         if (need_open || need_text_reapply) {
+            const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
             RawPlayerState ps{};
             const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
-            std::string desc = g_drawn_mod_pin.label;
-            if (have_player) {
-                const float dist = horizontal_distance(ps.px, ps.pz, g_drawn_mod_pin.x, g_drawn_mod_pin.z);
-                const std::string compass = bearing_to_compass(compute_bearing_deg(ps.px, ps.pz, g_drawn_mod_pin.x, g_drawn_mod_pin.z));
-                const std::string elev = format_elevation_delta(ps.py, g_drawn_mod_pin.y);
-                desc += "\n" + format_distance(dist) + " " + compass + elev;
-            }
+            const std::string desc = build_mod_pin_tooltip_description(
+                g_drawn_mod_pin.label, g_drawn_mod_pin.detail, lang,
+                have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
+                g_drawn_mod_pin.x, g_drawn_mod_pin.y, g_drawn_mod_pin.z);
             if (seh_show_world_map_custom_tooltip(
                     g_server_syms, wm.obj, "Nax-QuestHelper Pin", desc.c_str(), !need_open)) {
                 g_last_hovered_mirrored_icon = hovered;
@@ -4645,7 +4654,8 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 const std::string desc = build_quest_map_tooltip_description(
                     qit->second.status, qit->second.category, lang,
                     have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f,
-                    qit->second.x, qit->second.y, qit->second.z);
+                    qit->second.x, qit->second.y, qit->second.z,
+                    qit->second.explanation);
                 if (seh_show_world_map_custom_tooltip(
                         g_server_syms, wm.obj, qit->second.title.c_str(), desc.c_str(), !need_open)) {
                     g_last_hovered_mirrored_icon = hovered;
@@ -4659,6 +4669,50 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             }
             return;
         }
+    }
+
+    // 6a1. Check mod-revealed unactivated (Grey) Abyss Nexus teleporter pads on hover.
+    if (hov_key.type == kMapIconTypeLevelGimmick &&
+        (hov_tex == kTexAbyssRuinsDisabled || hov_tex == kTexAbyssRuinsSkyDisabled)) {
+        const bool same_hovered_icon =
+            (hovered == g_last_hovered_mirrored_icon) &&
+            (hov_tex == g_last_hovered_mirrored_tex) &&
+            ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
+            (hov_uid == g_last_hovered_mirrored_uid);
+        const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+        const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+        if (need_open || need_text_reapply) {
+            const auto lang = static_cast<UiLanguage>(g_ui_language_atomic.load(std::memory_order_acquire));
+            RawPlayerState ps{};
+            const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+            TeleporterEntry tp{};
+            tp.kind = (hov_tex == kTexAbyssRuinsSkyDisabled) ? TeleporterKind::SkyIsland : TeleporterKind::Field;
+            tp.title = (hov_tex == kTexAbyssRuinsSkyDisabled) ? "Sky Island Abyss Nexus" : "Abyss Nexus";
+            tp.x = hov_pos[0];
+            tp.y = hov_pos[1];
+            tp.z = hov_pos[2];
+            if (const auto* tp_map = g_tp_tooltip_map_ptr.load(std::memory_order_acquire)) {
+                const uint64_t tkey = (static_cast<uint64_t>(hov_key.lg_idx) << 32) | static_cast<uint64_t>(hov_key.scene_idx);
+                const auto tit = tp_map->find(tkey);
+                if (tit != tp_map->end()) {
+                    tp = tit->second;
+                }
+            }
+            const std::string desc = build_teleporter_map_tooltip_description(
+                tp, lang,
+                have_player ? ps.px : 0.0f, have_player ? ps.py : 0.0f, have_player ? ps.pz : 0.0f);
+            if (seh_show_world_map_custom_tooltip(
+                    g_server_syms, wm.obj, tp.title.c_str(), desc.c_str(), !need_open)) {
+                g_last_hovered_mirrored_icon = hovered;
+                g_last_hovered_mirrored_tex = hov_tex;
+                g_last_hovered_mirrored_key = hov_key;
+                g_last_hovered_mirrored_uid = hov_uid;
+                g_custom_tooltip_active = true;
+                g_last_tooltip_refresh_ms = now_ms;
+                g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
+            }
+        }
+        return;
     }
 
     // 6b. Check in-place restyled undiscovered merchant icons on hover.
@@ -8235,6 +8289,14 @@ void QuestGameBridge::build_teleporter_cache_once() {
     }
 
     if (!cached_teleporters_.empty()) {
+        auto tp_map = std::make_unique<std::unordered_map<uint64_t, TeleporterEntry>>();
+        tp_map->reserve(cached_teleporters_.size() * 2u);
+        for (const auto& tp : cached_teleporters_) {
+            const uint64_t tkey = (static_cast<uint64_t>(tp.lg_idx) << 32) | static_cast<uint64_t>(tp.scene_index);
+            (*tp_map)[tkey] = tp;
+        }
+        g_tp_tooltip_map_owner = std::move(tp_map);
+        g_tp_tooltip_map_ptr.store(g_tp_tooltip_map_owner.get(), std::memory_order_release);
         teleporter_cache_built_ = true;
         nax::Logger::instance().info(
             "QuestHelper cached %zu Abyss Nexus teleporters from LevelGimmickSceneObjectInfoManager.",
@@ -8681,12 +8743,14 @@ void QuestGameBridge::build_quest_map_catalog_once() {
             internal_name.size() >= 6 &&
             internal_name.compare(internal_name.size() - 6, 6, "_Start") == 0;
         entry.title = title;
+        entry.summary = read_loc_str(l10n, ms.loc_desc);
         entry.start_coord = resolve_exact_coord(ms);
 
         bool any_exact = entry.start_coord.valid;
         if (ms.sub_count > 0) {
             entry.sub_mission_keys.reserve(ms.sub_count);
             entry.sub_coords.reserve(ms.sub_count);
+            entry.sub_titles.reserve(ms.sub_count);
             for (uint32_t s = 0; s < ms.sub_count; ++s) {
                 const uint16_t sidx = ms.sub_idxs[s];
                 uint32_t skey = 0;
@@ -8697,8 +8761,13 @@ void QuestGameBridge::build_quest_map_catalog_once() {
                 }
                 RawMissionStatic sms{};
                 ObjectiveCoord sc{};
+                std::string stitle;
                 if (read_mission_static_safe(sip, sms)) {
                     sc = resolve_exact_coord(sms);
+                    stitle = read_loc_str(l10n, sms.loc_title);
+                    if (stitle.empty()) {
+                        stitle = read_loc_str(l10n, sms.loc_desc);
+                    }
                 }
                 if (!entry.start_coord.valid && sc.valid) {
                     entry.start_coord = sc;
@@ -8708,6 +8777,7 @@ void QuestGameBridge::build_quest_map_catalog_once() {
                 }
                 entry.sub_mission_keys.push_back(skey);
                 entry.sub_coords.push_back(sc);
+                entry.sub_titles.push_back(std::move(stitle));
             }
         }
 
@@ -8794,6 +8864,7 @@ void QuestGameBridge::sync_quest_map_markers(const QuestHelperConfig& cfg, uint6
         const uint16_t st = pit->second;
         QuestLifecycleStatus lifecycle = QuestLifecycleStatus::NotStarted;
         ObjectiveCoord chosen = item.start_coord;
+        std::string active_sub_title;
 
         if (st == kMissionStateCompleted1 || st == kMissionStateCompleted2) {
             lifecycle = QuestLifecycleStatus::Completed;
@@ -8810,6 +8881,9 @@ void QuestGameBridge::sync_quest_map_markers(const QuestHelperConfig& cfg, uint6
                         has_active_sub = true;
                         if (s < item.sub_coords.size() && item.sub_coords[s].valid) {
                             active_sub_coord = item.sub_coords[s];
+                        }
+                        if (active_sub_title.empty() && s < item.sub_titles.size() && !item.sub_titles[s].empty()) {
+                            active_sub_title = item.sub_titles[s];
                         }
                     } else if (sit->second == kMissionStateCompleted1) {
                         has_comp_sub = true;
@@ -8855,6 +8929,13 @@ void QuestGameBridge::sync_quest_map_markers(const QuestHelperConfig& cfg, uint6
         m.category = item.category;
         m.texture_id = dec.texture_id;
         m.title = item.title;
+        if (!active_sub_title.empty()) {
+            m.explanation = active_sub_title;
+        } else if (!item.summary.empty()) {
+            m.explanation = item.summary;
+        } else if (!item.sub_titles.empty() && !item.sub_titles[0].empty()) {
+            m.explanation = item.sub_titles[0];
+        }
         m.fallback_template = dec.fallback_template ? dec.fallback_template : "";
         m.x = chosen.x;
         m.y = chosen.y;
@@ -8886,6 +8967,9 @@ void QuestGameBridge::sync_quest_map_markers(const QuestHelperConfig& cfg, uint6
 
 void QuestGameBridge::sync_background_map_state(const QuestHelperConfig& cfg) {
     ensure_ui_map_vtable_hooks();
+    if (cfg.reveal_teleporters_on_map && !teleporter_cache_built_) {
+        build_teleporter_cache_once();
+    }
     set_minimap_mirror_options(cfg.show_minimap_icons_on_world_map, cfg.language);
     apply_vanilla_map_filters(cfg.hide_learned_memories_on_map, cfg.reveal_teleporters_on_map);
     sync_live_teleporter_map_icons(cfg.reveal_teleporters_on_map);
@@ -9903,6 +9987,7 @@ bool QuestGameBridge::dispatch_pin_command(const PinCommand& cmd, uint64_t now_m
     {
         std::lock_guard<std::mutex> lock(pin_mutex_);
         pending_pin_label_ = cmd.label;
+        pending_pin_detail_ = cmd.detail;
         pin_in_flight_ = true;
         pin_in_flight_since_ms_ = now_ms;
     }
@@ -9959,7 +10044,8 @@ void QuestGameBridge::drain_pin_feedback() {
             active_pin_.y = it.y;
             active_pin_.z = it.z;
             active_pin_.label = pending_pin_label_;
-            publish_desired_mod_pin(true, active_pin_.x, active_pin_.y, active_pin_.z, active_pin_.label);
+            active_pin_.detail = pending_pin_detail_;
+            publish_desired_mod_pin(true, active_pin_.x, active_pin_.y, active_pin_.z, active_pin_.label, active_pin_.detail);
             nax::Logger::instance().info(
                 "Confirmed native map pin uid=0x%llX trace=%d pos=(%.1f, %.1f, %.1f) label='%s'.",
                 static_cast<unsigned long long>(active_pin_.pin_uid),
