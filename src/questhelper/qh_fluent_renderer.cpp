@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
+#include <vector>
 
 namespace nax::qh {
 
@@ -63,6 +65,66 @@ bool is_panel_color(COLORREF c) noexcept {
 
 bool is_card_color(COLORREF c) noexcept {
     return c == RGB(31, 35, 45);
+}
+
+bool query_monitor_hdr_info(HWND hwnd, bool& out_hdr_enabled, float& out_sdr_white_nits) noexcept {
+    out_hdr_enabled = false;
+    out_sdr_white_nits = 200.0f;
+    HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!mon) {
+        return false;
+    }
+    MONITORINFOEXW miex{};
+    miex.cbSize = sizeof(miex);
+    if (!GetMonitorInfoW(mon, &miex)) {
+        return false;
+    }
+
+    UINT32 path_cnt = 0;
+    UINT32 mode_cnt = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt) != ERROR_SUCCESS || path_cnt == 0) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    for (UINT32 i = 0; i < path_cnt; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+        src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src_name.header.size = sizeof(src_name);
+        src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+        src_name.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
+            continue;
+        }
+        if (std::wcscmp(src_name.viewGdiDeviceName, miex.szDevice) != 0) {
+            continue;
+        }
+
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color_info{};
+        color_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+        color_info.header.size = sizeof(color_info);
+        color_info.header.adapterId = paths[i].targetInfo.adapterId;
+        color_info.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&color_info.header) == ERROR_SUCCESS) {
+            out_hdr_enabled = (color_info.advancedColorEnabled != 0);
+        }
+
+        DISPLAYCONFIG_SDR_WHITE_LEVEL white_info{};
+        white_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        white_info.header.size = sizeof(white_info);
+        white_info.header.adapterId = paths[i].targetInfo.adapterId;
+        white_info.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&white_info.header) == ERROR_SUCCESS && white_info.SDRWhiteLevel > 0) {
+            out_sdr_white_nits = static_cast<float>(white_info.SDRWhiteLevel) * 80.0f / 1000.0f;
+        }
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -241,10 +303,20 @@ void FluentRenderer::fill_vertical_gradient(const D2D1_ROUNDED_RECT& rr, D2D1_CO
     stop_coll->Release();
 }
 
+void FluentRenderer::refresh_hdr_state(HWND hwnd) noexcept {
+    bool hdr = false;
+    float white_nits = 200.0f;
+    if (query_monitor_hdr_info(hwnd, hdr, white_nits)) {
+        hdr_active_ = hdr;
+        hdr_sdr_white_nits_ = std::clamp(white_nits, 80.0f, 600.0f);
+    }
+}
+
 bool FluentRenderer::apply_dwm_backdrop(HWND hwnd, bool enable_acrylic, uint8_t opacity) noexcept {
     if (!hwnd) {
         return false;
     }
+    refresh_hdr_state(hwnd);
 
     const BOOL dark_mode = TRUE;
     DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark_mode, sizeof(dark_mode));
@@ -383,11 +455,13 @@ bool FluentRenderer::begin_frame(HWND hwnd, HDC paint_dc, int logical_w, int log
 
     const float t = static_cast<float>(std::clamp<int>(opacity, kMinOverlayOpacity, kMaxOverlayOpacity) - kMinOverlayOpacity) /
                     static_cast<float>(kMaxOverlayOpacity - kMinOverlayOpacity);
-    surface_alpha_scale_ = acrylic_active_ ? (0.68f + t * 0.24f) : 1.0f;
+    // On HDR displays, raise the dark glass floor slightly so bright 800-1000 nit HDR highlights behind the overlay
+    // never wash out text readability while preserving frosted Acrylic depth.
+    const float hdr_alpha_boost = hdr_active_ ? 0.14f : 0.0f;
+    surface_alpha_scale_ = acrylic_active_ ? std::min(0.96f, 0.68f + t * 0.24f + hdr_alpha_boost) : 1.0f;
 
     if (acrylic_active_) {
-        // Leave alpha low enough so Windows 11 DWM Acrylic frosted glass shines cleanly through the window.
-        const float bg_tint = 0.22f + t * 0.24f;
+        const float bg_tint = std::min(0.68f, 0.22f + t * 0.24f + hdr_alpha_boost);
         rt_->Clear(D2D1::ColorF(0.055f, 0.065f, 0.095f, bg_tint));
     } else {
         rt_->Clear(D2D1::ColorF(16.0f / 255.0f, 19.0f / 255.0f, 26.0f / 255.0f, 1.0f));
@@ -707,7 +781,14 @@ void FluentRenderer::draw_text_line(FluentFont font, const RECT& rc, const std::
         dalign = DWRITE_TEXT_ALIGNMENT_TRAILING;
     }
     fmt->SetTextAlignment(dalign);
-    brush_->SetColor(to_d2d_color(color, 1.0f));
+    // On HDR displays, gently cap peak white text luminance (~92% sRGB) to avoid harsh bloom on QD-OLED panels.
+    D2D1_COLOR_F col = to_d2d_color(color, 1.0f);
+    if (hdr_active_) {
+        col.r *= 0.92f;
+        col.g *= 0.92f;
+        col.b *= 0.92f;
+    }
+    brush_->SetColor(col);
     rt_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, to_rect_f(rc), brush_,
                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
@@ -734,7 +815,13 @@ int FluentRenderer::draw_text_wrapped(FluentFont font, const RECT& rc, const std
     no_trim.granularity = DWRITE_TRIMMING_GRANULARITY_NONE;
     layout->SetTrimming(&no_trim, nullptr);
 
-    brush_->SetColor(to_d2d_color(color, 1.0f));
+    D2D1_COLOR_F col = to_d2d_color(color, 1.0f);
+    if (hdr_active_) {
+        col.r *= 0.92f;
+        col.g *= 0.92f;
+        col.b *= 0.92f;
+    }
+    brush_->SetColor(col);
     rt_->DrawTextLayout(D2D1::Point2F(static_cast<float>(rc.left), static_cast<float>(rc.top)),
                         layout, brush_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
@@ -745,6 +832,66 @@ int FluentRenderer::draw_text_wrapped(FluentFont font, const RECT& rc, const std
     }
     layout->Release();
     return out_h;
+}
+
+bool query_monitor_hdr_info(HWND hwnd, bool& out_hdr_enabled, float& out_sdr_white_nits) noexcept {
+    out_hdr_enabled = false;
+    out_sdr_white_nits = 200.0f;
+    HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                        : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!mon) {
+        return false;
+    }
+    MONITORINFOEXW miex{};
+    miex.cbSize = sizeof(miex);
+    if (!GetMonitorInfoW(mon, &miex)) {
+        return false;
+    }
+
+    UINT32 path_cnt = 0;
+    UINT32 mode_cnt = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt) != ERROR_SUCCESS || path_cnt == 0) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    for (UINT32 i = 0; i < path_cnt; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+        src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src_name.header.size = sizeof(src_name);
+        src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+        src_name.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
+            continue;
+        }
+        if (std::wcscmp(src_name.viewGdiDeviceName, miex.szDevice) != 0) {
+            continue;
+        }
+
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color_info{};
+        color_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+        color_info.header.size = sizeof(color_info);
+        color_info.header.adapterId = paths[i].targetInfo.adapterId;
+        color_info.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&color_info.header) == ERROR_SUCCESS) {
+            out_hdr_enabled = (color_info.advancedColorEnabled != 0);
+        }
+
+        DISPLAYCONFIG_SDR_WHITE_LEVEL white_info{};
+        white_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        white_info.header.size = sizeof(white_info);
+        white_info.header.adapterId = paths[i].targetInfo.adapterId;
+        white_info.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&white_info.header) == ERROR_SUCCESS && white_info.SDRWhiteLevel > 0) {
+            out_sdr_white_nits = static_cast<float>(white_info.SDRWhiteLevel) * 80.0f / 1000.0f;
+        }
+        return true;
+    }
+    return false;
 }
 
 } // namespace nax::qh

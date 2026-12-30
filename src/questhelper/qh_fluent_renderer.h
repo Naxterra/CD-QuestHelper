@@ -56,7 +56,9 @@ public:
 
     void set_language(UiLanguage lang) noexcept;
     bool apply_dwm_backdrop(HWND hwnd, bool enable_acrylic, uint8_t opacity) noexcept;
+    void refresh_hdr_state(HWND hwnd) noexcept;
     bool is_acrylic_active() const noexcept { return acrylic_active_; }
+    bool is_hdr_display() const noexcept { return hdr_active_; }
 
     bool begin_frame(HWND hwnd, HDC paint_dc, int logical_w, int logical_h, uint8_t opacity) noexcept;
     void end_frame() noexcept;
@@ -122,6 +124,8 @@ private:
 
     UiLanguage font_lang_ = UiLanguage::English;
     bool acrylic_active_ = false;
+    bool hdr_active_ = false;
+    float hdr_sdr_white_nits_ = 200.0f;
     bool in_frame_ = false;
     int logical_w_ = 1104;
     int logical_h_ = 640;

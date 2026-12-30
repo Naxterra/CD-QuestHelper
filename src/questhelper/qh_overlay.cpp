@@ -861,6 +861,7 @@ void QuestOverlay::set_visible_on_ui_thread(bool show, bool no_activate) {
             cfg_copy = cfg_;
         }
         apply_visual_config_on_ui_thread(h, cfg_copy);
+        renderer_.refresh_hdr_state(h);
         if (docked_for_world_map_) {
             position_docked_sidebar(h);
         } else {
@@ -2375,8 +2376,12 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 64, rail_stat.right - 8, rail_stat.bottom - 6},
             utf8_to_wide(snap_copy.active_pin.label), kColText);
     } else {
+        std::wstring mode_lbl = renderer_.is_acrylic_active() ? L"Fluent Acrylic" : L"Fluent Layered";
+        if (renderer_.is_hdr_display()) {
+            mode_lbl += L" (HDR)";
+        }
         draw_text_line(hdc, font_small_, RECT{rail_stat.left + 8, rail_stat.top + 52, rail_stat.right - 8, rail_stat.bottom - 8},
-            renderer_.is_acrylic_active() ? L"Fluent Acrylic" : L"Fluent Layered", kColDim);
+            mode_lbl, kColDim);
     }
 
     // =========================================================================
