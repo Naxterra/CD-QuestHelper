@@ -176,6 +176,7 @@ using FnUiControlShow = void(__fastcall*)(void* ui_control);
 using FnWorldMapPositionShowTooltip = void(__fastcall*)(void* world_map, void* tooltip_ctrl);
 using FnWorldMapSetTooltipMode = void(__fastcall*)(void* world_map, uint8_t mode);
 using FnWorldMapHideAllTooltips = void(__fastcall*)(void* world_map);
+using FnWorldMapFocusWorldPos = void(__fastcall*)(void* world_map, const float* pos_xyz, uint8_t with_effect, void* opt_arg);
 // Verified 7-parameter x64 ABI in UIGamePlayControlCharacterTooltip::slot[168] (0x011A9100..0x011A9119)
 // and fn_ui_set_rich_text prologue (0x00771C40): arg4=r9b, arg5=[rsp+0x20] reserved, arg6=[rsp+0x28] u8, arg7=[rsp+0x30] float.
 using FnUiSetRichText = uint8_t(__fastcall*)(
@@ -362,6 +363,10 @@ UiMapIconKey g_last_hovered_mirrored_key{};
 uint32_t g_last_hovered_mirrored_uid = 0u;
 bool g_custom_tooltip_active = false;
 bool g_world_map_was_open = false;
+std::atomic<bool> g_world_map_is_open_atomic{false};
+std::mutex g_wm_center_mutex;
+bool g_wm_center_pending = false;
+float g_wm_center_pos[3] = {};
 uint64_t g_last_tooltip_refresh_ms = 0;
 uint8_t g_custom_tooltip_text_reapply = 0;
 uint64_t g_last_mirror_pos_sync_ms = 0;
@@ -3081,6 +3086,22 @@ bool seh_read_world_map_hover_state(void* world_map, bool& out_is_open, void*& o
     }
 }
 
+bool seh_center_world_map_camera(const ResolvedQuestSymbols& syms, void* world_map, const float pos_xyz[3]) noexcept {
+    if (!world_map || !pos_xyz || syms.fn_wm_focus_world_pos == 0 || !has_valid_engine_tls()) {
+        return false;
+    }
+    if (!is_coord_nonzero(pos_xyz[0], pos_xyz[1], pos_xyz[2])) {
+        return false;
+    }
+    __try {
+        auto fn_focus = reinterpret_cast<FnWorldMapFocusWorldPos>(syms.fn_wm_focus_world_pos);
+        fn_focus(world_map, pos_xyz, 0u, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool seh_show_world_map_custom_tooltip(const ResolvedQuestSymbols& syms, void* world_map,
     const char* title_utf8, const char* desc_utf8, bool text_only_refresh = false) noexcept {
     if (!world_map || !title_utf8 || !desc_utf8 || !syms.can_show_world_map_tooltips() || !has_valid_engine_tls()) {
@@ -3631,8 +3652,29 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
     const bool wm_open = hover_ok && is_open;
     const bool just_opened = wm_open && !g_world_map_was_open;
     g_world_map_was_open = wm_open;
-    if (!wm_open) {
+    g_world_map_is_open_atomic.store(world_ready && wm_open, std::memory_order_release);
+    if (!wm_open || !world_ready) {
         clear_ui_tooltip_cache_on_ui_thread();
+        std::unique_lock<std::mutex> lk(g_wm_center_mutex, std::try_to_lock);
+        if (lk.owns_lock()) {
+            g_wm_center_pending = false;
+        }
+    } else if (g_server_syms.fn_wm_focus_world_pos != 0) {
+        bool do_center = false;
+        float target_pos[3] = {};
+        {
+            std::unique_lock<std::mutex> lk(g_wm_center_mutex, std::try_to_lock);
+            if (lk.owns_lock() && g_wm_center_pending) {
+                target_pos[0] = g_wm_center_pos[0];
+                target_pos[1] = g_wm_center_pos[1];
+                target_pos[2] = g_wm_center_pos[2];
+                g_wm_center_pending = false;
+                do_center = true;
+            }
+        }
+        if (do_center) {
+            seh_center_world_map_camera(g_server_syms, wm.obj, target_pos);
+        }
     }
 
     // 2. Reconcile Grey/Disabled Abyss Nexus teleporter icons directly on WorldMap & MiniMap.
@@ -6420,6 +6462,7 @@ bool seh_post_pin_task(const ResolvedQuestSymbols& syms, uint32_t self_actor_key
 
 void QuestGameBridge::notify_shutdown() noexcept {
     g_server_shutdown.store(true, std::memory_order_release);
+    g_world_map_is_open_atomic.store(false, std::memory_order_release);
 }
 
 bool QuestGameBridge::initialize(uintptr_t module_base) {
@@ -6700,6 +6743,13 @@ bool QuestGameBridge::initialize(uintptr_t module_base) {
             "41 C6 86 5C 0B 00 00 0A 49 8B CE E8 ?? ?? ?? ??",
             off)) {
         resolve_call("fn_wm_hide_all_tooltips", off + 0x0B, syms_.fn_wm_hide_all_tooltips);
+    }
+
+    // 25c. WorldMap camera focus / center on world position (0x140FEE010)
+    if (find_unique_pat("wm_focus_world_pos",
+            "48 89 5C 24 10 57 48 83 EC 20 C5 FA 10 02 C5 FA 10 4A 08 C5 FA 11 44 24 30 C5 FA 10 81 B8 0A 00 00",
+            off)) {
+        syms_.fn_wm_focus_world_pos = srdata.base_va + off;
     }
 
     // 26. UI rich text setter used by UIGamePlayControlCharacterTooltip (0x011A9106)
@@ -9847,6 +9897,24 @@ void QuestGameBridge::tick_carried_actor_teleport(bool enabled, uint64_t now_ms,
     }
 
     prev_world_ready_for_carry_ = world_ready;
+}
+
+bool QuestGameBridge::is_world_map_open() const noexcept {
+    return g_world_map_is_open_atomic.load(std::memory_order_acquire);
+}
+
+void QuestGameBridge::request_world_map_center(float x, float y, float z) noexcept {
+    if (!is_coord_nonzero(x, y, z) || syms_.fn_wm_focus_world_pos == 0) {
+        return;
+    }
+    try {
+        std::lock_guard<std::mutex> lk(g_wm_center_mutex);
+        g_wm_center_pos[0] = x;
+        g_wm_center_pos[1] = y;
+        g_wm_center_pos[2] = z;
+        g_wm_center_pending = true;
+    } catch (...) {
+    }
 }
 
 } // namespace nax::qh

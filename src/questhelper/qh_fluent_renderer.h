@@ -1,0 +1,87 @@
+#pragma once
+
+#include "qh_config.h"
+
+#include <windows.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <dwmapi.h>
+
+#include <cstdint>
+#include <string>
+
+namespace nax::qh {
+
+enum class FluentFont : uint8_t {
+    Title = 0,
+    Section = 1,
+    Bold = 2,
+    Body = 3,
+    Small = 4,
+};
+
+class FluentRenderer {
+public:
+    FluentRenderer() = default;
+    ~FluentRenderer();
+
+    FluentRenderer(const FluentRenderer&) = delete;
+    FluentRenderer& operator=(const FluentRenderer&) = delete;
+
+    bool initialize() noexcept;
+    void shutdown() noexcept;
+
+    void set_language(UiLanguage lang) noexcept;
+    bool apply_dwm_backdrop(HWND hwnd, bool enable_acrylic, uint8_t opacity) noexcept;
+    bool is_acrylic_active() const noexcept { return acrylic_active_; }
+
+    bool begin_frame(HWND hwnd, int logical_w, int logical_h, uint8_t opacity) noexcept;
+    void end_frame() noexcept;
+    void discard_render_target() noexcept;
+
+    void push_clip(const RECT& rc) noexcept;
+    void pop_clip() noexcept;
+
+    void fill_rect(const RECT& rc, COLORREF col, float alpha = 1.0f) noexcept;
+    void draw_round_box(const RECT& rc, COLORREF fill, COLORREF border, float radius = 6.0f,
+                        bool hovered = false, float fill_alpha = 1.0f) noexcept;
+    void draw_accent_pill(float x, float y, float w, float h, COLORREF col, float alpha = 1.0f) noexcept;
+    void draw_toggle_switch(const RECT& rc, bool on, bool hovered) noexcept;
+    void draw_progress_bar(const RECT& rc, float fraction, COLORREF fill_col) noexcept;
+    void draw_window_frame(int logical_w, int logical_h, COLORREF border_col) noexcept;
+
+    void draw_text_line(FluentFont font, const RECT& rc, const std::wstring& text,
+                        COLORREF color, UINT align = DT_LEFT) noexcept;
+    int draw_text_wrapped(FluentFont font, const RECT& rc, const std::wstring& text,
+                          COLORREF color) noexcept;
+
+private:
+    bool ensure_render_target(HWND hwnd) noexcept;
+    void recreate_text_formats(UiLanguage lang) noexcept;
+    IDWriteTextFormat* format_for(FluentFont font) const noexcept;
+    static D2D1_COLOR_F to_d2d_color(COLORREF c, float alpha = 1.0f) noexcept;
+    static D2D1_COLOR_F brighten(COLORREF c, float delta, float alpha = 1.0f) noexcept;
+
+    ID2D1Factory* d2d_factory_ = nullptr;
+    IDWriteFactory* dwrite_factory_ = nullptr;
+    ID2D1HwndRenderTarget* rt_ = nullptr;
+    ID2D1SolidColorBrush* brush_ = nullptr;
+    IDWriteTextFormat* fmt_title_ = nullptr;
+    IDWriteTextFormat* fmt_section_ = nullptr;
+    IDWriteTextFormat* fmt_bold_ = nullptr;
+    IDWriteTextFormat* fmt_body_ = nullptr;
+    IDWriteTextFormat* fmt_small_ = nullptr;
+    IDWriteInlineObject* ellipsis_title_ = nullptr;
+    IDWriteInlineObject* ellipsis_section_ = nullptr;
+    IDWriteInlineObject* ellipsis_bold_ = nullptr;
+    IDWriteInlineObject* ellipsis_body_ = nullptr;
+    IDWriteInlineObject* ellipsis_small_ = nullptr;
+
+    UiLanguage font_lang_ = UiLanguage::English;
+    bool acrylic_active_ = false;
+    bool in_frame_ = false;
+    int logical_w_ = 940;
+    int logical_h_ = 620;
+};
+
+} // namespace nax::qh

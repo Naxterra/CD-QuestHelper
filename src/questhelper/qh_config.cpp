@@ -460,6 +460,12 @@ void parse_config_string(std::string_view content, QuestHelperConfig& cfg) {
                 if (parse_u32(val, v)) {
                     cfg.ui_scale_percent = static_cast<uint16_t>(std::clamp<uint32_t>(v, kMinUiScalePercent, kMaxUiScalePercent));
                 }
+            } else if (key == "useacrylicbackdrop") {
+                parse_bool(val, cfg.use_acrylic_backdrop);
+            } else if (key == "worldmapautodock") {
+                parse_bool(val, cfg.world_map_auto_dock);
+            } else if (key == "worldmapcenteronpin") {
+                parse_bool(val, cfg.world_map_center_on_pin);
             }
         } else if (section == "mappin") {
             if (key == "pinusetracewaypoint") {
@@ -521,7 +527,10 @@ std::string serialize_config(const QuestHelperConfig& in_cfg) {
         << "ResourceScanRadiusMeters=" << format_float_clocale(cfg.resource_scan_radius_meters) << "\n"
         << "AudioFeedback=" << (cfg.audio_feedback ? 1 : 0) << "\n"
         << "OverlayOpacity=" << static_cast<unsigned>(cfg.overlay_opacity) << "\n"
-        << "UiScalePercent=" << static_cast<unsigned>(cfg.ui_scale_percent) << "\n\n"
+        << "UiScalePercent=" << static_cast<unsigned>(cfg.ui_scale_percent) << "\n"
+        << "UseAcrylicBackdrop=" << (cfg.use_acrylic_backdrop ? 1 : 0) << "\n"
+        << "WorldMapAutoDock=" << (cfg.world_map_auto_dock ? 1 : 0) << "\n"
+        << "WorldMapCenterOnPin=" << (cfg.world_map_center_on_pin ? 1 : 0) << "\n\n"
         << "[MapPin]\n"
         << "PinUseTraceWaypoint=" << (cfg.pin_use_trace_waypoint ? 1 : 0) << "\n"
         << "PinIconType=" << static_cast<unsigned>(cfg.pin_icon_type) << "\n"

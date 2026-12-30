@@ -4,6 +4,9 @@
 
 ## Features
 
+- **Modern Fluent UI (Direct2D + DirectWrite + Windows 11 Acrylic):** Hardware-accelerated Direct2D + DirectWrite renderer with Windows 11 DWM Acrylic glass backdrop (`UseAcrylicBackdrop=1`, automatic layered fallback on older Windows), crisp vector scaling across 80%-200%, hover elevation highlights, animated active tab indicator, and modern Fluent toggle switches.
+- **World Map Auto-Dock Sidebar & Camera Centering:** Optionally docks Nax-QuestHelper cleanly along the right edge of the game window whenever you open the World Map (`WorldMapAutoDock=1`) and automatically pans/centers the World Map camera (including automatic Sky Layer switching) onto any selected or pinned target (`WorldMapCenterOnPin=1`).
+- **Optional Crimson Mod Menu (CMM, mod 4701) Integration:** Automatically detects `CrimsonModMenu.asi` at runtime (`GetModuleHandleW` + `GetProcAddress`) and registers Nax-QuestHelper's overlay toggle, refresh, pin clear, and settings inside CMM when present, with zero bundling and zero hard dependency.
 - **Active, Available & Completed Quests (F6, English, German & Simplified Chinese):** Press **F6** in-game to open the Dark-Mode overlay and switch between English, German, and Simplified Chinese (中文) at any time. The default **Active** view shows your current Quest Journal, the **Available** filter lists all unlocked unaccepted side quests (including Residents' Tales, Merchant Stories, Tales from the Corners, and Tales After) sorted by distance, **Done** shows completed quests, and **World** browses unaccepted world triggers.
 - **Exact Quest Locations on the World Map with Distinct Status Icons & Toggles:** Displays exact quest locations directly on the World Map with native hover tooltips (title, status, category, distance, compass direction, and height difference) using distinct icons for **Not Started / Available** (`!`), **In-Progress** (target icon), and **Completed** (checkmark). Toggle each status, **Nearby Quests Only** (using your scan radius), and **Challenges** live in Settings (`ShowQuestsOnMap`, `MapShowNotStartedQuests`, `MapShowInProgressQuests`, `MapShowCompletedQuests`, `MapQuestsNearbyOnly`, `MapShowChallengeQuests`). Approximate town-center landmark fallbacks are never drawn as World Map icons and are prefixed with `~` in the overlay so pins never mislead you.
 - **Minimap Icons on the World Map with Hover Tooltips:** Shows helpful Minimap-only icons directly on the main World Map with Pearl Abyss's native icon artwork (including dropped items, books and notes, NPC interaction markers, lootable corpses, ocean drop crates, treasure chests, Abyss treasure chests, wandering merchants, and quest or puzzle gimmicks such as power sources, batteries, switches, Tesla coils, and cores; `ShowMinimapIconsOnWorldMap=1` by default, toggleable live in Settings). Hovering any mirrored or puzzle icon opens Crimson Desert's own tooltip card with the item, NPC, or gimmick name plus its category, distance, compass direction, and height difference. Moving NPCs stay updated automatically and icons disappear cleanly as soon as you loot or leave them.
@@ -25,8 +28,8 @@
 ## Installation
 
 1. Extract the archive into your Crimson Desert root folder so that `NaxQuestHelper.asi` and `NaxQuestHelper.ini` are placed inside `bin64\` next to `CrimsonDesert.exe`.
-2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.5.0.zip`).
-3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.5.0-ASI-Only.zip`) and keep your existing `winmm.dll`.
+2. If you do not already have an ASI loader (`winmm.dll`) in `bin64\`, download the **Main File** (`Nax-QuestHelper-v1.6.0.zip`).
+3. If you already have `winmm.dll` installed from another mod, download the **ASI Only** file (`Nax-QuestHelper-v1.6.0-ASI-Only.zip`) and keep your existing `winmm.dll`.
 4. Launch Crimson Desert normally through Steam and press **F6** once you are in the world.
 
 ## Default Hotkeys
@@ -60,6 +63,9 @@
 - `AudioFeedback`: `1` (default) or `0`.
 - `OverlayOpacity`: `160` to `255` (default `242`).
 - `UiScalePercent`: `80` to `200` (default `100`, also selectable live in Settings from `100%` to `200%`).
+- `UseAcrylicBackdrop`: `1` (default, Windows 11 DWM Acrylic glass backdrop with automatic fallback) or `0`.
+- `WorldMapAutoDock`: `1` (default, automatically dock sidebar on the right edge when opening the World Map) or `0`.
+- `WorldMapCenterOnPin`: `1` (default, center the World Map camera onto the selected or pinned target) or `0`.
 
 ## Uninstall
 
@@ -77,6 +83,9 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 
 ## Funktionen
 
+- **Moderne Fluent-UI (Direct2D + DirectWrite + Windows 11 Acryl):** Hardwarebeschleunigter Direct2D- und DirectWrite-Renderer mit Windows-11-DWM-Acryl-Hintergrund (`UseAcrylicBackdrop=1`, automatischer Fallback auf aelteren Windows-Versionen), gestochen scharfer Skalierung (80 %-200 %), Hover-Hervorhebungen, animiertem Tab-Indikator und modernen Fluent-Schaltern.
+- **Weltkarten-Auto-Dock & Kamera-Zentrierung:** Dockt Nax-QuestHelper beim Oeffnen der Weltkarte automatisch als schlanke Seitenleiste am rechten Bildschirmrand an (`WorldMapAutoDock=1`) und zentriert die Weltkarten-Kamera (inklusive automatischem Wechsel in die Himmelsschicht) direkt auf ausgewaehlte oder gepinnte Ziele (`WorldMapCenterOnPin=1`).
+- **Optionale Crimson-Mod-Menu-Integration (CMM, Mod 4701):** Erkennt `CrimsonModMenu.asi` automatisch zur Laufzeit (`GetModuleHandleW` + `GetProcAddress`) und registriert Umschalter und Einstellungen in CMM, ganz ohne Paket-Buendelung oder feste Abhaengigkeit.
 - **Aktive, offene & erledigte Quests (F6, Deutsch, Englisch & Chinesisch):** Drücke im Spiel **F6**, um das Dark-Mode-Overlay zu öffnen und jederzeit zwischen Deutsch, Englisch und vereinfachtem Chinesisch (中文) zu wechseln. **Aktiv** zeigt dein aktuelles Quest-Journal, **Offen** listet alle freigeschalteten, noch nicht angenommenen Nebenquests (einschließlich Bewohnergeschichten, Händlergeschichten und Geschichten danach) nach Entfernung sortiert, **Erledigt** zeigt abgeschlossene Quests und **Welt** zeigt Welt-Ereignisse.
 - **Exakte Quest-Orte auf der Weltkarte mit eigenen Symbolen & Schaltern:** Zeigt exakte Quest-Positionen direkt auf der Weltkarte samt spielinternen Hover-Tooltips (Titel, Status, Kategorie, Entfernung, Richtung und Höhenunterschied) mit unterschiedlichen Symbolen für **Nicht gestartet / Offen** (`!`), **In Arbeit** (Ziel-Symbol) und **Abgeschlossen** (Haken-Symbol). Jeder Status sowie **Nur nahe Quests** (Scan-Radius) und **Herausforderungen** sind live in den Einstellungen umschaltbar. Ungenaue Orts-Fallbacks werden niemals auf der Weltkarte gezeichnet und im Overlay mit `~` markiert.
 - **Minikarten-Symbole auf der Weltkarte mit Hover-Tooltips:** Zeigt nützliche reine Minikarten-Symbole mit der originalen Grafik des Spiels direkt auf der Haupt-Weltkarte an (darunter abgelegte Gegenstände, Bücher und Notizen, NPC-Interaktionssymbole, plünderbare Leichen, Treibgut-Kisten, Schatztruhen, Abyss-Schatztruhen, Wanderhändler sowie Quest- und Rätselobjekte wie Energiequellen, Batterien, Schalter, Tesla-Spulen und Kerne; `ShowMinimapIconsOnWorldMap=1` standardmäßig aktiv, live in den Einstellungen umschaltbar). Beim Überfahren mit der Maus erscheint die spielinterne Tooltip-Karte mit Gegenstands-, NPC- oder Objektnamen samt Kategorie, Entfernung, Himmelsrichtung und Höhenunterschied. Bewegliche NPCs werden automatisch aktualisiert und aufgehobene Objekte verschwinden sofort wieder.
@@ -98,8 +107,8 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 ## Installation (Deutsch)
 
 1. Entpacke das Archiv in deinen Crimson-Desert-Hauptordner, sodass `NaxQuestHelper.asi` und `NaxQuestHelper.ini` im Ordner `bin64\` neben `CrimsonDesert.exe` liegen.
-2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.5.0.zip`) herunter.
-3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.5.0-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
+2. Falls du noch keinen ASI-Loader (`winmm.dll`) in `bin64\` installiert hast, lade die **Hauptdatei** (`Nax-QuestHelper-v1.6.0.zip`) herunter.
+3. Falls du bereits `winmm.dll` durch eine andere Mod installiert hast, lade die Datei **ASI Only** (`Nax-QuestHelper-v1.6.0-ASI-Only.zip`) herunter und behalte deine vorhandene `winmm.dll`.
 4. Starte Crimson Desert wie gewohnt über Steam und drücke im Spiel **F6**.
 
 ## Standard-Tastenkürzel
@@ -133,6 +142,9 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 - `AudioFeedback`: `1` (Standard) oder `0`.
 - `OverlayOpacity`: `160` bis `255` (Standard `242`).
 - `UiScalePercent`: `80` bis `200` (Standard `100`, auch live in den Einstellungen von `100 %` bis `200 %` wählbar).
+- `UseAcrylicBackdrop`: `1` (Standard, Windows-11-Acryl-Hintergrund mit automatischem Fallback) oder `0`.
+- `WorldMapAutoDock`: `1` (Standard, Seitenleiste beim Oeffnen der Weltkarte automatisch rechts andocken) oder `0`.
+- `WorldMapCenterOnPin`: `1` (Standard, Weltkarten-Kamera beim Auswaehlen oder Markieren auf das Ziel zentrieren) oder `0`.
 
 ## Deinstallation
 

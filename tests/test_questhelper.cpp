@@ -1838,6 +1838,26 @@ int main(int argc, char** argv) {
     run_test("vendor_directory_groups_nearest_first_and_item_search_ranks_nearest_available", vendor_directory_groups_nearest_first_and_item_search_ranks_nearest_available);
     run_test("progression_guide_orders_active_questlines_unlocked_steps_and_locked_prerequisites", progression_guide_orders_active_questlines_unlocked_steps_and_locked_prerequisites);
     run_test("puzzle_and_abyss_guide_classifies_puzzles_and_attaches_solutions", puzzle_and_abyss_guide_classifies_puzzles_and_attaches_solutions);
+    run_test("config_fluent_ui_and_world_map_dock_options_default_and_round_trip", []() {
+        auto cfg = nax::qh::default_config();
+        CHECK(cfg.use_acrylic_backdrop == true);
+        CHECK(cfg.world_map_auto_dock == true);
+        CHECK(cfg.world_map_center_on_pin == true);
+
+        cfg.use_acrylic_backdrop = false;
+        cfg.world_map_auto_dock = false;
+        cfg.world_map_center_on_pin = false;
+        const std::string ini = nax::qh::serialize_config(cfg);
+        CHECK(ini.find("UseAcrylicBackdrop=0") != std::string::npos);
+        CHECK(ini.find("WorldMapAutoDock=0") != std::string::npos);
+        CHECK(ini.find("WorldMapCenterOnPin=0") != std::string::npos);
+
+        auto parsed = nax::qh::default_config();
+        nax::qh::parse_config_string(ini, parsed);
+        CHECK(parsed.use_acrylic_backdrop == false);
+        CHECK(parsed.world_map_auto_dock == false);
+        CHECK(parsed.world_map_center_on_pin == false);
+    });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

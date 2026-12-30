@@ -66,6 +66,7 @@ struct ResolvedQuestSymbols {
     uintptr_t fn_wm_position_show_tooltip = 0;
     uintptr_t fn_wm_set_tooltip_mode = 0;
     uintptr_t fn_wm_hide_all_tooltips = 0;
+    uintptr_t fn_wm_focus_world_pos = 0;
     uintptr_t fn_ui_set_rich_text = 0;
     uintptr_t fn_ui_remove_class = 0;
     uintptr_t fn_ui_class_add = 0;
@@ -131,6 +132,10 @@ struct ResolvedQuestSymbols {
                fn_ui_set_rich_text != 0 &&
                fn_ui_remove_class != 0 &&
                g_ui_hide_class_hash != nullptr;
+    }
+
+    bool can_center_world_map() const noexcept {
+        return fn_wm_focus_world_pos != 0;
     }
 
     bool can_copy_ui_style_image() const noexcept {
@@ -264,6 +269,10 @@ public:
 
     // Synchronize exact-coordinate Quest World Map icons (Not Started / In Progress / Completed / Nearby).
     void sync_quest_map_markers(const QuestHelperConfig& cfg, uint64_t now_ms, bool force = false);
+
+    // Live World Map visibility and UI-thread camera centering onto a world coordinate (x, y, z).
+    bool is_world_map_open() const noexcept;
+    void request_world_map_center(float x, float y, float z) noexcept;
 
     ActivePinStatus active_pin_status() const;
 

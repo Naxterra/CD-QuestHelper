@@ -1,6 +1,7 @@
 #pragma once
 
 #include "qh_config.h"
+#include "qh_fluent_renderer.h"
 #include "qh_game_api.h"
 #include "qh_model.h"
 
@@ -48,6 +49,12 @@ public:
     void try_sync_external_config(const QuestHelperConfig& cfg) noexcept;
     void try_publish_snapshot(QuestWorldSnapshot&& snapshot) noexcept;
     void try_clear_for_unload() noexcept;
+    void notify_world_map_open(bool is_open) noexcept;
+
+    // External (e.g., Crimson Mod Menu) thread-safe config/action accessors
+    QuestHelperConfig copy_config() const;
+    bool apply_external_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk);
+    void request_refresh_from_external() noexcept;
 
     // Non-blocking polling from simulation thread
     bool try_consume_config_update(QuestHelperConfig& out_cfg, FILETIME& out_saved_mtime) noexcept;
@@ -55,6 +62,7 @@ public:
     bool consume_refresh_request() noexcept;
     bool try_consume_pin_command(PinCommand& out_cmd) noexcept;
     bool try_consume_cleanup_command(CleanupRouteCommand& out_cmd) noexcept;
+    bool try_consume_center_map_request(float& out_x, float& out_y, float& out_z) noexcept;
     bool try_get_scan_focus(uint32_t& out_focus_mission_key, std::string& out_nearby_query) const noexcept;
 
     // Non-blocking triggers from global hotkeys on the simulation thread
@@ -93,10 +101,12 @@ private:
     void commit_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk);
     void queue_pin_command_from_ui(const PinCommand& cmd);
     void queue_cleanup_command_from_ui(const CleanupRouteCommand& cmd);
-    void set_visible_on_ui_thread(bool show);
+    void queue_world_map_center_from_ui(float x, float y, float z);
+    void set_visible_on_ui_thread(bool show, bool no_activate = false);
+    void handle_world_map_state_on_ui_thread(HWND hwnd, bool is_open);
+    void position_docked_sidebar(HWND hwnd);
     void compute_scaled_window_size(HWND hwnd, uint16_t scale_percent, int& out_w, int& out_h) const noexcept;
     void apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept;
-    void recreate_fonts_for_language(UiLanguage lang) noexcept;
     POINT client_to_logical(int px, int py) const noexcept;
     void position_near_game_window();
     bool is_current_position_on_screen() const noexcept;
@@ -122,6 +132,10 @@ private:
     FILETIME last_saved_mtime_{};
     PinCommand pending_pin_cmd_{};
     CleanupRouteCommand pending_cleanup_cmd_{};
+    bool pending_center_map_ = false;
+    float pending_center_x_ = 0.0f;
+    float pending_center_y_ = 0.0f;
+    float pending_center_z_ = 0.0f;
     uint32_t focus_mission_key_ = 0;
     std::string nearby_query_utf8_;
 
@@ -192,16 +206,29 @@ private:
     std::vector<size_t> filtered_indices_;
     std::vector<HitRect> hit_rects_;
     std::vector<ScrollbarState> scrollbars_;
-    HFONT font_title_ = nullptr;
-    HFONT font_section_ = nullptr;
-    HFONT font_body_ = nullptr;
-    HFONT font_bold_ = nullptr;
-    HFONT font_small_ = nullptr;
+    FluentRenderer renderer_;
+    static constexpr FluentFont font_title_ = FluentFont::Title;
+    static constexpr FluentFont font_section_ = FluentFont::Section;
+    static constexpr FluentFont font_body_ = FluentFont::Body;
+    static constexpr FluentFont font_bold_ = FluentFont::Bold;
+    static constexpr FluentFont font_small_ = FluentFont::Small;
     int current_win_w_ = 940;
     int current_win_h_ = 620;
     uint16_t applied_scale_percent_ = kDefaultUiScalePercent;
     uint8_t applied_opacity_ = 242;
+    bool applied_acrylic_ = true;
     UiLanguage applied_font_lang_ = UiLanguage::English;
+    bool world_map_open_ = false;
+    bool docked_for_world_map_ = false;
+    bool auto_opened_for_world_map_ = false;
+    RECT saved_floating_rc_{};
+    bool has_saved_floating_rc_ = false;
+    POINT hover_logical_{-1, -1};
+    bool tracking_mouse_leave_ = false;
+    float tab_indicator_x_ = 14.0f;
+    float tab_indicator_w_ = 66.0f;
+    bool tab_indicator_init_ = false;
+    bool anim_timer_active_ = false;
 };
 
 } // namespace nax::qh

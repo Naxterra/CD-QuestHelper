@@ -6,8 +6,8 @@
 
 namespace nax::qh {
 
-inline constexpr const char* kQuestHelperVersionA = "v1.5.0";
-inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.5.0";
+inline constexpr const char* kQuestHelperVersionA = "v1.6.0";
+inline constexpr const wchar_t* kQuestHelperVersionW = L"v1.6.0";
 
 enum class UiLanguage : uint8_t {
     English = 0,
@@ -61,6 +61,9 @@ struct QuestHelperConfig {
     bool audio_feedback = true;
     uint8_t overlay_opacity = 242;
     uint16_t ui_scale_percent = kDefaultUiScalePercent;
+    bool use_acrylic_backdrop = true;
+    bool world_map_auto_dock = true;
+    bool world_map_center_on_pin = true;
 
     uint32_t hotkey_menu = kDefaultHotkeyMenu;
     uint32_t hotkey_refresh = kDefaultHotkeyRefresh;

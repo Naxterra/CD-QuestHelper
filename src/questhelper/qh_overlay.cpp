@@ -21,7 +21,9 @@ constexpr int kLeftPaneWidth = 345;
 constexpr int kPad = 14;
 constexpr UINT kMsgToggle = WM_APP + 201;
 constexpr UINT kMsgRepaint = WM_APP + 202;
+constexpr UINT kMsgWorldMapState = WM_APP + 203;
 constexpr UINT_PTR kTimerRefreshId = 77;
+constexpr UINT_PTR kTimerAnimId = 78;
 constexpr uint64_t kPostCaptureCooldownMs = 250;
 
 // Unified semantic dark-mode palette:
@@ -100,6 +102,7 @@ enum HitKind : int {
     kHitPuzzleRegion = 51,
     kHitPuzzleToggleCompleted = 52,
     kHitScrollbar = 53,
+    kHitDockToggle = 54,
 };
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -111,49 +114,20 @@ std::wstring utf8_to_wide(std::string_view s) {
     return out;
 }
 
-void fill_solid_rect(HDC hdc, const RECT& rc, COLORREF col) {
-    HBRUSH br = CreateSolidBrush(col);
-    FillRect(hdc, &rc, br);
-    DeleteObject(br);
+void fill_solid_rect(FluentRenderer& r, const RECT& rc, COLORREF col) {
+    r.fill_rect(rc, col);
 }
 
-void draw_round_box(HDC hdc, const RECT& rc, COLORREF fill, COLORREF border, int radius = 6) {
-    HBRUSH br = CreateSolidBrush(fill);
-    HPEN pen = CreatePen(PS_SOLID, 1, border);
-    HGDIOBJ old_br = SelectObject(hdc, br);
-    HGDIOBJ old_pen = SelectObject(hdc, pen);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(br);
-    DeleteObject(pen);
+void draw_round_box(FluentRenderer& r, const RECT& rc, COLORREF fill, COLORREF border, int radius = 6, bool hovered = false) {
+    r.draw_round_box(rc, fill, border, static_cast<float>(radius), hovered);
 }
 
-void draw_text_line(HDC hdc, HFONT font, const RECT& rc, const std::wstring& text, COLORREF color, UINT align = DT_LEFT) {
-    HGDIOBJ old_font = SelectObject(hdc, font);
-    SetTextColor(hdc, color);
-    SetBkMode(hdc, TRANSPARENT);
-    RECT copy = rc;
-    DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &copy,
-        align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    SelectObject(hdc, old_font);
+void draw_text_line(FluentRenderer& r, FluentFont font, const RECT& rc, const std::wstring& text, COLORREF color, UINT align = DT_LEFT) {
+    r.draw_text_line(font, rc, text, color, align);
 }
 
-int draw_text_wrapped(HDC hdc, HFONT font, const RECT& rc, const std::wstring& text, COLORREF color) {
-    HGDIOBJ old_font = SelectObject(hdc, font);
-    SetTextColor(hdc, color);
-    SetBkMode(hdc, TRANSPARENT);
-    RECT copy = rc;
-    const int h = DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &copy,
-        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
-    SelectObject(hdc, old_font);
-    return h;
-}
-
-HRGN create_logical_clip_rgn(HDC hdc, const RECT& logical_rc) {
-    RECT dp = logical_rc;
-    LPtoDP(hdc, reinterpret_cast<POINT*>(&dp), 2);
-    return CreateRectRgn(dp.left, dp.top, dp.right, dp.bottom);
+int draw_text_wrapped(FluentRenderer& r, FluentFont font, const RECT& rc, const std::wstring& text, COLORREF color) {
+    return r.draw_text_wrapped(font, rc, text, color);
 }
 
 HWND find_game_window() {
@@ -318,11 +292,75 @@ void QuestOverlay::try_clear_for_unload() noexcept {
         snapshot_ = std::move(empty_snap);
         pending_pin_cmd_ = PinCommand{};
         pending_cleanup_cmd_ = CleanupRouteCommand{};
+        pending_center_map_ = false;
         HWND h = hwnd_.load(std::memory_order_acquire);
         if (h && visible_.load(std::memory_order_acquire)) {
             PostMessageW(h, kMsgRepaint, 0, 0);
         }
     } catch (...) {
+    }
+}
+
+void QuestOverlay::notify_world_map_open(bool is_open) noexcept {
+    HWND h = hwnd_.load(std::memory_order_acquire);
+    if (h) {
+        PostMessageW(h, kMsgWorldMapState, is_open ? 1u : 0u, 0);
+    }
+}
+
+QuestHelperConfig QuestOverlay::copy_config() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cfg_;
+}
+
+bool QuestOverlay::apply_external_config_change(const QuestHelperConfig& new_cfg, bool persist_to_disk) {
+    try {
+        QuestHelperConfig clamped = new_cfg;
+        clamp_config(clamped);
+        save_in_flight_.store(true, std::memory_order_release);
+        FILETIME mtime{};
+        if (persist_to_disk && !ini_path_.empty()) {
+            if (save_config_file_atomic(ini_path_, clamped)) {
+                get_file_mtime(ini_path_, mtime);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cfg_ = clamped;
+            if (mtime.dwLowDateTime != 0 || mtime.dwHighDateTime != 0) {
+                last_saved_mtime_ = mtime;
+            }
+        }
+        menu_config_version_.fetch_add(1, std::memory_order_acq_rel);
+        save_in_flight_.store(false, std::memory_order_release);
+        HWND h = hwnd_.load(std::memory_order_acquire);
+        if (h) {
+            PostMessageW(h, kMsgRepaint, 0, 0);
+        }
+        return true;
+    } catch (...) {
+        save_in_flight_.store(false, std::memory_order_release);
+        return false;
+    }
+}
+
+void QuestOverlay::request_refresh_from_external() noexcept {
+    refresh_requested_.store(true, std::memory_order_release);
+}
+
+bool QuestOverlay::try_consume_center_map_request(float& out_x, float& out_y, float& out_z) noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock() || !pending_center_map_) {
+            return false;
+        }
+        out_x = pending_center_x_;
+        out_y = pending_center_y_;
+        out_z = pending_center_z_;
+        pending_center_map_ = false;
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -442,8 +480,26 @@ bool QuestOverlay::try_trigger_clear_pin_from_hotkey() noexcept {
 }
 
 void QuestOverlay::queue_pin_command_from_ui(const PinCommand& cmd) {
+    bool should_center = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_pin_cmd_ = cmd;
+        should_center = (cmd.type == PinCommand::Type::SetPin) && world_map_open_ && cfg_.world_map_center_on_pin;
+    }
+    if (should_center) {
+        queue_world_map_center_from_ui(cmd.x, cmd.y, cmd.z);
+    }
+}
+
+void QuestOverlay::queue_world_map_center_from_ui(float x, float y, float z) {
+    if (!is_coord_nonzero(x, y, z)) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
-    pending_pin_cmd_ = cmd;
+    pending_center_x_ = x;
+    pending_center_y_ = y;
+    pending_center_z_ = z;
+    pending_center_map_ = true;
 }
 
 bool QuestOverlay::try_consume_cleanup_command(CleanupRouteCommand& out_cmd) noexcept {
@@ -492,11 +548,7 @@ void QuestOverlay::run_ui_loop() {
     const bool class_registered = (RegisterClassExW(&wc) != 0);
 
     auto cleanup_resources = [&]() {
-        if (font_title_) { DeleteObject(font_title_); font_title_ = nullptr; }
-        if (font_section_) { DeleteObject(font_section_); font_section_ = nullptr; }
-        if (font_bold_) { DeleteObject(font_bold_); font_bold_ = nullptr; }
-        if (font_body_) { DeleteObject(font_body_); font_body_ = nullptr; }
-        if (font_small_) { DeleteObject(font_small_); font_small_ = nullptr; }
+        renderer_.shutdown();
         if (class_registered) {
             UnregisterClassW(kClassName, hinst);
         }
@@ -505,19 +557,27 @@ void QuestOverlay::run_ui_loop() {
     uint8_t opacity = 242;
     uint16_t scale_pct = kDefaultUiScalePercent;
     UiLanguage init_lang = UiLanguage::English;
+    bool init_acrylic = true;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         opacity = cfg_.overlay_opacity;
         scale_pct = cfg_.ui_scale_percent;
         init_lang = cfg_.language;
+        init_acrylic = cfg_.use_acrylic_backdrop;
     }
-    recreate_fonts_for_language(init_lang);
+    if (!renderer_.initialize()) {
+        cleanup_resources();
+        return;
+    }
+    renderer_.set_language(init_lang);
+    applied_font_lang_ = init_lang;
     compute_scaled_window_size(nullptr, scale_pct, current_win_w_, current_win_h_);
     applied_scale_percent_ = scale_pct;
     applied_opacity_ = opacity;
+    applied_acrylic_ = init_acrylic;
 
     HWND hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         kClassName,
         L"Nax-QuestHelper",
         WS_POPUP,
@@ -529,7 +589,7 @@ void QuestOverlay::run_ui_loop() {
         return;
     }
 
-    SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
+    renderer_.apply_dwm_backdrop(hwnd, init_acrylic, opacity);
     hwnd_.store(hwnd, std::memory_order_release);
 
     MSG msg{};
@@ -539,10 +599,13 @@ void QuestOverlay::run_ui_loop() {
     }
 
     KillTimer(hwnd, kTimerRefreshId);
+    KillTimer(hwnd, kTimerAnimId);
+    anim_timer_active_ = false;
     visible_.store(false, std::memory_order_release);
     set_search_focused(false);
     capturing_hotkey_.store(false, std::memory_order_release);
     hwnd_.store(nullptr, std::memory_order_release);
+    renderer_.discard_render_target();
     if (IsWindow(hwnd)) {
         DestroyWindow(hwnd);
     }
@@ -601,40 +664,26 @@ void QuestOverlay::compute_scaled_window_size(HWND hwnd, uint16_t scale_percent,
     out_h = h;
 }
 
-void QuestOverlay::recreate_fonts_for_language(UiLanguage lang) noexcept {
-    if (font_title_) { DeleteObject(font_title_); font_title_ = nullptr; }
-    if (font_section_) { DeleteObject(font_section_); font_section_ = nullptr; }
-    if (font_bold_) { DeleteObject(font_bold_); font_bold_ = nullptr; }
-    if (font_body_) { DeleteObject(font_body_); font_body_ = nullptr; }
-    if (font_small_) { DeleteObject(font_small_); font_small_ = nullptr; }
-
-    const wchar_t* face = (lang == UiLanguage::Chinese) ? L"Microsoft YaHei UI" : L"Segoe UI";
-    font_title_ = CreateFontW(20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-    font_section_ = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-    font_bold_ = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-    font_body_ = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-    font_small_ = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-    applied_font_lang_ = lang;
-}
-
 void QuestOverlay::apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelperConfig& cfg) noexcept {
     if (!hwnd) return;
     if (cfg.language != applied_font_lang_) {
-        recreate_fonts_for_language(cfg.language);
+        applied_font_lang_ = cfg.language;
+        renderer_.set_language(cfg.language);
     }
-    if (cfg.overlay_opacity != applied_opacity_) {
+    if (cfg.use_acrylic_backdrop != applied_acrylic_ || cfg.overlay_opacity != applied_opacity_) {
+        applied_acrylic_ = cfg.use_acrylic_backdrop;
         applied_opacity_ = cfg.overlay_opacity;
-        SetLayeredWindowAttributes(hwnd, 0, applied_opacity_, LWA_ALPHA);
+        renderer_.apply_dwm_backdrop(hwnd, applied_acrylic_, applied_opacity_);
     }
 
     int new_w = current_win_w_;
     int new_h = current_win_h_;
     compute_scaled_window_size(hwnd, cfg.ui_scale_percent, new_w, new_h);
+    if (docked_for_world_map_) {
+        applied_scale_percent_ = cfg.ui_scale_percent;
+        position_docked_sidebar(hwnd);
+        return;
+    }
     if (cfg.ui_scale_percent != applied_scale_percent_ || new_w != current_win_w_ || new_h != current_win_h_) {
         applied_scale_percent_ = cfg.ui_scale_percent;
         current_win_w_ = new_w;
@@ -696,7 +745,105 @@ void QuestOverlay::position_near_game_window() {
     }
 }
 
-void QuestOverlay::set_visible_on_ui_thread(bool show) {
+void QuestOverlay::position_docked_sidebar(HWND hwnd) {
+    if (!hwnd) return;
+    RECT target{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    HWND game = find_game_window();
+    if (game && GetWindowRect(game, &target) && (target.right - target.left) >= 640) {
+        // Use game window bounds so the sidebar docks cleanly on ultrawide and multi-monitor setups.
+    } else if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            target = mi.rcWork;
+        }
+    }
+
+    const int avail_w = std::max<int>(640, static_cast<int>(target.right - target.left));
+    const int avail_h = std::max<int>(420, static_cast<int>(target.bottom - target.top));
+    int scaled_w = kWinWidth;
+    int scaled_h = kWinHeight;
+    compute_scaled_window_size(hwnd, applied_scale_percent_, scaled_w, scaled_h);
+
+    // Keep docked sidebar compact (at most 42% of game window width) so the center of the World Map stays clear.
+    const int max_dock_w = std::max<int>(640, static_cast<int>(static_cast<double>(avail_w) * 0.42));
+    int dock_w = std::min(scaled_w, max_dock_w);
+    int dock_h = static_cast<int>(std::lround(static_cast<double>(dock_w) * (static_cast<double>(kWinHeight) / static_cast<double>(kWinWidth))));
+    if (dock_h > avail_h - 48) {
+        dock_h = avail_h - 48;
+        dock_w = std::max<int>(640, static_cast<int>(std::lround(static_cast<double>(dock_h) * (static_cast<double>(kWinWidth) / static_cast<double>(kWinHeight)))));
+    }
+
+    const int x = static_cast<int>(target.right) - dock_w - 14;
+    const int y = static_cast<int>(target.top) + std::max<int>(16, (avail_h - dock_h) / 2);
+    current_win_w_ = dock_w;
+    current_win_h_ = dock_h;
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, dock_w, dock_h, SWP_NOACTIVATE);
+}
+
+void QuestOverlay::handle_world_map_state_on_ui_thread(HWND hwnd, bool is_open) {
+    if (!hwnd) return;
+    const bool prev_open = world_map_open_;
+    world_map_open_ = is_open;
+    if (prev_open == is_open) {
+        return;
+    }
+
+    QuestHelperConfig cfg_copy{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_copy = cfg_;
+    }
+
+    if (is_open) {
+        if (cfg_copy.world_map_auto_dock) {
+            const bool already_vis = visible_.load(std::memory_order_acquire);
+            if (!already_vis) {
+                auto_opened_for_world_map_ = true;
+                docked_for_world_map_ = true;
+                set_visible_on_ui_thread(true, true);
+            } else {
+                if (!docked_for_world_map_ && GetWindowRect(hwnd, &saved_floating_rc_)) {
+                    has_saved_floating_rc_ = true;
+                }
+                docked_for_world_map_ = true;
+                position_docked_sidebar(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (visible_.load(std::memory_order_acquire)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else {
+        if (auto_opened_for_world_map_) {
+            auto_opened_for_world_map_ = false;
+            docked_for_world_map_ = false;
+            if (visible_.load(std::memory_order_acquire)) {
+                set_visible_on_ui_thread(false);
+            }
+        } else if (docked_for_world_map_) {
+            docked_for_world_map_ = false;
+            int restore_w = current_win_w_;
+            int restore_h = current_win_h_;
+            compute_scaled_window_size(hwnd, cfg_copy.ui_scale_percent, restore_w, restore_h);
+            current_win_w_ = restore_w;
+            current_win_h_ = restore_h;
+            if (has_saved_floating_rc_) {
+                SetWindowPos(hwnd, HWND_TOPMOST, saved_floating_rc_.left, saved_floating_rc_.top,
+                    restore_w, restore_h, SWP_NOACTIVATE);
+                has_saved_floating_rc_ = false;
+            } else {
+                position_near_game_window();
+            }
+            if (visible_.load(std::memory_order_acquire)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (visible_.load(std::memory_order_acquire)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+}
+
+void QuestOverlay::set_visible_on_ui_thread(bool show, bool no_activate) {
     HWND h = hwnd_.load(std::memory_order_acquire);
     if (!h) return;
 
@@ -711,18 +858,34 @@ void QuestOverlay::set_visible_on_ui_thread(bool show) {
             cfg_copy = cfg_;
         }
         apply_visual_config_on_ui_thread(h, cfg_copy);
-        position_near_game_window();
+        if (docked_for_world_map_) {
+            position_docked_sidebar(h);
+        } else {
+            position_near_game_window();
+        }
         ClipCursor(nullptr);
         visible_.store(true, std::memory_order_release);
         refresh_requested_.store(true, std::memory_order_release);
         SetTimer(h, kTimerRefreshId, 500, nullptr);
-        ShowWindow(h, SW_SHOW);
-        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetForegroundWindow(h);
-        SetFocus(h);
+        if (no_activate) {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            ShowWindow(h, SW_SHOW);
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetForegroundWindow(h);
+            SetFocus(h);
+        }
         InvalidateRect(h, nullptr, FALSE);
     } else {
         KillTimer(h, kTimerRefreshId);
+        if (anim_timer_active_) {
+            KillTimer(h, kTimerAnimId);
+            anim_timer_active_ = false;
+        }
+        auto_opened_for_world_map_ = false;
+        docked_for_world_map_ = false;
+        hover_logical_ = POINT{-1, -1};
         cancel_hotkey_capture(h);
         set_search_focused(false);
         if (dragging_window_) {
@@ -880,7 +1043,15 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     switch (msg) {
         case kMsgToggle: {
             const bool next = !visible_.load(std::memory_order_acquire);
+            if (!next) {
+                auto_opened_for_world_map_ = false;
+                docked_for_world_map_ = false;
+            }
             set_visible_on_ui_thread(next);
+            return 0;
+        }
+        case kMsgWorldMapState: {
+            handle_world_map_state_on_ui_thread(hwnd, wp != 0);
             return 0;
         }
         case kMsgRepaint: {
@@ -897,6 +1068,8 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
         case WM_TIMER:
             if (wp == kTimerRefreshId && visible_.load(std::memory_order_acquire) && capturing_hotkey_idx_ >= 0) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (wp == kTimerAnimId && visible_.load(std::memory_order_acquire)) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -949,22 +1122,65 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_MOUSEMOVE: {
+            const int raw_x = static_cast<short>(LOWORD(lp));
+            const int raw_y = static_cast<short>(HIWORD(lp));
             if (dragging_scrollbar_id_ >= 0) {
-                const int raw_x = static_cast<short>(LOWORD(lp));
-                const int raw_y = static_cast<short>(HIWORD(lp));
                 const POINT pt = client_to_logical(raw_x, raw_y);
                 apply_scrollbar_y(hwnd, dragging_scrollbar_id_, pt.y);
                 return 0;
             }
             if (dragging_window_) {
-                POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                POINT pt{raw_x, raw_y};
                 ClientToScreen(hwnd, &pt);
-                SetWindowPos(hwnd, HWND_TOPMOST, pt.x - drag_offset_.x, pt.y - drag_offset_.y,
-                    0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                if (docked_for_world_map_) {
+                    docked_for_world_map_ = false;
+                    auto_opened_for_world_map_ = false;
+                    has_saved_floating_rc_ = false;
+                    int restore_w = current_win_w_;
+                    int restore_h = current_win_h_;
+                    compute_scaled_window_size(hwnd, applied_scale_percent_, restore_w, restore_h);
+                    current_win_w_ = restore_w;
+                    current_win_h_ = restore_h;
+                    SetWindowPos(hwnd, HWND_TOPMOST, pt.x - drag_offset_.x, pt.y - drag_offset_.y,
+                        restore_w, restore_h, SWP_NOACTIVATE);
+                } else {
+                    SetWindowPos(hwnd, HWND_TOPMOST, pt.x - drag_offset_.x, pt.y - drag_offset_.y,
+                        0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                }
                 has_custom_position_ = true;
+                return 0;
+            }
+            if (!tracking_mouse_leave_) {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                if (TrackMouseEvent(&tme)) {
+                    tracking_mouse_leave_ = true;
+                }
+            }
+            const POINT prev_hover = hover_logical_;
+            hover_logical_ = client_to_logical(raw_x, raw_y);
+            // Repaint only when the hovered interactive hit rect changes to avoid idle GPU work.
+            int prev_idx = -1;
+            int cur_idx = -1;
+            for (int i = static_cast<int>(hit_rects_.size()) - 1; i >= 0; --i) {
+                if (prev_idx < 0 && PtInRect(&hit_rects_[static_cast<size_t>(i)].rc, prev_hover)) prev_idx = i;
+                if (cur_idx < 0 && PtInRect(&hit_rects_[static_cast<size_t>(i)].rc, hover_logical_)) cur_idx = i;
+                if (prev_idx >= 0 && cur_idx >= 0) break;
+            }
+            if (prev_idx != cur_idx) {
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
+        case WM_MOUSELEAVE:
+            tracking_mouse_leave_ = false;
+            if (hover_logical_.x >= 0 || hover_logical_.y >= 0) {
+                hover_logical_ = POINT{-1, -1};
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_LBUTTONUP:
             if (dragging_scrollbar_id_ >= 0) {
                 dragging_scrollbar_id_ = -1;
@@ -1347,6 +1563,9 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     }
                     nearby_search_utf8_.clear();
                     refresh_requested_.store(true, std::memory_order_release);
+                    if (world_map_open_ && cfg_copy.world_map_center_on_pin && q->best_coord.valid) {
+                        queue_world_map_center_from_ui(q->best_coord.x, q->best_coord.y, q->best_coord.z);
+                    }
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
@@ -1470,9 +1689,39 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                     case 14: cfg_copy.map_show_challenge_quests = !cfg_copy.map_show_challenge_quests; break;
                     case 15: cfg_copy.keep_carried_actor_on_teleport = !cfg_copy.keep_carried_actor_on_teleport; break;
                     case 16: cfg_copy.reveal_unknown_merchants_on_map = !cfg_copy.reveal_unknown_merchants_on_map; break;
+                    case 17: cfg_copy.use_acrylic_backdrop = !cfg_copy.use_acrylic_backdrop; break;
+                    case 18: cfg_copy.world_map_auto_dock = !cfg_copy.world_map_auto_dock; break;
+                    case 19: cfg_copy.world_map_center_on_pin = !cfg_copy.world_map_center_on_pin; break;
                     default: break;
                 }
                 commit_config_change(cfg_copy, true);
+                return;
+            }
+            case kHitDockToggle: {
+                if (docked_for_world_map_) {
+                    docked_for_world_map_ = false;
+                    auto_opened_for_world_map_ = false;
+                    int restore_w = current_win_w_;
+                    int restore_h = current_win_h_;
+                    compute_scaled_window_size(hwnd, cfg_copy.ui_scale_percent, restore_w, restore_h);
+                    current_win_w_ = restore_w;
+                    current_win_h_ = restore_h;
+                    if (has_saved_floating_rc_) {
+                        SetWindowPos(hwnd, HWND_TOPMOST, saved_floating_rc_.left, saved_floating_rc_.top,
+                            restore_w, restore_h, SWP_NOACTIVATE);
+                        has_saved_floating_rc_ = false;
+                    } else {
+                        position_near_game_window();
+                    }
+                } else {
+                    if (GetWindowRect(hwnd, &saved_floating_rc_)) {
+                        has_saved_floating_rc_ = true;
+                    }
+                    docked_for_world_map_ = true;
+                    position_docked_sidebar(hwnd);
+                }
+                if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             }
             case kHitRadiusPreset: {
@@ -1531,6 +1780,11 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 return;
             case kHitSelectMemory:
                 selected_memory_key_ = it->key1;
+                if (world_map_open_ && cfg_copy.world_map_center_on_pin) {
+                    if (const MemoryFragmentEntry* m = find_memory_by_key(snap_copy, it->key1)) {
+                        queue_world_map_center_from_ui(m->x, m->y, m->z);
+                    }
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             case kHitPinMemory: {
@@ -1563,6 +1817,13 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 return;
             case kHitSelectBounty:
                 selected_bounty_key_ = it->key1;
+                if (world_map_open_ && cfg_copy.world_map_center_on_pin) {
+                    if (const BountyEntry* b = find_bounty_by_key(snap_copy, it->key1)) {
+                        if (b->outlaw_coord.valid) {
+                            queue_world_map_center_from_ui(b->outlaw_coord.x, b->outlaw_coord.y, b->outlaw_coord.z);
+                        }
+                    }
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             case kHitPinBountyOutlaw: {
@@ -1617,6 +1878,11 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 return;
             case kHitSelectTeleporter:
                 selected_teleporter_key_ = it->key1;
+                if (world_map_open_ && cfg_copy.world_map_center_on_pin) {
+                    if (const TeleporterEntry* tp = find_teleporter_by_key(snap_copy, it->key1)) {
+                        queue_world_map_center_from_ui(tp->x, tp->y, tp->z);
+                    }
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             case kHitPinTeleporter: {
@@ -1858,25 +2124,22 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
 
 void QuestOverlay::paint(HWND hwnd) {
     PAINTSTRUCT ps{};
-    HDC screen_dc = BeginPaint(hwnd, &ps);
+    BeginPaint(hwnd, &ps);
 
-    RECT client_rc{};
-    int paint_w = current_win_w_;
-    int paint_h = current_win_h_;
-    if (GetClientRect(hwnd, &client_rc) && (client_rc.right > client_rc.left) && (client_rc.bottom > client_rc.top)) {
-        paint_w = static_cast<int>(client_rc.right - client_rc.left);
-        paint_h = static_cast<int>(client_rc.bottom - client_rc.top);
+    // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
+    QuestHelperConfig cfg_copy{};
+    std::shared_ptr<const QuestWorldSnapshot> snap_ptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg_copy = cfg_;
+        snap_ptr = snapshot_;
     }
 
-    HDC hdc = CreateCompatibleDC(screen_dc);
-    HBITMAP bmp = CreateCompatibleBitmap(screen_dc, paint_w, paint_h);
-    HGDIOBJ old_bmp = SelectObject(hdc, bmp);
-
-    if (paint_w != kWinWidth || paint_h != kWinHeight) {
-        SetMapMode(hdc, MM_ANISOTROPIC);
-        SetWindowExtEx(hdc, kWinWidth, kWinHeight, nullptr);
-        SetViewportExtEx(hdc, paint_w, paint_h, nullptr);
+    if (!renderer_.begin_frame(hwnd, kWinWidth, kWinHeight, cfg_copy.overlay_opacity)) {
+        EndPaint(hwnd, &ps);
+        return;
     }
+    FluentRenderer& hdc = renderer_;
 
     hit_rects_.clear();
     scrollbars_.clear();
@@ -1888,6 +2151,9 @@ void QuestOverlay::paint(HWND hwnd) {
         int scroll_id = -1;
     };
     std::vector<PendingScrollbar> pending_scrollbars;
+    auto is_hovered = [&](const RECT& rc) -> bool {
+        return hover_logical_.x >= 0 && PtInRect(&rc, hover_logical_) != FALSE;
+    };
     auto add_hit = [&](const RECT& rc, int kind, int arg1 = 0, uint32_t key1 = 0, uint32_t key2 = 0) {
         hit_rects_.push_back(HitRect{rc, kind, arg1, key1, key2});
     };
@@ -1898,14 +2164,6 @@ void QuestOverlay::paint(HWND hwnd) {
         pending_scrollbars.push_back(PendingScrollbar{track_rc, scroll_pos, max_scroll, visible_span, scroll_id});
     };
 
-    // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
-    QuestHelperConfig cfg_copy{};
-    std::shared_ptr<const QuestWorldSnapshot> snap_ptr;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        cfg_copy = cfg_;
-        snap_ptr = snapshot_;
-    }
     static const QuestWorldSnapshot kEmptySnap{};
     const QuestWorldSnapshot& snap_copy = snap_ptr ? *snap_ptr : kEmptySnap;
     const UiLanguage lang = cfg_copy.language;
@@ -1926,22 +2184,10 @@ void QuestOverlay::paint(HWND hwnd) {
         }
     };
 
-    // Main background + border
-    RECT full_rc{0, 0, kWinWidth, kWinHeight};
-    fill_solid_rect(hdc, full_rc, kColBg);
-    HPEN border_pen = CreatePen(PS_SOLID, 1, kColBorder);
-    HGDIOBJ old_pen = SelectObject(hdc, border_pen);
-    HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, 0, 0, kWinWidth, kWinHeight);
-    SelectObject(hdc, old_br);
-    SelectObject(hdc, old_pen);
-    DeleteObject(border_pen);
-
-    // Header bar
+    // Header bar (translucent Fluent surface over Windows 11 Acrylic backdrop)
     RECT hdr_rc{1, 1, kWinWidth - 1, kHeaderHeight};
     fill_solid_rect(hdc, hdr_rc, kColPanel);
-    RECT accent_bar{1, 1, kWinWidth - 1, 3};
-    fill_solid_rect(hdc, accent_bar, kColAccent);
+    renderer_.draw_accent_pill(1.0f, 1.0f, static_cast<float>(kWinWidth - 2), 2.5f, kColAccent, 0.95f);
 
     const std::wstring title_txt = std::wstring(L"Nax-QuestHelper ") + kQuestHelperVersionW;
     draw_text_line(hdc, font_title_, RECT{16, 6, 260, kHeaderHeight}, title_txt, kColText);
@@ -1953,30 +2199,43 @@ void QuestOverlay::paint(HWND hwnd) {
     draw_text_line(hdc, font_small_, RECT{240, 8, 520, kHeaderHeight}, status_txt,
         snap_copy.world_ready ? kColMuted : kColGold);
 
-    // Header buttons: Clear Pin (if pinned), Refresh, EN/DE/中文, Close
+    // Header buttons: Dock/Float (when World Map open or docked), Clear Pin (if pinned), Refresh, EN/DE/中文, Close
     RECT rc_close{kWinWidth - 40, 10, kWinWidth - 12, 36};
-    draw_round_box(hdc, rc_close, kColBtn, kColBorder, 4);
+    draw_round_box(hdc, rc_close, kColBtn, kColBorder, 5, is_hovered(rc_close));
     draw_text_line(hdc, font_bold_, rc_close, L"X", kColText, DT_CENTER);
     add_hit(rc_close, kHitClose);
 
     RECT rc_lang{kWinWidth - 94, 10, kWinWidth - 48, 36};
-    draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 4);
+    draw_round_box(hdc, rc_lang, kColBtn, kColBorder, 5, is_hovered(rc_lang));
     draw_text_line(hdc, font_bold_, rc_lang, tr(L"EN", L"DE", L"中文"), kColGold, DT_CENTER);
     add_hit(rc_lang, kHitLang);
 
     RECT rc_ref{kWinWidth - 186, 10, kWinWidth - 102, 36};
-    draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 4);
+    draw_round_box(hdc, rc_ref, kColBtn, kColBorder, 5, is_hovered(rc_ref));
     draw_text_line(hdc, font_small_, rc_ref, tr(L"Refresh", L"Aktualis.", L"刷新"), kColText, DT_CENTER);
     add_hit(rc_ref, kHitRefresh);
 
+    int next_hdr_right = kWinWidth - 194;
     if (snap_copy.active_pin.has_mod_pin) {
-        RECT rc_clr{kWinWidth - 294, 10, kWinWidth - 194, 36};
-        draw_round_box(hdc, rc_clr, kColBtnDanger, RGB(204, 72, 72), 4);
+        RECT rc_clr{next_hdr_right - 100, 10, next_hdr_right, 36};
+        draw_round_box(hdc, rc_clr, kColBtnDanger, RGB(204, 72, 72), 5, is_hovered(rc_clr));
         draw_text_line(hdc, font_small_, rc_clr, tr(L"Clear Pin", L"Pin entfernen", L"清除标记"), kColText, DT_CENTER);
         add_hit(rc_clr, kHitClearPin);
+        next_hdr_right = rc_clr.left - 8;
     }
 
-    // Tab Bar (6 tabs: Quests, Memories, Bounties, Teleporters, Nearby, Settings)
+    if (world_map_open_ || docked_for_world_map_) {
+        RECT rc_dock{next_hdr_right - 84, 10, next_hdr_right, 36};
+        draw_round_box(hdc, rc_dock, docked_for_world_map_ ? kColToggleOnBg : kColBtn,
+                       docked_for_world_map_ ? kColToggleOnBd : kColBorder, 5, is_hovered(rc_dock));
+        draw_text_line(hdc, font_small_, rc_dock,
+            docked_for_world_map_ ? tr(L"Map Dock", L"Angedockt", L"已停靠") : tr(L"Dock Map", L"Andocken", L"停靠地图"),
+            docked_for_world_map_ ? kColGreen : kColText, DT_CENTER);
+        add_hit(rc_dock, kHitDockToggle);
+        next_hdr_right = rc_dock.left - 8;
+    }
+
+    // Tab Bar (9 tabs) with smooth animated Fluent accent indicator
     const int tab_y = kHeaderHeight + 4;
     const uint32_t mem_remaining = (snap_copy.memory_fragments.size() >= snap_copy.memory_learned_count)
         ? static_cast<uint32_t>(snap_copy.memory_fragments.size() - snap_copy.memory_learned_count)
@@ -2001,21 +2260,52 @@ void QuestOverlay::paint(HWND hwnd) {
 
     const int tab_widths[9] = {66, 110, 102, 116, 68, 98, 116, 74, 74};
     int tx = kPad;
+    float target_ind_x = static_cast<float>(kPad);
+    float target_ind_w = static_cast<float>(tab_widths[0]);
     for (int i = 0; i < 9; ++i) {
         const int tw = tab_widths[i];
         RECT trc{tx, tab_y, tx + tw, tab_y + kTabHeight};
         const bool sel = (active_tab_ == i);
-        draw_round_box(hdc, trc, sel ? kColCardSel : kColPanel, sel ? kColBorderAcc : kColBorder, 5);
+        if (sel) {
+            target_ind_x = static_cast<float>(tx) + 8.0f;
+            target_ind_w = static_cast<float>(tw) - 16.0f;
+        }
+        draw_round_box(hdc, trc, sel ? kColCardSel : kColPanel, sel ? kColBorderAcc : kColBorder, 6, is_hovered(trc));
         const COLORREF tcol = (i == 5 && snap_copy.cleanup_route.active) ? kColGreen : (sel ? kColText : kColMuted);
         draw_text_line(hdc, font_bold_, trc, tab_labels[i], tcol, DT_CENTER);
         add_hit(trc, kHitTab, i);
         tx += tw + 4;
     }
 
+    if (!tab_indicator_init_) {
+        tab_indicator_x_ = target_ind_x;
+        tab_indicator_w_ = target_ind_w;
+        tab_indicator_init_ = true;
+    } else {
+        const float dx = target_ind_x - tab_indicator_x_;
+        const float dw = target_ind_w - tab_indicator_w_;
+        if (std::fabs(dx) > 0.6f || std::fabs(dw) > 0.6f) {
+            tab_indicator_x_ += dx * 0.32f;
+            tab_indicator_w_ += dw * 0.32f;
+            if (!anim_timer_active_) {
+                SetTimer(hwnd, kTimerAnimId, 16, nullptr);
+                anim_timer_active_ = true;
+            }
+        } else {
+            tab_indicator_x_ = target_ind_x;
+            tab_indicator_w_ = target_ind_w;
+            if (anim_timer_active_) {
+                KillTimer(hwnd, kTimerAnimId);
+                anim_timer_active_ = false;
+            }
+        }
+    }
+    renderer_.draw_accent_pill(tab_indicator_x_, static_cast<float>(tab_y + kTabHeight - 3), tab_indicator_w_, 2.5f, kColBlue, 0.98f);
+
     // Active Pin status strip in header bar so all 9 tabs fit cleanly without clipping
-    if (snap_copy.active_pin.has_mod_pin) {
+    if (snap_copy.active_pin.has_mod_pin && next_hdr_right > 440) {
         std::wstring pin_str = tr(L"Pin: ", L"Pin: ", L"标记: ") + utf8_to_wide(snap_copy.active_pin.label);
-        draw_text_line(hdc, font_small_, RECT{430, 8, kWinWidth - 302, kHeaderHeight}, pin_str, kColGold, DT_RIGHT);
+        draw_text_line(hdc, font_small_, RECT{430, 8, next_hdr_right, kHeaderHeight}, pin_str, kColGold, DT_RIGHT);
     }
 
     const int body_y = tab_y + kTabHeight + 10;
@@ -2174,8 +2464,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 kColMuted, DT_CENTER);
         } else {
             RECT det_clip{det_panel.left + 2, det_panel.top + 2, det_panel.right - 2, det_panel.bottom - 2};
-            HRGN clip = create_logical_clip_rgn(hdc, det_clip);
-            SelectClipRgn(hdc, clip);
+            renderer_.push_clip(det_clip);
 
             int y = det_panel.top + 12 - detail_scroll_;
             const int inner_l = det_panel.left + 14;
@@ -2297,8 +2586,7 @@ void QuestOverlay::paint(HWND hwnd) {
                 PostMessageW(hwnd, kMsgRepaint, 0, 0);
             }
 
-            SelectClipRgn(hdc, nullptr);
-            DeleteObject(clip);
+            renderer_.pop_clip();
             draw_scrollbar(RECT{det_panel.right - 9, det_panel.top + 4, det_panel.right - 2, det_panel.bottom - 4},
                 detail_scroll_, max_det_scroll, static_cast<int>(det_panel.bottom - det_panel.top), 1);
 
@@ -2468,8 +2756,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"在左侧选择一个记忆碎片以查看位置并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
-            SelectClipRgn(hdc, det_clip);
+            renderer_.push_clip(RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
 
             int y = det_rc.top + 14;
             draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 120, y + 26},
@@ -2514,8 +2801,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"在游戏中学习后自动隐藏（实时知识同步）。"),
                 kColMuted);
 
-            SelectClipRgn(hdc, nullptr);
-            DeleteObject(det_clip);
+            renderer_.pop_clip();
 
             const int act_y = det_rc.bottom + 8;
             RECT act_pin{right_x, act_y, right_x + 240, act_y + action_bar_h};
@@ -2665,8 +2951,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"在左侧选择一个悬赏以查看通缉犯位置并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
-            SelectClipRgn(hdc, det_clip);
+            renderer_.push_clip(RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
 
             int y = det_rc.top + 14;
             draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 120, y + 26},
@@ -2726,8 +3011,7 @@ void QuestOverlay::paint(HWND hwnd) {
                     utf8_to_wide(tloc), kColText);
             }
 
-            SelectClipRgn(hdc, nullptr);
-            DeleteObject(det_clip);
+            renderer_.pop_clip();
 
             const int act_y = det_rc.bottom + 8;
             RECT act_pin{right_x, act_y, right_x + 200, act_y + action_bar_h};
@@ -2897,8 +3181,7 @@ void QuestOverlay::paint(HWND hwnd) {
                    L"在左侧选择一个深渊枢纽传送点以查看状态并在地图上标记。"),
                 kColMuted, DT_CENTER);
         } else {
-            HRGN det_clip = create_logical_clip_rgn(hdc, RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
-            SelectClipRgn(hdc, det_clip);
+            renderer_.push_clip(RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
 
             int y = det_rc.top + 14;
             draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 124, y + 26},
@@ -2955,8 +3238,7 @@ void QuestOverlay::paint(HWND hwnd) {
                          L"地图显示已关闭：地图上仅显示已激活的蓝色深渊枢纽。可在设置中开启“在地图上显示未激活传送点”，以灰色图标显示未激活位置。"),
                 kColText);
 
-            SelectClipRgn(hdc, nullptr);
-            DeleteObject(det_clip);
+            renderer_.pop_clip();
 
             const int act_y = det_rc.bottom + 8;
             RECT act_pin{right_x, act_y, right_x + 250, act_y + action_bar_h};
@@ -3814,7 +4096,7 @@ void QuestOverlay::paint(HWND hwnd) {
         y += 22;
 
         struct ToggleDef { int id; const wchar_t* en; const wchar_t* de; const wchar_t* zh; bool val; };
-        ToggleDef toggles[11] = {
+        ToggleDef toggles[14] = {
             {0, L"Use Native Trace Waypoint (Compass + Map)", L"Nativen Kompass-Wegpunkt nutzen (Karte + Kompass)", L"使用原生追踪路径点（罗盘 + 地图）", cfg_copy.pin_use_trace_waypoint},
             {1, L"Replace Previous Mod Pin Automatically", L"Vorherigen Mod-Pin automatisch ersetzen", L"自动替换上一个模组标记", cfg_copy.replace_previous_mod_pin},
             {6, L"Hide Learned Memories on Vanilla Map & Minimap", L"Gelernte Erinnerungen auf Karte ausblenden", L"在世界地图与小地图隐藏已学习记忆碎片", cfg_copy.hide_learned_memories_on_map},
@@ -3822,23 +4104,23 @@ void QuestOverlay::paint(HWND hwnd) {
             {16, L"Reveal Undiscovered '?' Icons (Merchants, POIs, Facilities)", L"Unentdeckte '?'-Symbole aufdecken (Haendler, Orte, Anlagen)", L"用灰色分类图标替代未发现问号（商人、地标、设施）", cfg_copy.reveal_unknown_merchants_on_map},
             {8, L"Mirror Minimap Icons on World Map (with Tooltips)", L"Minikarten-Symbole auf Weltkarte (mit Tooltip)", L"在世界地图同步显示小地图图标（带悬停提示）", cfg_copy.show_minimap_icons_on_world_map},
             {15, L"Bring Carried Outlaw / NPC When Teleporting", L"Getragene Geaechtete / NPCs beim Teleport mitnehmen", L"传送时携带肩上的通缉犯 / NPC", cfg_copy.keep_carried_actor_on_teleport},
+            {17, L"Windows 11 Acrylic Backdrop (Fluent Glass)", L"Windows-11-Acryl-Hintergrund (Fluent Glass)", L"Windows 11 亚克力毛玻璃背景", cfg_copy.use_acrylic_backdrop},
+            {18, L"Auto-Dock Sidebar When World Map Opens", L"Seitenleiste bei Weltkarte automatisch andocken", L"打开世界地图时自动停靠侧边栏", cfg_copy.world_map_auto_dock},
+            {19, L"Center World Map Camera on Selected / Pinned Target", L"Weltkarten-Kamera auf Ziel / Pin zentrieren", L"点击或标记目标时自动居中世界地图视角", cfg_copy.world_map_center_on_pin},
             {5, L"Include Unaccepted World Quests in Main List", L"Nicht angenommene Welt-Quests in Hauptliste", L"在主列表中包含未接取的世界任务", cfg_copy.show_world_encounters},
             {2, L"Include World Challenges & Mini-Games", L"Herausforderungen & Minispiele anzeigen", L"显示世界挑战与小游戏", cfg_copy.show_challenges},
             {3, L"Show Completed Steps in Quest Chain", L"Abgeschlossene Schritte in Kette anzeigen", L"在任务流程中显示已完成步骤", cfg_copy.show_completed_steps},
             {4, L"Audio Feedback Chimes", L"Akustisches Feedback", L"操作提示音", cfg_copy.audio_feedback},
         };
         for (const auto& t : toggles) {
-            RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 22};
-            draw_round_box(hdc, rrc, kColCard, kColBorder, 5);
-            draw_text_line(hdc, font_small_, RECT{rrc.left + 12, rrc.top, rrc.right - 68, rrc.bottom},
+            RECT rrc{left_card.left + 14, y, left_card.right - 14, y + 21};
+            const bool hov = is_hovered(rrc);
+            draw_round_box(hdc, rrc, kColCard, kColBorder, 5, hov);
+            draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top, rrc.right - 48, rrc.bottom},
                 tr(t.en, t.de, t.zh), kColText);
-            RECT pill{rrc.right - 56, rrc.top + 2, rrc.right - 10, rrc.bottom - 2};
-            draw_round_box(hdc, pill, t.val ? kColGreen : kColBtn, kColBorder, 9);
-            draw_text_line(hdc, font_small_, pill,
-                t.val ? tr(L"ON", L"ON", L"开") : tr(L"OFF", L"OFF", L"关"),
-                t.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
+            renderer_.draw_toggle_switch(RECT{rrc.right - 44, rrc.top, rrc.right - 6, rrc.bottom}, t.val, hov);
             add_hit(rrc, kHitToggleSetting, t.id);
-            y += 25;
+            y += 23;
         }
 
         y += 6;
@@ -3938,14 +4220,11 @@ void QuestOverlay::paint(HWND hwnd) {
         };
         for (const auto& qt : quest_map_toggles) {
             RECT qrc{right_card.left + 14, hy, right_card.right - 14, hy + 24};
-            draw_round_box(hdc, qrc, kColCard, kColBorder, 5);
-            draw_text_line(hdc, font_small_, RECT{qrc.left + 12, qrc.top, qrc.right - 66, qrc.bottom},
+            const bool hov = is_hovered(qrc);
+            draw_round_box(hdc, qrc, kColCard, kColBorder, 5, hov);
+            draw_text_line(hdc, font_small_, RECT{qrc.left + 12, qrc.top, qrc.right - 48, qrc.bottom},
                 tr(qt.en, qt.de, qt.zh), cfg_copy.show_quests_on_map || qt.id == 9 ? kColText : kColDim);
-            RECT qpill{qrc.right - 54, qrc.top + 3, qrc.right - 10, qrc.bottom - 3};
-            draw_round_box(hdc, qpill, qt.val ? kColGreen : kColBtn, kColBorder, 8);
-            draw_text_line(hdc, font_small_, qpill,
-                qt.val ? tr(L"ON", L"ON", L"开") : tr(L"OFF", L"OFF", L"关"),
-                qt.val ? RGB(14, 24, 18) : kColMuted, DT_CENTER);
+            renderer_.draw_toggle_switch(RECT{qrc.right - 44, qrc.top, qrc.right - 6, qrc.bottom}, qt.val, hov);
             add_hit(qrc, kHitToggleSetting, qt.id);
             hy += 27;
         }
@@ -3979,11 +4258,8 @@ void QuestOverlay::paint(HWND hwnd) {
         add_hit(hit_rc, kHitScrollbar, psb.scroll_id);
     }
 
-    SetMapMode(hdc, MM_TEXT);
-    BitBlt(screen_dc, 0, 0, paint_w, paint_h, hdc, 0, 0, SRCCOPY);
-    SelectObject(hdc, old_bmp);
-    DeleteObject(bmp);
-    DeleteDC(hdc);
+    renderer_.draw_window_frame(kWinWidth, kWinHeight, kColBorder);
+    renderer_.end_frame();
     EndPaint(hwnd, &ps);
 }
 

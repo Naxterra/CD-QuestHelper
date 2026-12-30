@@ -381,6 +381,13 @@ def run_all(exe_path: str) -> int:
         assert bytes.fromhex("C4C17A1087F40A0000") in code, "WorldMap+0xAF4 cursor_world_z offset not found in code"
         assert bytes.fromhex("C4C16A59B7000B0000") in code, "WorldMap+0xB00 zoom_scale offset not found in code"
 
+        # Verify WorldMap camera focus / center-on-position function (0x140FEE010).
+        o_wm_focus = find_unique(
+            code, cva,
+            "48 89 5C 24 10 57 48 83 EC 20 C5 FA 10 02 C5 FA 10 4A 08 C5 FA 11 44 24 30 C5 FA 10 81 B8 0A 00 00"
+        )
+        assert_in_code(cva + o_wm_focus, "fn_wm_focus_world_pos")
+
     def test_questhelper_source_contains_zero_code_patching_apis():
         forbidden = (
             "VirtualProtect",

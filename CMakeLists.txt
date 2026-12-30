@@ -40,10 +40,12 @@ target_include_directories(nax_questhelper_core PUBLIC src/questhelper src/commo
 # Standalone ASI plugin: NaxQuestHelper.asi
 add_library(NaxQuestHelper SHARED
     src/questhelper/qh_game_api.cpp
+    src/questhelper/qh_fluent_renderer.cpp
+    src/questhelper/qh_cmm_bridge.cpp
     src/questhelper/qh_overlay.cpp
     src/questhelper/qh_dllmain.cpp
 )
-target_link_libraries(NaxQuestHelper PRIVATE nax_questhelper_core user32 gdi32)
+target_link_libraries(NaxQuestHelper PRIVATE nax_questhelper_core user32 gdi32 d2d1 dwrite dwmapi)
 target_include_directories(NaxQuestHelper PRIVATE src/questhelper src/common)
 set_target_properties(NaxQuestHelper PROPERTIES
     OUTPUT_NAME "NaxQuestHelper"

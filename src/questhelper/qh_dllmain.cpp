@@ -1,3 +1,4 @@
+#include "qh_cmm_bridge.h"
 #include "qh_config.h"
 #include "qh_game_api.h"
 #include "qh_overlay.h"
@@ -27,6 +28,7 @@ FILETIME g_ini_mtime{};
 nax::qh::QuestHelperConfig g_cfg{};
 nax::qh::QuestGameBridge g_bridge{};
 nax::qh::QuestOverlay g_overlay{};
+nax::qh::CmmBridge g_cmm_bridge{};
 
 uint64_t g_last_snapshot_ms = 0;
 uint64_t g_last_bg_map_sync_ms = 0;
@@ -35,6 +37,7 @@ uint64_t g_last_cleanup_check_ms = 0;
 bool g_in_tick = false;
 bool g_was_world_ready = false;
 bool g_was_overlay_open = false;
+bool g_was_world_map_open = false;
 
 uint32_t g_last_focus_key = 0;
 std::string g_last_nearby_query;
@@ -250,6 +253,10 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
             g_last_bg_map_sync_ms = 0;
             g_last_cleanup_check_ms = 0;
             g_cleanup_has_target = false;
+            if (g_was_world_map_open) {
+                g_was_world_map_open = false;
+                g_overlay.notify_world_map_open(false);
+            }
             g_overlay.try_clear_for_unload();
         }
         return;
@@ -257,6 +264,19 @@ void __fastcall nax_qh_simulation_tick_hook(void* self, uint8_t active) {
     g_was_world_ready = true;
     if (active == 0) {
         return;
+    }
+
+    // 4b. Track World Map open/closed transitions for Auto-Dock sidebar and dispatch World Map camera centering.
+    const bool wm_open_now = g_bridge.is_world_map_open();
+    if (wm_open_now != g_was_world_map_open) {
+        g_was_world_map_open = wm_open_now;
+        g_overlay.notify_world_map_open(wm_open_now);
+    }
+    {
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        if (g_overlay.try_consume_center_map_request(cx, cy, cz)) {
+            g_bridge.request_world_map_center(cx, cy, cz);
+        }
     }
 
     // 5. Execute any pending native map pin command once no prior pin task is in flight.
@@ -488,7 +508,11 @@ DWORD WINAPI bootstrap_thread(LPVOID param) {
     bool vanilla_map_filter_prepared = g_bridge.prepare_vanilla_map_filters(
         g_desired_hide_memories.load(std::memory_order_acquire),
         g_desired_reveal_teleporters.load(std::memory_order_acquire));
+    g_cmm_bridge.try_register(&g_overlay);
     while (!g_stop_requested.load(std::memory_order_acquire)) {
+        if (!g_cmm_bridge.is_registered()) {
+            g_cmm_bridge.try_register(&g_overlay);
+        }
         if (!ui_map_hooks_ready) {
             ui_map_hooks_ready = g_bridge.ensure_ui_map_vtable_hooks();
         }
@@ -514,6 +538,7 @@ DWORD WINAPI bootstrap_thread(LPVOID param) {
         }
     }
 
+    g_cmm_bridge.unregister();
     g_bridge.restore_ui_map_vtable_hooks();
     g_bridge.apply_vanilla_map_filters(false, false);
     g_overlay.shutdown();
