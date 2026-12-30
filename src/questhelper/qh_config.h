@@ -62,7 +62,7 @@ struct QuestHelperConfig {
     uint8_t overlay_opacity = 242;
     uint16_t ui_scale_percent = kDefaultUiScalePercent;
     bool use_acrylic_backdrop = true;
-    bool world_map_auto_dock = true;
+    bool world_map_auto_dock = false;
     bool world_map_center_on_pin = true;
 
     uint32_t hotkey_menu = kDefaultHotkeyMenu;

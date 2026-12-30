@@ -2370,17 +2370,6 @@ void QuestOverlay::paint(HWND hwnd) {
         next_hdr_right = rc_clr.left - 8;
     }
 
-    if (world_map_open_ || docked_for_world_map_) {
-        RECT rc_dock{next_hdr_right - 88, 10, next_hdr_right, 38};
-        draw_round_box(hdc, rc_dock, docked_for_world_map_ ? kColToggleOnBg : kColBtn,
-                       docked_for_world_map_ ? kColToggleOnBd : kColBorder, 6, is_hovered(rc_dock));
-        draw_text_line(hdc, font_small_, rc_dock,
-            docked_for_world_map_ ? tr(L"Map Dock", L"Angedockt", L"已停靠") : tr(L"Dock Map", L"Andocken", L"停靠地图"),
-            docked_for_world_map_ ? kColGreen : kColText, DT_CENTER);
-        add_hit(rc_dock, kHitDockToggle);
-        next_hdr_right = rc_dock.left - 8;
-    }
-
     // =========================================================================
     // 3. Content Area (translated by +kNavRailWidth so all 9 tabs use 0..kWinWidth)
     // =========================================================================
@@ -3299,22 +3288,6 @@ void QuestOverlay::paint(HWND hwnd) {
                      L"未激活：站在深渊枢纽平台中央即可永久同步激活。");
             draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 58, loc_card.right - 12, loc_card.top + 82},
                 status_hint, sel_tp->is_unlocked ? kColGreen : kColMuted);
-            y += 106;
-
-            // Vanilla Map Legend Card
-            RECT map_card{det_rc.left + 14, y, det_rc.right - 14, y + 96};
-            draw_round_box(hdc, map_card, kColCard, cfg_copy.reveal_teleporters_on_map ? kColBlue : kColBorder, 5);
-            draw_text_line(hdc, font_section_, RECT{map_card.left + 12, map_card.top + 8, map_card.right - 12, map_card.top + 28},
-                tr(L"World Map & Minimap Legend", L"Weltkarte & Minikarte Legende", L"世界地图与小地图说明"), kColBlue);
-            draw_text_wrapped(hdc, font_small_, RECT{map_card.left + 12, map_card.top + 32, map_card.right - 12, map_card.bottom - 8},
-                cfg_copy.reveal_teleporters_on_map
-                    ? tr(L"Map Reveal is ON: Enabled Abyss Nexus pads show in Blue (fast-travel ready), and not-yet-enabled pads show as Grey/Disabled Abyss Nexus icons with fast travel locked on both World Map and Minimap (flips to Blue live when activated).",
-                         L"Karten-Anzeige ist AN: Aktivierte Abyss-Nexus-Punkte erscheinen in Blau (Schnellreise), noch nicht aktivierte als graue/deaktivierte Abyss-Nexus-Symbole ohne Schnellreise auf Weltkarte und Minikarte (wechselt live zu Blau).",
-                         L"地图显示已开启：已激活的深渊枢纽显示为蓝色（可快速旅行），未激活的显示为灰色锁定图标，同时显示在世界地图和小地图上（激活后实时变为蓝色）。")
-                    : tr(L"Map Reveal is OFF: Only enabled Blue Abyss Nexus pads appear on your map. Turn on 'Show Missing Teleporters on Map' in Settings to reveal unactivated pads as Grey/Disabled icons.",
-                         L"Karten-Anzeige ist AUS: Nur aktivierte blaue Abyss-Nexus-Punkte erscheinen auf der Karte. Aktiviere die Option in Einstellungen fuer graue Symbole fehlender Punkte.",
-                         L"地图显示已关闭：地图上仅显示已激活的蓝色深渊枢纽。可在设置中开启“在地图上显示未激活传送点”，以灰色图标显示未激活位置。"),
-                kColText);
 
             renderer_.pop_clip();
 

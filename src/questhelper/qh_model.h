@@ -494,6 +494,7 @@ inline constexpr uint16_t kTexQuestNotStarted = 0x014Cu; // MapSignExclamation (
 inline constexpr uint16_t kTexQuestInProgress = 0x01E2u; // Area_MissionTarget (target icon)
 inline constexpr uint16_t kTexQuestCompleted = 0x000Bu;  // Actor_StageTargetChecked (checkmark)
 inline constexpr uint32_t kQuestMapIconSceneSentinel = 0x5148514Du;    // 'QHQM' non-colliding scene_idx for mod-placed quest icons
+inline constexpr uint32_t kModPinMapIconSceneSentinel = 0x5148504Eu;   // 'QHPN' non-colliding scene_idx for active mod pin icon
 
 MerchantCategory classify_merchant_category(std::string_view hint) noexcept;
 const char* merchant_category_display_name(MerchantCategory category, UiLanguage lang) noexcept;

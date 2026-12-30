@@ -1841,22 +1841,64 @@ int main(int argc, char** argv) {
     run_test("config_fluent_ui_and_world_map_dock_options_default_and_round_trip", []() {
         auto cfg = nax::qh::default_config();
         CHECK(cfg.use_acrylic_backdrop == true);
-        CHECK(cfg.world_map_auto_dock == true);
+        CHECK(cfg.world_map_auto_dock == false);
         CHECK(cfg.world_map_center_on_pin == true);
 
         cfg.use_acrylic_backdrop = false;
-        cfg.world_map_auto_dock = false;
+        cfg.world_map_auto_dock = true;
         cfg.world_map_center_on_pin = false;
         const std::string ini = nax::qh::serialize_config(cfg);
         CHECK(ini.find("UseAcrylicBackdrop=0") != std::string::npos);
-        CHECK(ini.find("WorldMapAutoDock=0") != std::string::npos);
+        CHECK(ini.find("WorldMapAutoDock=1") != std::string::npos);
         CHECK(ini.find("WorldMapCenterOnPin=0") != std::string::npos);
 
         auto parsed = nax::qh::default_config();
         nax::qh::parse_config_string(ini, parsed);
         CHECK(parsed.use_acrylic_backdrop == false);
-        CHECK(parsed.world_map_auto_dock == false);
+        CHECK(parsed.world_map_auto_dock == true);
         CHECK(parsed.world_map_center_on_pin == false);
+    });
+    run_test("puzzle_guide_returns_specific_walkthroughs_and_excludes_housing_nexus", []() {
+        using namespace nax::qh;
+        QuestWorldSnapshot snap{};
+        snap.player_x = -9800.0f; snap.player_y = 650.0f; snap.player_z = 200.0f;
+
+        TeleporterEntry tp_tree{};
+        tp_tree.knowledge_key = 101;
+        tp_tree.title = "Sky Island Nexus #31 (Tree of Slumber)";
+        tp_tree.near_landmark = "Tree of Slumber";
+        tp_tree.region = WorldRegion::Abyss;
+        tp_tree.kind = TeleporterKind::SkyIsland;
+        tp_tree.x = -9789.0f; tp_tree.y = 1801.0f; tp_tree.z = 162.0f;
+        tp_tree.distance_m = 88.0f;
+
+        TeleporterEntry tp_house{};
+        tp_house.knowledge_key = 102;
+        tp_house.title = "Housing Nexus - Pailunecampsite";
+        tp_house.region = WorldRegion::Abyss;
+        tp_house.kind = TeleporterKind::Housing;
+        tp_house.x = -9850.0f; tp_house.y = 660.0f; tp_house.z = 210.0f;
+        tp_house.distance_m = 109.0f;
+
+        CompletionPoiEntry poi_ice{};
+        poi_ice.unique_id = 201;
+        poi_ice.title = "Ice Cradle";
+        poi_ice.region = WorldRegion::Abyss;
+        poi_ice.kind = CompletionPoiKind::WorldPuzzleChest;
+        poi_ice.has_coord = true;
+        poi_ice.x = -9000.0f; poi_ice.y = 1900.0f; poi_ice.z = 500.0f;
+        poi_ice.distance_m = 900.0f;
+
+        snap.teleporters = {tp_tree, tp_house};
+        snap.completion_pois = {poi_ice};
+
+        const auto items = build_puzzle_and_abyss_guide(
+            snap, WorldRegion::All, PuzzleGuideCategory::All, false, UiLanguage::English);
+        CHECK(items.size() == 2u);
+        CHECK(items[0].title.find("Tree of Slumber") != std::string::npos);
+        CHECK(items[0].solution_text.find("Sword-stab") != std::string::npos);
+        CHECK(items[1].title == "Ice Cradle");
+        CHECK(items[1].solution_text.find("5 -> 1 -> 2 -> 3 -> 4 -> 5 -> 1 -> 1") != std::string::npos);
     });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";

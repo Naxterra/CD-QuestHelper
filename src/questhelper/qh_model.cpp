@@ -2797,6 +2797,114 @@ PuzzleGuideCategory classify_puzzle_guide_category(
     return PuzzleGuideCategory::ChestMechanism;
 }
 
+namespace {
+
+struct SpecificPuzzleSolution {
+    const char* name_substr;
+    const char* en;
+    const char* de;
+};
+
+constexpr SpecificPuzzleSolution kSpecificPuzzleSolutions[] = {
+    {"tree of slumber",
+     "Sword-stab central pillar slots: 1) Opposite entrance, rotate CW until left ring sits just above ground; 2) Move 1 slot CW, rotate CW until left pillar locks flush; 3) Move 1 slot CW, rotate CCW until all pillars glow blue. Jump into lava to reset.",
+     "Schwertstich in zentrale Saeulen-Slots: 1) Gegenueber Eingang, im Uhrzeigersinn bis linker Ring knapp ueber Boden liegt; 2) 1 Slot weiter CW, drehen bis linke Saeule buendig einrastet; 3) 1 Slot weiter CW, gegen Uhrzeigersinn bis alle blau leuchten."},
+    {"sanctorum of darkness",
+     "Drop to lower level for Frozen Battery under force field; hit grey pillar with Axiom Force, ride moving platform to lantern to power 2nd laser, glide across and use Blinding Flash on 2nd light source, then Axiom Force + Force Push the terminal.",
+     "Unten Gefrorene Batterie unter Kraftfeld holen, graue Saeule mit Axiom-Kraft treffen, Plattform zur Laterne fahren (2. Laser), hinuebergleiten, Blendblitz auf 2. Lichtquelle, dann Axiom-Kraft + Machtstoss auf Terminal."},
+    {"loop of life",
+     "Take the left path atop Sanctorum of Darkness to the teleporter. Ascend the shifting vertical platforms using Force Palm bursts, slot the ascending power batteries into the central pedestals to stabilize the path, then hit the exit switch.",
+     "Linken Pfad auf dem Sanctorum of Darkness zum Teleporter nehmen. Bewegliche Plattformen mit Machthand-Schueben erklimmen, Batterien in zentrale Podeste einsetzen und Ausgangsschalter betaetigen."},
+    {"ice cradle",
+     "Musical chiming room (buttons 1-5 left to right): hit with Focus Light in exact order 5 -> 1 -> 2 -> 3 -> 4 -> 5 -> 1 -> 1. Then return to the prior room and Force Palm (R3) up through the ceiling opening. (Chest: block floor lasers with an Abyss Fragment.)",
+     "Klang-Raetsel (Knoepfe 1-5 von links nach rechts): Mit Fokuslicht exakt 5 -> 1 -> 2 -> 3 -> 4 -> 5 -> 1 -> 1 treffen. Zurueck im Vorraum per Machthand (R3) durch die Deckenoeffnung hochkatapultieren."},
+    {"courtyard of precision",
+     "Use Bow Focus Shot to lock onto all floating yellow squares simultaneously and release before they rotate out of alignment. Repeat counter-clockwise around the courtyard (unlocks Lightning).",
+     "Mit Bogen-Fokusschuss alle schwebenden gelben Quadrate gleichzeitig anvisieren und abfeuern, bevor sie sich wegdrehen. Gegen den Uhrzeigersinn wiederholen (schaltet Blitz frei)."},
+    {"secret garden",
+     "Accessed via Sanctorum of Insight: drop south, place the floating cube with Axiom Force as a stepping stone to the flat power cell on the far right, slot it under the left laser ball, and aim the beam onto the top-right square target.",
+     "Ueber Sanctorum of Insight: Nach Sueden absteigen, schwebenden Wuerfel mit Axiom-Kraft als Trittstein zur flachen Energiezelle rechts setzen, unter linker Laserkugel einlegen und Strahl auf oberes rechtes Ziel richten."},
+    {"skyloop bridge",
+     "Match the reference setup on the close-left ring: adjust the 3 far-left rings and both right-side pillars to mirror its exact layout. Falling off resets progress.",
+     "Vorlage am nahen linken Ring spiegeln: die 3 hinteren linken Ringe und beide rechten Saeulen exakt gleich ausrichten. Abstuerzen setzt das Raetsel zurueck."},
+    {"roots of truth",
+     "Slot scattered cubes into their receptacles to open paths. For high gaps: Double Jump, trigger Force Palm 3 times in quick succession, then Glide.",
+     "Verstreute Wuerfel in die Fassungen setzen. Fuer hohe Luecken: Doppelsprung, 3x schnell hintereinander Machthand ausloesen und dann gleiten."},
+    {"riddle square",
+     "Timed aerial ring-racing trial (unlocks Storm Veil / Wind Lv.1): keep boost active continuously and pre-aim your camera toward each next ring before clearing the current one.",
+     "Zeitkritischer Flug-Ring-Parcours (schaltet Sturm/Wind Lv.1 frei): Boost durchgehend halten und Kamera schon vor jedem Ring auf den naechsten ausrichten."},
+    {"sanctum of transcendence",
+     "Blast the heavy locked door with a charged Force Palm, smash the destructible bismuth walls to free trapped energy cores, and slot them into the central circular mechanism.",
+     "Schwere Tuer mit aufgeladener Machthand aufsprengen, zerstoerbare Wismut-Waende einschlagen, um Energiekerne zu befreien, und alle Kerne in den zentralen Mechanismus einsetzen."},
+    {"path of serpents",
+     "Near Bowsprit Cape: gather standard and medium batteries (check elevated ledges) to power the structure, then weave through the winding laser corridor to restore the Abyss.",
+     "Nahe Bowsprit Cape: Standard- und mittlere Batterien (auch auf erhoehten Simsen) einsammeln, Struktur mit Strom versorgen und durch den gewundenen Laserkorridor navigieren."},
+    {"passage of malice",
+     "Accessed via Spire of Frost: disable entry lasers via nearby power conduits, then move reflective blocks to align the internal beam path and clear the corrupted nodes (rewards Fruit of Life & Frostward II).",
+     "Ueber Turm des Frosts: Eingangslaser ueber Stromleitungen deaktivieren, reflektierende Bloecke zur Strahlausrichtung verschieben und korrumpierte Knoten loesen (Frucht des Lebens & Frostschutz II)."},
+    {"crescent skybridge",
+     "Align the orange spheres and connect the power cables while timing jumps and glides across the shifting floating platforms.",
+     "Orangefarbene Kugeln ausrichten, Energiekabel verbinden und zeitlich abgestimmt ueber die beweglichen Plattformen springen und gleiten."},
+    {"vault of vengeance",
+     "Clear the enemy waves guarding the room, trigger the central platform switch, and dodge moving lasers and collapsing tiles to reach the exit gate.",
+     "Gegnerwellen besiegen, zentralen Plattformschalter aktivieren und beweglichen Lasern sowie einstuerzenden Platten bis zum Ausgang ausweichen."},
+    {"precipice of truth",
+     "Reached via the side skybridge gate near Axiom Archive. Map landing spots across crumbling platforms and ride air currents with momentum-boosted glides.",
+     "Ueber das seitliche Himmelsbruecken-Tor beim Axiom-Archiv erreichbar. Landepunkte auf broeckelnden Plattformen planen und Aufwinde zum Gleiten nutzen."},
+    {"dimensional labyrinth",
+     "Portal maze where wrong exits reset to the start: inspect subtle architectural clues in each room to pick the non-repeating portal.",
+     "Portal-Labyrinth (falsche Portale setzen an den Anfang zurueck): auf feine architektonische Unterschiede achten, um das richtige Portal zu waehlen."},
+    {"tomb of perdition",
+     "Clear entrance guards, cross crumbling platforms past hazards, retrieve the hidden power core from the side alcove, and slot it into the central socket.",
+     "Eingangswachen besiegen, broeckelnde Plattformen ueberqueren, versteckten Energiekern aus der Seitennische holen und in den zentralen Sockel einsetzen."},
+    {"monolith crown",
+     "Scale the floating crown and activate the tucked-away switches hidden behind the back structural rings to align the monolith pieces.",
+     "Schwebende Krone erklimmen und die hinter den hinteren Strukturringen versteckten Schalter aktivieren, um die Monolithen auszurichten."},
+    {"chaos forest",
+     "Manage stamina while climbing and gliding across the canopy skyway leading directly into Roots of Truth.",
+     "Ausdauer beim Klettern und Gleiten ueber den Baumkronen-Himmelsweg Richtung Roots of Truth einteilen."},
+    {"altar of solitude",
+     "Clear obstructions around the altar and activate the core glyphs and light-beam mechanisms in sequence matching the ambient glowing markers.",
+     "Hindernisse am Altar beseitigen und Glyphen-/Lichtstrahl-Mechanismen in der Reihenfolge der leuchtenden Markierungen aktivieren."},
+    {"throne of truth",
+     "Manipulate platform heights and rotate energy sources to match the glowing wall markers while keeping activating switches powered.",
+     "Plattformhoehen anpassen und Energiequellen auf die leuchtenden Wandmarkierungen ausrichten, waehrend die Schalter aktiv bleiben."},
+    {"origin of thoughts",
+     "Interact with the room's pillars in the sequential order carved into the surrounding architecture.",
+     "Mit den Saeulen des Raums in der Reihenfolge interagieren, die in die umliegende Architektur gemeisselt ist."},
+    {"forgotten altar",
+     "Clear nearby enemies, gather displaced power fuses or energy seeds around the monolith, and slot them into the altar to raise the platform.",
+     "Gegner besiegen, verstreute Sicherungen/Energiesamen rund um den Monolithen einsammeln und in den Altar einsetzen."},
+    {"dimensional bonds",
+     "Post-Main-Story endgame Abyss trial unlocked after completing all 8 Spires and the main campaign.",
+     "Endgame-Abyss-Pruefung nach Abschluss aller 8 Tuerme und der Hauptstory."},
+    {"sanctorum of insight",
+     "Main-story Abyss hub leading directly into the Secret Garden skybridge.",
+     "Hauptstory-Abyss-Knotenpunkt mit direktem Zugang zur Secret-Garden-Himmelsbruecke."},
+    {"axiom archive",
+     "Central Abyss hub; revisit its side skybridge gates after unlocking later Spires to reach Precipice of Truth.",
+     "Zentraler Abyss-Knotenpunkt; spaeter ueber die seitlichen Himmelsbruecken-Tore fuer Precipice of Truth erneut besuchen."},
+};
+
+std::string lookup_specific_puzzle_solution(std::string_view title, std::string_view extra, UiLanguage lang) {
+    std::string low(title);
+    if (!extra.empty()) {
+        low.push_back(' ');
+        low.append(extra.data(), extra.size());
+    }
+    for (char& c : low) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    for (const auto& entry : kSpecificPuzzleSolutions) {
+        if (low.find(entry.name_substr) != std::string::npos) {
+            return (lang == UiLanguage::German) ? std::string(entry.de) : std::string(entry.en);
+        }
+    }
+    return {};
+}
+
+} // namespace
+
 std::string build_puzzle_solution_hint(
     PuzzleGuideCategory cat,
     std::string_view game_desc,
@@ -2807,37 +2915,36 @@ std::string build_puzzle_solution_hint(
         case PuzzleGuideCategory::AbyssUnlock:
             base = is_sky_layer
                 ? pick_lang_str(lang,
-                    "Sky/Abyss Layer (Middle Mouse/R3 on Map): Enter via the ground Spire gate (story-gated for late clusters), then hold Axiom Force (TAB/L3) to rotate blue pillars until they lock blue and open the Skybridge.",
-                    "Himmelsschicht (Mausrad/R3 auf Karte): Ueber das Turm-Tor betreten, dann Axiom-Kraft (TAB/L3) halten, um blaue Saeulen einzurasten und die Himmelsbruecke zu oeffnen.",
-                    "天空/深渊层（地图按中键/R3切换）：通过地面尖塔传送门进入（后期区域随主线解锁），按住原力（TAB/L3）旋转蓝色石柱使其锁定发蓝以开启天桥。")
+                    "Sky Island Nexus: Step onto the pad to sync fast travel and look for floating Power Cores or Axiom Force pillars nearby.",
+                    "Himmelsinsel-Nexus: Plattform zum Aktivieren betreten und nahe Energiekerne oder Axiom-Saeulen pruefen.",
+                    "天空岛枢纽：踏上平台激活传送点，留意附近的能量核心或原力石柱。")
                 : pick_lang_str(lang,
-                    "Abyss Spire / Nexus: Clear nearby ruin/pillar mechanisms or use Axiom Force (TAB/L3) on blue pillars to attune this Nexus and unlock its connected Abyss cluster.",
-                    "Abyss-Turm / Nexus: Aktiviere nahe Mechanismen oder nutze Axiom-Kraft (TAB/L3) an blauen Saeulen, um diesen Nexus und seinen Abyss-Abschnitt freizuschalten.",
-                    "深渊尖塔/枢纽：解开附近机关或对蓝色石柱使用原力（TAB/L3）激活此枢纽，解锁对应的深渊区域。");
+                    "Abyss Spire / Nexus: Attune this Nexus pad and check adjacent blue Axiom Force pillars to open its Skybridge.",
+                    "Abyss-Turm / Nexus: Nexus-Plattform aktivieren und blaue Axiom-Saeulen fuer die Himmelsbruecke pruefen.",
+                    "深渊尖塔/枢纽：激活平台并检查附近的蓝色原力石柱以开启天桥。");
             break;
         case PuzzleGuideCategory::StatueRuin:
             base = pick_lang_str(lang,
-                "Statue / Ruin Solution: Rotate all statues to face inward toward the center pedestal. Watch for linked rotations and listen for the lock-in click; aligning all activates the Abyss Cresset & Artifact.",
-                "Statuen-/Ruinen-Loesung: Drehe alle Statuen nach innen zum mittleren Podest. Achte auf gekoppelte Drehungen und das Einrast-Klicken fuer das Abyss-Artefakt.",
-                "雕像/遗迹解法：将所有雕像旋转至朝向中央石台。注意联动旋转并留意锁定音效，全部对齐即可激活深渊火盆与神器。");
+                "Rotate all statues to face inward toward the center pedestal until they lock in.",
+                "Alle Statuen nach innen zum mittleren Podest drehen, bis sie einrasten.",
+                "将所有雕像旋转至朝向中央石台直至锁定。");
             break;
         case PuzzleGuideCategory::BrazierElemental:
             base = pick_lang_str(lang,
-                "Brazier / Elemental Solution: Ignite unlit braziers using nearby fire sources or Flame/elemental skills. Check nearby wall murals or glowing floor runes for the required lighting order.",
-                "Feuerschalen-/Elementar-Loesung: Entzuende unbeleuchtete Schalen mit Feuerquellen oder Flammen-Skills. Wandbilder oder leuchtende Bodenrunen zeigen die Reihenfolge.",
-                "火盆/元素解法：使用附近火源或火焰/元素技能点燃未点亮的火盆。查看附近壁画或发光符文确认点燃顺序。");
+                "Ignite unlit braziers in the order shown by nearby wall murals or glowing floor runes.",
+                "Unbeleuchtete Feuerschalen in der Reihenfolge der Wandbilder oder Bodenrunen entzuenden.",
+                "按附近壁画或发光符文顺序点燃未点亮的火盆。");
             break;
         case PuzzleGuideCategory::ChestMechanism:
         default:
             base = pick_lang_str(lang,
-                "Chest / Mechanism Solution: Use Blinding Flash to reveal hidden light trails or switches, and Axiom Force (TAB/L3) on glowing blocks/mechanisms. Check elevation delta if above or below ground.",
-                "Truhen-/Mechanismus-Loesung: Nutze Blendblitz fuer verborgene Lichtspuren/Schalter und Axiom-Kraft (TAB/L3) fuer leuchtende Bloecke. Hoehendifferenz beachten.",
-                "宝箱/机关解法：使用闪光技能显现隐藏光路或开关，对发光方块使用原力（TAB/L3）。注意上下层高度差。");
+                "Use Blinding Flash for hidden light trails/switches and Axiom Force (TAB/L3) on glowing blocks.",
+                "Blendblitz fuer versteckte Lichtspuren/Schalter und Axiom-Kraft (TAB/L3) fuer leuchtende Bloecke nutzen.",
+                "使用闪光显现隐藏开关，对发光方块使用原力（TAB/L3）。");
             break;
     }
-    if (!game_desc.empty() && game_desc.size() <= 96u) {
-        base += "  |  ";
-        base.append(game_desc.data(), game_desc.size());
+    if (!game_desc.empty() && game_desc.size() <= 140u) {
+        return std::string(game_desc) + "  |  " + base;
     }
     return base;
 }
@@ -2851,9 +2958,10 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
     std::vector<PuzzleGuideEntry> out;
     out.reserve(128);
 
-    // 1. Add Abyss / Sky Island Nexus & Spires from snap.teleporters.
+    // 1. Add Abyss / Sky Island Nexus & Spires from snap.teleporters (exclude Housing pads — not puzzles).
     for (const auto& tp : snap.teleporters) {
         if (!show_completed && tp.is_unlocked) continue;
+        if (tp.kind == TeleporterKind::Housing) continue;
         const bool is_abyss = (tp.region == WorldRegion::Abyss || tp.kind == TeleporterKind::SkyIsland || tp.y > 1200.0f);
         if (!is_abyss && region_filter != WorldRegion::Abyss) continue;
         if (region_filter != WorldRegion::All && tp.region != region_filter) continue;
@@ -2875,7 +2983,8 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
         e.z = tp.z;
         e.distance_m = tp.distance_m;
         e.compass_dir = tp.compass_dir;
-        e.solution_text = build_puzzle_solution_hint(cat, tp.near_landmark, is_abyss, lang);
+        const std::string specific = lookup_specific_puzzle_solution(tp.title, tp.near_landmark, lang);
+        e.solution_text = !specific.empty() ? specific : build_puzzle_solution_hint(cat, tp.near_landmark, is_abyss, lang);
         out.push_back(std::move(e));
     }
 
@@ -2888,6 +2997,10 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
         if (!is_puzzle) continue;
         const auto cat = classify_puzzle_guide_category(p.internal_name, p.title, p.subtitle, is_sky);
         if (cat_filter != PuzzleGuideCategory::All && cat_filter != cat) continue;
+        const std::string specific =
+            (cat == PuzzleGuideCategory::AbyssUnlock || cat == PuzzleGuideCategory::ChestMechanism)
+                ? lookup_specific_puzzle_solution(p.title, p.subtitle, lang)
+                : std::string{};
         PuzzleGuideEntry e{};
         e.category = cat;
         e.unique_id = p.unique_id;
@@ -2912,7 +3025,7 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
         e.z = p.z;
         e.distance_m = p.distance_m;
         e.compass_dir = p.compass_dir;
-        e.solution_text = build_puzzle_solution_hint(cat, p.description, is_sky, lang);
+        e.solution_text = !specific.empty() ? specific : build_puzzle_solution_hint(cat, p.description, is_sky, lang);
         out.push_back(std::move(e));
     }
 

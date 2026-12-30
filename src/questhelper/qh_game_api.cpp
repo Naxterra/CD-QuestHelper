@@ -298,7 +298,46 @@ struct DrawnQuestMapMarker {
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    bool on_minimap = false;
 };
+
+struct DesiredModPinMarker {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::string label;
+};
+
+std::mutex g_mod_pin_map_mutex;
+DesiredModPinMarker g_desired_mod_pin{};
+std::atomic<bool> g_mod_pin_sync_requested{false};
+// UI-update-thread-only state for the high-visibility active mod pin mirrored on WorldMap & MiniMap.
+struct DrawnModPinMarker {
+    bool on_world_map = false;
+    bool on_minimap = false;
+    UiMapIconKey key{};
+    uint32_t uid = 0;
+    uint16_t texture_id = kTexQuestInProgress;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::string label;
+};
+DrawnModPinMarker g_drawn_mod_pin{};
+
+void publish_desired_mod_pin(bool active, float x, float y, float z, const std::string& label) noexcept {
+    try {
+        std::lock_guard<std::mutex> lk(g_mod_pin_map_mutex);
+        g_desired_mod_pin.active = active && is_coord_nonzero(x, y, z);
+        g_desired_mod_pin.x = x;
+        g_desired_mod_pin.y = y;
+        g_desired_mod_pin.z = z;
+        g_desired_mod_pin.label = label;
+        g_mod_pin_sync_requested.store(true, std::memory_order_release);
+    } catch (...) {
+    }
+}
 
 std::mutex g_quest_map_mutex;
 std::vector<QuestMapMarkerDesired> g_desired_quest_map_markers;
@@ -1645,11 +1684,15 @@ void seh_ensure_mirrored_texture_world_map_scale_bounds(
         }
         float* min_scale = reinterpret_cast<float*>(tinfo + kUiMapTexInfoOffsetMinScale);
         float* max_scale = reinterpret_cast<float*>(tinfo + kUiMapTexInfoOffsetMaxScale);
-        if (*min_scale == 0.0f) {
-            *min_scale = kMirroredIconWorldMapMinScale;
+        const bool is_quest_or_pin_tex =
+            (tex_id == kTexQuestNotStarted || tex_id == kTexQuestInProgress || tex_id == kTexQuestCompleted);
+        const float target_min = is_quest_or_pin_tex ? 0.95f : kMirroredIconWorldMapMinScale;
+        const float target_max = is_quest_or_pin_tex ? 1.35f : kMirroredIconWorldMapMaxScale;
+        if (*min_scale == 0.0f || (is_quest_or_pin_tex && *min_scale < target_min)) {
+            *min_scale = target_min;
         }
-        if (*max_scale == 0.0f) {
-            *max_scale = kMirroredIconWorldMapMaxScale;
+        if (*max_scale == 0.0f || (is_quest_or_pin_tex && *max_scale < target_max)) {
+            *max_scale = target_max;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -2578,6 +2621,7 @@ bool seh_scan_live_unknown_poi_icons(
 
             // Never touch mod-placed Quest markers or Grey Abyss Nexus icons (whose addIcon param+0x48 is 0).
             if (key.scene_idx == kQuestMapIconSceneSentinel ||
+                key.scene_idx == kModPinMapIconSceneSentinel ||
                 tex_id == kTexAbyssRuinsDisabled || tex_id == kTexAbyssRuinsSkyDisabled) {
                 return;
             }
@@ -4104,6 +4148,9 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 if (wm.rem_fn) {
                     seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, it->second.texture_id, &it->second.key, it->second.uid);
                 }
+                if (it->second.on_minimap && mm.obj && mm.rem_fn) {
+                    seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, it->second.texture_id, &it->second.key, it->second.uid);
+                }
                 it = g_drawn_quest_map_markers.erase(it);
                 ++q_removed;
             } else {
@@ -4111,7 +4158,8 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             }
         }
 
-        float scale_zero = 0.0f;
+        float q_wm_scale = 1.22f;
+        float q_mm_scale = 1.05f;
         float extra_zero[4] = {};
         for (const auto& d : desired_list) {
             if (!g_world_ready_atomic.load(std::memory_order_acquire)) {
@@ -4140,8 +4188,27 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                             cur.y = d.y;
                             cur.z = d.z;
                         }
+                        if (cur.on_minimap && mm.obj && mm.find_fn) {
+                            seh_update_world_map_icon_pos(mm.find_fn, mm.obj, d.texture_id, &key, uid_val, d.x, d.y, d.z);
+                        }
+                    }
+                    if (!cur.on_minimap && mm.obj && mm.add_fn) {
+                        char mm_tpl[128] = {};
+                        const char* mm_tpl_use = d.fallback_template.c_str();
+                        if (seh_resolve_minimap_icon_template_name(g_server_syms, d.texture_id, mm_tpl, sizeof(mm_tpl))) {
+                            mm_tpl_use = mm_tpl;
+                        }
+                        float mpos[3] = {cur.x, cur.y, cur.z};
+                        UiMapAddParamList mm_params{};
+                        if (seh_call_add_map_icon(mm.add_fn, mm.obj, d.texture_id, &key, uid_val,
+                                &q_mm_scale, mpos, extra_zero, mm_tpl_use, 0u, &mm_params, 1u)) {
+                            cur.on_minimap = true;
+                        }
                     }
                     continue;
+                }
+                if (cur.on_minimap && mm.obj && mm.rem_fn) {
+                    seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, cur.texture_id, &cur.key, cur.uid);
                 }
                 g_drawn_quest_map_markers.erase(cur_it);
             }
@@ -4159,7 +4226,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             UiMapAddParamList params{};
             bool ok = seh_call_add_map_icon(
                 wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
-                &scale_zero, pos, extra_zero, tpl_to_use, 0u, &params, 1u);
+                &q_wm_scale, pos, extra_zero, tpl_to_use, 0u, &params, 1u);
             if (ok && wm.find_fn) {
                 ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
             }
@@ -4167,7 +4234,7 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 UiMapAddParamList fb_params{};
                 ok = seh_call_add_map_icon(
                     wm.add_fn, wm.obj, d.texture_id, &key, uid_val,
-                    &scale_zero, pos, extra_zero, d.fallback_template.c_str(), 0u, &fb_params, 1u);
+                    &q_wm_scale, pos, extra_zero, d.fallback_template.c_str(), 0u, &fb_params, 1u);
                 if (ok && wm.find_fn) {
                     ok = seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, d.texture_id, &key, uid_val);
                 }
@@ -4183,14 +4250,122 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
                 drawn.x = d.x;
                 drawn.y = d.y;
                 drawn.z = d.z;
+                if (mm.obj && mm.add_fn) {
+                    UiMapAddParamList mm_params{};
+                    if (seh_call_add_map_icon(
+                            mm.add_fn, mm.obj, d.texture_id, &key, uid_val,
+                            &q_mm_scale, pos, extra_zero, tpl_to_use, 0u, &mm_params, 1u)) {
+                        drawn.on_minimap = true;
+                    }
+                }
                 g_drawn_quest_map_markers[d.mission_key] = std::move(drawn);
                 ++q_added;
             }
         }
         if (q_added > 0 || q_removed > 0) {
             nax::Logger::instance().info(
-                "Synchronized Quest World Map icons on UI thread (added=%u, removed=%u, total=%zu).",
+                "Synchronized Quest World Map & Minimap icons on UI thread (added=%u, removed=%u, total=%zu).",
                 q_added, q_removed, g_drawn_quest_map_markers.size());
+        }
+    }
+
+    // 5b2. Reconcile high-visibility Active Mod Pin marker on BOTH World Map and Minimap.
+    {
+        const bool pin_sync = g_mod_pin_sync_requested.exchange(false, std::memory_order_acq_rel);
+        if (!world_ready) {
+            if (g_drawn_mod_pin.on_world_map && wm.rem_fn) {
+                seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+            }
+            if (g_drawn_mod_pin.on_minimap && mm.obj && mm.rem_fn) {
+                seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+            }
+            g_drawn_mod_pin = DrawnModPinMarker{};
+        } else if (pin_sync || just_opened || (g_drawn_mod_pin.on_world_map && !g_drawn_mod_pin.on_minimap && mm.obj && mm.add_fn)) {
+            DesiredModPinMarker desired{};
+            {
+                std::unique_lock<std::mutex> lk(g_mod_pin_map_mutex, std::try_to_lock);
+                if (lk.owns_lock()) {
+                    desired = g_desired_mod_pin;
+                } else {
+                    g_mod_pin_sync_requested.store(true, std::memory_order_release);
+                    desired.active = g_drawn_mod_pin.on_world_map;
+                    desired.x = g_drawn_mod_pin.x;
+                    desired.y = g_drawn_mod_pin.y;
+                    desired.z = g_drawn_mod_pin.z;
+                    desired.label = g_drawn_mod_pin.label;
+                }
+            }
+            if (!desired.active) {
+                if (g_drawn_mod_pin.on_world_map && wm.rem_fn) {
+                    seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+                }
+                if (g_drawn_mod_pin.on_minimap && mm.obj && mm.rem_fn) {
+                    seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+                }
+                g_drawn_mod_pin = DrawnModPinMarker{};
+            } else {
+                const bool pos_changed =
+                    !g_drawn_mod_pin.on_world_map ||
+                    horizontal_distance(g_drawn_mod_pin.x, g_drawn_mod_pin.z, desired.x, desired.z) > 1.0f ||
+                    std::fabs(g_drawn_mod_pin.y - desired.y) > 1.0f;
+                const bool missing_wm = just_opened && g_drawn_mod_pin.on_world_map && wm.find_fn &&
+                    (seh_call_find_map_icon(wm.find_fn, wm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid) == nullptr);
+                if (pos_changed || missing_wm) {
+                    if (g_drawn_mod_pin.on_world_map && wm.rem_fn) {
+                        seh_call_remove_map_icon_ex(wm.rem_fn, wm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+                    }
+                    if (g_drawn_mod_pin.on_minimap && mm.obj && mm.rem_fn) {
+                        seh_call_remove_map_icon_ex(mm.rem_fn, mm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid);
+                    }
+                    g_drawn_mod_pin = DrawnModPinMarker{};
+                    UiMapIconKey pkey{};
+                    pkey.lg_idx = 1u;
+                    pkey.scene_idx = kModPinMapIconSceneSentinel;
+                    pkey.type = kMapIconTypeLevelGimmick;
+                    const uint32_t puid = 0x5148504Eu;
+                    const uint16_t ptex = kTexQuestInProgress;
+                    const char* ptpl = "MapIcon_AreaMission(Target)";
+                    float ppos[3] = {desired.x, desired.y, desired.z};
+                    float wm_pin_scale = 1.45f;
+                    float mm_pin_scale = 1.25f;
+                    float extra_z[4] = {};
+                    if (wm.add_fn) {
+                        UiMapAddParamList wm_params{};
+                        if (seh_call_add_map_icon(wm.add_fn, wm.obj, ptex, &pkey, puid,
+                                &wm_pin_scale, ppos, extra_z, ptpl, 0u, &wm_params, 1u)) {
+                            if (!wm.find_fn || seh_verify_and_enable_mirrored_world_map_icon(wm.find_fn, wm.obj, ptex, &pkey, puid)) {
+                                g_drawn_mod_pin.on_world_map = true;
+                            }
+                        }
+                    }
+                    if (mm.obj && mm.add_fn) {
+                        UiMapAddParamList mm_params{};
+                        if (seh_call_add_map_icon(mm.add_fn, mm.obj, ptex, &pkey, puid,
+                                &mm_pin_scale, ppos, extra_z, ptpl, 0u, &mm_params, 1u)) {
+                            g_drawn_mod_pin.on_minimap = true;
+                        }
+                    }
+                    g_drawn_mod_pin.key = pkey;
+                    g_drawn_mod_pin.uid = puid;
+                    g_drawn_mod_pin.texture_id = ptex;
+                    g_drawn_mod_pin.x = desired.x;
+                    g_drawn_mod_pin.y = desired.y;
+                    g_drawn_mod_pin.z = desired.z;
+                    g_drawn_mod_pin.label = desired.label;
+                } else {
+                    g_drawn_mod_pin.label = desired.label;
+                    if (!g_drawn_mod_pin.on_minimap && mm.obj && mm.add_fn) {
+                        float ppos[3] = {g_drawn_mod_pin.x, g_drawn_mod_pin.y, g_drawn_mod_pin.z};
+                        float mm_pin_scale = 1.25f;
+                        float extra_z[4] = {};
+                        UiMapAddParamList mm_params{};
+                        if (seh_call_add_map_icon(mm.add_fn, mm.obj, g_drawn_mod_pin.texture_id, &g_drawn_mod_pin.key, g_drawn_mod_pin.uid,
+                                &mm_pin_scale, ppos, extra_z, "MapIcon_AreaMission(Target)", 0u, &mm_params, 1u)) {
+                            g_drawn_mod_pin.on_minimap = true;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -4414,6 +4589,40 @@ void run_ui_thread_map_tick(uint64_t now_ms) {
             g_custom_tooltip_text_reapply = 0;
             clear_ui_tooltip_cache_on_ui_thread();
             seh_hide_world_map_custom_tooltip(g_server_syms, wm.obj);
+        }
+        return;
+    }
+
+    // 6a0. Check active mod pin World Map icon ('QHPN').
+    if (hov_key.type == kMapIconTypeLevelGimmick && hov_key.scene_idx == kModPinMapIconSceneSentinel &&
+        g_drawn_mod_pin.on_world_map) {
+        const bool same_hovered_icon =
+            (hovered == g_last_hovered_mirrored_icon) &&
+            (hov_tex == g_last_hovered_mirrored_tex) &&
+            ui_map_keys_equal(hov_key, g_last_hovered_mirrored_key) &&
+            (hov_uid == g_last_hovered_mirrored_uid);
+        const bool need_open = !same_hovered_icon || hov_tooltip_mode != kWorldMapTooltipModeChar;
+        const bool need_text_reapply = !need_open && (g_custom_tooltip_text_reapply > 0);
+        if (need_open || need_text_reapply) {
+            RawPlayerState ps{};
+            const bool have_player = seh_read_player_state(g_server_syms, ps) && ps.ready;
+            std::string desc = g_drawn_mod_pin.label;
+            if (have_player) {
+                const float dist = horizontal_distance(ps.px, ps.pz, g_drawn_mod_pin.x, g_drawn_mod_pin.z);
+                const std::string compass = bearing_to_compass(compute_bearing_deg(ps.px, ps.pz, g_drawn_mod_pin.x, g_drawn_mod_pin.z));
+                const std::string elev = format_elevation_delta(ps.py, g_drawn_mod_pin.y);
+                desc += "\n" + format_distance(dist) + " " + compass + elev;
+            }
+            if (seh_show_world_map_custom_tooltip(
+                    g_server_syms, wm.obj, "Nax-QuestHelper Pin", desc.c_str(), !need_open)) {
+                g_last_hovered_mirrored_icon = hovered;
+                g_last_hovered_mirrored_tex = hov_tex;
+                g_last_hovered_mirrored_key = hov_key;
+                g_last_hovered_mirrored_uid = hov_uid;
+                g_custom_tooltip_active = true;
+                g_last_tooltip_refresh_ms = now_ms;
+                g_custom_tooltip_text_reapply = need_open ? 3u : static_cast<uint8_t>(g_custom_tooltip_text_reapply - 1u);
+            }
         }
         return;
     }
@@ -7176,6 +7385,7 @@ void QuestGameBridge::reset_active_pin_on_reload() noexcept {
         pending_pin_label_.clear();
         pin_in_flight_ = false;
         pin_in_flight_since_ms_ = 0;
+        publish_desired_mod_pin(false, 0.0f, 0.0f, 0.0f, {});
     }
 }
 
@@ -9731,6 +9941,7 @@ void QuestGameBridge::drain_pin_feedback() {
         if (!it.ok) {
             if (it.old_pin_removed) {
                 active_pin_ = ActivePinStatus{};
+                publish_desired_mod_pin(false, 0.0f, 0.0f, 0.0f, {});
             }
             nax::Logger::instance().warn("Server pin op=%u failed or pin limit reached (oldRemoved=%d).",
                 static_cast<unsigned>(it.op), it.old_pin_removed ? 1 : 0);
@@ -9738,6 +9949,7 @@ void QuestGameBridge::drain_pin_feedback() {
         }
         if (it.op == 2) {
             active_pin_ = ActivePinStatus{};
+            publish_desired_mod_pin(false, 0.0f, 0.0f, 0.0f, {});
             nax::Logger::instance().info("Cleared QuestHelper native map pin.");
         } else if (it.op == 1 || it.op == 3) {
             active_pin_.has_mod_pin = true;
@@ -9747,6 +9959,7 @@ void QuestGameBridge::drain_pin_feedback() {
             active_pin_.y = it.y;
             active_pin_.z = it.z;
             active_pin_.label = pending_pin_label_;
+            publish_desired_mod_pin(true, active_pin_.x, active_pin_.y, active_pin_.z, active_pin_.label);
             nax::Logger::instance().info(
                 "Confirmed native map pin uid=0x%llX trace=%d pos=(%.1f, %.1f, %.1f) label='%s'.",
                 static_cast<unsigned long long>(active_pin_.pin_uid),

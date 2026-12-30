@@ -64,7 +64,7 @@
 - `OverlayOpacity`: `160` to `255` (default `242`).
 - `UiScalePercent`: `80` to `200` (default `100`, also selectable live in Settings from `100%` to `200%`).
 - `UseAcrylicBackdrop`: `1` (default, Windows 11 DWM Acrylic glass backdrop with automatic fallback) or `0`.
-- `WorldMapAutoDock`: `1` (default, automatically dock sidebar on the right edge when opening the World Map) or `0`.
+- `WorldMapAutoDock`: `0` (default, opt-in) or `1` (automatically dock sidebar on the right edge when opening the World Map).
 - `WorldMapCenterOnPin`: `1` (default, center the World Map camera onto the selected or pinned target) or `0`.
 
 ## Uninstall
@@ -143,7 +143,7 @@ Licensed under the **Nax Source-Available License 1.1**. See `LICENSE` and `THIR
 - `OverlayOpacity`: `160` bis `255` (Standard `242`).
 - `UiScalePercent`: `80` bis `200` (Standard `100`, auch live in den Einstellungen von `100 %` bis `200 %` wählbar).
 - `UseAcrylicBackdrop`: `1` (Standard, Windows-11-Acryl-Hintergrund mit automatischem Fallback) oder `0`.
-- `WorldMapAutoDock`: `1` (Standard, Seitenleiste beim Oeffnen der Weltkarte automatisch rechts andocken) oder `0`.
+- `WorldMapAutoDock`: `0` (Standard, optional) oder `1` (Seitenleiste beim Oeffnen der Weltkarte automatisch rechts andocken).
 - `WorldMapCenterOnPin`: `1` (Standard, Weltkarten-Kamera beim Auswaehlen oder Markieren auf das Ziel zentrieren) oder `0`.
 
 ## Deinstallation
