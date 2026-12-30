@@ -686,7 +686,8 @@ void QuestOverlay::apply_visual_config_on_ui_thread(HWND hwnd, const QuestHelper
         position_docked_sidebar(hwnd);
         return;
     }
-    if (cfg.ui_scale_percent != applied_scale_percent_ || new_w != current_win_w_ || new_h != current_win_h_) {
+    if (cfg.ui_scale_percent != applied_scale_percent_ || (!has_custom_size_ && (new_w != current_win_w_ || new_h != current_win_h_))) {
+        has_custom_size_ = false;
         applied_scale_percent_ = cfg.ui_scale_percent;
         current_win_w_ = new_w;
         current_win_h_ = new_h;
@@ -1080,8 +1081,48 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 return 0;
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
-        case WM_NCHITTEST:
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+            if (mmi) {
+                mmi->ptMinTrackSize.x = 760;
+                mmi->ptMinTrackSize.y = 460;
+            }
+            return 0;
+        }
+        case WM_NCHITTEST: {
+            RECT wrc{};
+            if (GetWindowRect(hwnd, &wrc)) {
+                const int sx = static_cast<short>(LOWORD(lp));
+                const int sy = static_cast<short>(HIWORD(lp));
+                constexpr int kGrip = 7;
+                const bool on_left = (sx >= wrc.left && sx < wrc.left + kGrip);
+                const bool on_right = (sx <= wrc.right && sx > wrc.right - kGrip);
+                const bool on_top = (sy >= wrc.top && sy < wrc.top + kGrip);
+                const bool on_bottom = (sy <= wrc.bottom && sy > wrc.bottom - kGrip);
+                if (on_top && on_left) return HTTOPLEFT;
+                if (on_top && on_right) return HTTOPRIGHT;
+                if (on_bottom && on_left) return HTBOTTOMLEFT;
+                if (on_bottom && on_right) return HTBOTTOMRIGHT;
+                if (on_left) return HTLEFT;
+                if (on_right) return HTRIGHT;
+                if (on_top) return HTTOP;
+                if (on_bottom) return HTBOTTOM;
+            }
             return HTCLIENT;
+        }
+        case WM_SIZE: {
+            const int nw = static_cast<int>(LOWORD(lp));
+            const int nh = static_cast<int>(HIWORD(lp));
+            if (nw >= 320 && nh >= 240 && (nw != current_win_w_ || nh != current_win_h_)) {
+                current_win_w_ = nw;
+                current_win_h_ = nh;
+                if (!docked_for_world_map_) {
+                    has_custom_size_ = true;
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT:
@@ -1179,7 +1220,11 @@ LRESULT QuestOverlay::handle_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 if (prev_idx >= 0 && cur_idx >= 0) break;
             }
             if (prev_idx != cur_idx) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+                const uint64_t now_ms = GetTickCount64();
+                if (now_ms >= last_hover_paint_ms_ + 28u) {
+                    last_hover_paint_ms_ = now_ms;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             return 0;
         }
@@ -2133,7 +2178,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
 
 void QuestOverlay::paint(HWND hwnd) {
     PAINTSTRUCT ps{};
-    BeginPaint(hwnd, &ps);
+    HDC paint_dc = BeginPaint(hwnd, &ps);
 
     // Acquire config and snapshot once so filtered_indices_ and rendered rows always match the same snapshot.
     QuestHelperConfig cfg_copy{};
@@ -2144,7 +2189,7 @@ void QuestOverlay::paint(HWND hwnd) {
         snap_ptr = snapshot_;
     }
 
-    if (!renderer_.begin_frame(hwnd, kFullWinWidth, kWinHeight, cfg_copy.overlay_opacity)) {
+    if (!renderer_.begin_frame(hwnd, paint_dc, kFullWinWidth, kWinHeight, cfg_copy.overlay_opacity)) {
         EndPaint(hwnd, &ps);
         return;
     }
@@ -2202,9 +2247,9 @@ void QuestOverlay::paint(HWND hwnd) {
     // 1. Left Fluent NavigationView Rail (x = 0 .. kNavRailWidth)
     // =========================================================================
     renderer_.draw_nav_rail_bg(kNavRailWidth, kWinHeight);
-    renderer_.draw_brand_emblem(24.0f, 25.0f);
-    draw_text_line(hdc, font_bold_, RECT{40, 10, kNavRailWidth - 8, 28}, L"QuestHelper", kColText);
-    draw_text_line(hdc, font_small_, RECT{40, 26, kNavRailWidth - 8, 42}, kQuestHelperVersionW, kColGold);
+    renderer_.draw_accent_pill(14.0f, 12.0f, 3.0f, 26.0f, kColAccent, 0.95f);
+    draw_text_line(hdc, font_bold_, RECT{24, 10, kNavRailWidth - 8, 28}, L"Nax-QuestHelper", kColText);
+    draw_text_line(hdc, font_small_, RECT{24, 26, kNavRailWidth - 8, 42}, kQuestHelperVersionW, kColGold);
     renderer_.draw_line(12.0f, static_cast<float>(kHeaderHeight), static_cast<float>(kNavRailWidth - 12),
                         static_cast<float>(kHeaderHeight), RGB(255, 255, 255), 0.08f, 1.0f);
 

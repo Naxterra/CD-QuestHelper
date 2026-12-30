@@ -202,6 +202,8 @@ private:
     bool dragging_window_ = false;
     int dragging_scrollbar_id_ = -1;
     bool has_custom_position_ = false;
+    bool has_custom_size_ = false;
+    uint64_t last_hover_paint_ms_ = 0;
     POINT drag_offset_{};
     std::vector<size_t> filtered_indices_;
     std::vector<HitRect> hit_rects_;

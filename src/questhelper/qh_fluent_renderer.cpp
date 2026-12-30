@@ -106,9 +106,34 @@ void FluentRenderer::shutdown() noexcept {
     safe_release(d2d_factory_);
 }
 
+void FluentRenderer::destroy_backing_dib() noexcept {
+    if (mem_dc_) {
+        if (old_bmp_) {
+            SelectObject(mem_dc_, old_bmp_);
+            old_bmp_ = nullptr;
+        }
+        DeleteDC(mem_dc_);
+        mem_dc_ = nullptr;
+    }
+    if (dib_bmp_) {
+        DeleteObject(dib_bmp_);
+        dib_bmp_ = nullptr;
+    }
+    dib_bits_ = nullptr;
+    dib_w_ = 0;
+    dib_h_ = 0;
+}
+
 void FluentRenderer::discard_render_target() noexcept {
+    safe_release(grad_sel_);
+    safe_release(grad_red_hov_);
+    safe_release(grad_red_);
+    safe_release(grad_blue_hov_);
+    safe_release(grad_blue_);
     safe_release(brush_);
     safe_release(rt_);
+    destroy_backing_dib();
+    active_paint_dc_ = nullptr;
     in_frame_ = false;
 }
 
@@ -264,36 +289,51 @@ bool FluentRenderer::apply_dwm_backdrop(HWND hwnd, bool enable_acrylic, uint8_t 
     return acrylic_active_;
 }
 
-bool FluentRenderer::ensure_render_target(HWND hwnd) noexcept {
-    if (!d2d_factory_ || !hwnd) {
+bool FluentRenderer::ensure_render_target(HWND hwnd, HDC paint_dc) noexcept {
+    if (!d2d_factory_ || !hwnd || !paint_dc) {
         return false;
     }
     RECT rc{};
     if (!GetClientRect(hwnd, &rc)) {
         return false;
     }
-    const UINT32 w = static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left));
-    const UINT32 h = static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top));
+    const int w = std::max<int>(1, static_cast<int>(rc.right - rc.left));
+    const int h = std::max<int>(1, static_cast<int>(rc.bottom - rc.top));
 
-    if (rt_) {
-        const D2D1_SIZE_U cur = rt_->GetPixelSize();
-        if (cur.width != w || cur.height != h) {
-            if (FAILED(rt_->Resize(D2D1::SizeU(w, h)))) {
-                discard_render_target();
-            }
+    if (!mem_dc_ || !dib_bmp_ || dib_w_ != w || dib_h_ != h) {
+        destroy_backing_dib();
+        mem_dc_ = CreateCompatibleDC(paint_dc);
+        if (!mem_dc_) {
+            return false;
         }
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // Top-down 32-bit premultiplied BGRA DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        dib_bmp_ = CreateDIBSection(mem_dc_, &bmi, DIB_RGB_COLORS, &dib_bits_, nullptr, 0);
+        if (!dib_bmp_ || !dib_bits_) {
+            destroy_backing_dib();
+            return false;
+        }
+        old_bmp_ = SelectObject(mem_dc_, dib_bmp_);
+        dib_w_ = w;
+        dib_h_ = h;
     }
 
     if (!rt_) {
+        // Use software ID2D1DCRenderTarget so zero D3D/DXGI swap chains are created on the overlay HWND.
+        // This guarantees ReShade (dxgi.dll), DLSS Frame Generation, and RenoDX never hook or draw inside our overlay.
         D2D1_RENDER_TARGET_PROPERTIES rt_props = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                               acrylic_active_ ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE),
-            96.0f, 96.0f);
-        D2D1_HWND_RENDER_TARGET_PROPERTIES hwnd_props = D2D1::HwndRenderTargetProperties(
-            hwnd, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_NONE);
+            96.0f, 96.0f,
+            D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE);
 
-        if (FAILED(d2d_factory_->CreateHwndRenderTarget(rt_props, hwnd_props, &rt_)) || !rt_) {
+        if (FAILED(d2d_factory_->CreateDCRenderTarget(&rt_props, &rt_)) || !rt_) {
             return false;
         }
         rt_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -302,23 +342,43 @@ bool FluentRenderer::ensure_render_target(HWND hwnd) noexcept {
             discard_render_target();
             return false;
         }
+        auto make_grad = [&](D2D1_COLOR_F top_c, D2D1_COLOR_F bot_c, ID2D1LinearGradientBrush*& out_g) {
+            D2D1_GRADIENT_STOP stops[2] = {{0.0f, top_c}, {1.0f, bot_c}};
+            ID2D1GradientStopCollection* sc = nullptr;
+            if (SUCCEEDED(rt_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &sc)) && sc) {
+                rt_->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, 32)), sc, &out_g);
+                sc->Release();
+            }
+        };
+        make_grad(D2D1::ColorF(0.20f, 0.49f, 0.95f, 0.94f), D2D1::ColorF(0.12f, 0.36f, 0.78f, 0.94f), grad_blue_);
+        make_grad(D2D1::ColorF(0.28f, 0.58f, 1.00f, 0.98f), D2D1::ColorF(0.17f, 0.44f, 0.88f, 0.98f), grad_blue_hov_);
+        make_grad(D2D1::ColorF(0.82f, 0.23f, 0.28f, 0.92f), D2D1::ColorF(0.64f, 0.14f, 0.19f, 0.92f), grad_red_);
+        make_grad(D2D1::ColorF(0.92f, 0.30f, 0.35f, 0.98f), D2D1::ColorF(0.74f, 0.18f, 0.23f, 0.98f), grad_red_hov_);
+        make_grad(D2D1::ColorF(0.16f, 0.25f, 0.39f, 0.78f), D2D1::ColorF(0.11f, 0.17f, 0.27f, 0.78f), grad_sel_);
+    }
+
+    const RECT bind_rc{0, 0, w, h};
+    if (FAILED(rt_->BindDC(mem_dc_, &bind_rc))) {
+        discard_render_target();
+        return false;
     }
     return true;
 }
 
-bool FluentRenderer::begin_frame(HWND hwnd, int logical_w, int logical_h, uint8_t opacity) noexcept {
-    if (!ensure_render_target(hwnd)) {
+bool FluentRenderer::begin_frame(HWND hwnd, HDC paint_dc, int logical_w, int logical_h, uint8_t opacity) noexcept {
+    if (!ensure_render_target(hwnd, paint_dc)) {
         return false;
     }
+    active_paint_dc_ = paint_dc;
     logical_w_ = std::max(1, logical_w);
     logical_h_ = std::max(1, logical_h);
 
     rt_->BeginDraw();
     in_frame_ = true;
 
-    const D2D1_SIZE_U px = rt_->GetPixelSize();
-    scale_x_ = static_cast<float>(px.width) / static_cast<float>(logical_w_);
-    scale_y_ = static_cast<float>(px.height) / static_cast<float>(logical_h_);
+    scale_x_ = static_cast<float>(dib_w_) / static_cast<float>(logical_w_);
+    scale_y_ = static_cast<float>(dib_h_) / static_cast<float>(logical_h_);
     rt_->SetTransform(D2D1::Matrix3x2F::Scale(scale_x_, scale_y_));
 
     const float t = static_cast<float>(std::clamp<int>(opacity, kMinOverlayOpacity, kMaxOverlayOpacity) - kMinOverlayOpacity) /
@@ -341,6 +401,10 @@ void FluentRenderer::end_frame() noexcept {
     }
     in_frame_ = false;
     const HRESULT hr = rt_->EndDraw();
+    if (SUCCEEDED(hr) && active_paint_dc_ && mem_dc_ && dib_w_ > 0 && dib_h_ > 0) {
+        BitBlt(active_paint_dc_, 0, 0, dib_w_, dib_h_, mem_dc_, 0, 0, SRCCOPY);
+    }
+    active_paint_dc_ = nullptr;
     if (hr == D2DERR_RECREATE_TARGET) {
         discard_render_target();
     }
@@ -488,30 +552,30 @@ void FluentRenderer::draw_round_box(const RECT& rc, COLORREF fill, COLORREF bord
         static_cast<float>(rc.bottom) - 0.5f);
     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rf, r, r);
 
+    auto fill_cached_grad = [&](ID2D1LinearGradientBrush* g, COLORREF fallback_c) {
+        if (g) {
+            g->SetStartPoint(D2D1::Point2F(rf.left, rf.top));
+            g->SetEndPoint(D2D1::Point2F(rf.left, rf.bottom));
+            rt_->FillRoundedRectangle(rr, g);
+        } else {
+            brush_->SetColor(to_d2d_color(fallback_c, 0.94f));
+            rt_->FillRoundedRectangle(rr, brush_);
+        }
+    };
+
     if (is_accent_blue_color(fill)) {
-        // Luminous Fluent Blue Gradient Button
-        const D2D1_COLOR_F top_c = hovered ? D2D1::ColorF(0.28f, 0.58f, 1.00f, 0.98f)
-                                           : D2D1::ColorF(0.20f, 0.49f, 0.95f, 0.94f);
-        const D2D1_COLOR_F bot_c = hovered ? D2D1::ColorF(0.17f, 0.44f, 0.88f, 0.98f)
-                                           : D2D1::ColorF(0.12f, 0.36f, 0.78f, 0.94f);
-        fill_vertical_gradient(rr, top_c, bot_c);
+        // Luminous Fluent Blue Gradient Button (cached brush, zero per-frame allocations)
+        fill_cached_grad(hovered ? grad_blue_hov_ : grad_blue_, fill);
         brush_->SetColor(D2D1::ColorF(0.55f, 0.78f, 1.0f, hovered ? 0.65f : 0.38f));
         rt_->DrawRoundedRectangle(rr, brush_, 1.0f);
     } else if (is_danger_red_color(fill)) {
-        // Warm Fluent Crimson Gradient Button
-        const D2D1_COLOR_F top_c = hovered ? D2D1::ColorF(0.92f, 0.30f, 0.35f, 0.98f)
-                                           : D2D1::ColorF(0.82f, 0.23f, 0.28f, 0.92f);
-        const D2D1_COLOR_F bot_c = hovered ? D2D1::ColorF(0.74f, 0.18f, 0.23f, 0.98f)
-                                           : D2D1::ColorF(0.64f, 0.14f, 0.19f, 0.92f);
-        fill_vertical_gradient(rr, top_c, bot_c);
+        // Warm Fluent Crimson Gradient Button (cached brush, zero per-frame allocations)
+        fill_cached_grad(hovered ? grad_red_hov_ : grad_red_, fill);
         brush_->SetColor(D2D1::ColorF(1.0f, 0.55f, 0.58f, hovered ? 0.60f : 0.35f));
         rt_->DrawRoundedRectangle(rr, brush_, 1.0f);
     } else if (is_selected_card_color(fill)) {
-        // Selected Fluent Glass Surface with soft gradient and left accent bar
-        const float a = acrylic_active_ ? (0.62f * surface_alpha_scale_) : 0.96f;
-        const D2D1_COLOR_F top_c = D2D1::ColorF(0.16f, 0.25f, 0.39f, hovered ? std::min(0.98f, a + 0.08f) : a);
-        const D2D1_COLOR_F bot_c = D2D1::ColorF(0.11f, 0.17f, 0.27f, hovered ? std::min(0.98f, a + 0.08f) : a);
-        fill_vertical_gradient(rr, top_c, bot_c);
+        // Selected Fluent Glass Surface with cached gradient and left accent bar
+        fill_cached_grad(grad_sel_, fill);
         brush_->SetColor(D2D1::ColorF(0.38f, 0.68f, 1.0f, 0.55f));
         rt_->DrawRoundedRectangle(rr, brush_, 1.0f);
         if (h >= 28.0f && w >= 120.0f) {

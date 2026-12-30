@@ -58,7 +58,7 @@ public:
     bool apply_dwm_backdrop(HWND hwnd, bool enable_acrylic, uint8_t opacity) noexcept;
     bool is_acrylic_active() const noexcept { return acrylic_active_; }
 
-    bool begin_frame(HWND hwnd, int logical_w, int logical_h, uint8_t opacity) noexcept;
+    bool begin_frame(HWND hwnd, HDC paint_dc, int logical_w, int logical_h, uint8_t opacity) noexcept;
     void end_frame() noexcept;
     void discard_render_target() noexcept;
 
@@ -85,7 +85,8 @@ public:
                           COLORREF color) noexcept;
 
 private:
-    bool ensure_render_target(HWND hwnd) noexcept;
+    bool ensure_render_target(HWND hwnd, HDC paint_dc) noexcept;
+    void destroy_backing_dib() noexcept;
     void recreate_text_formats(UiLanguage lang) noexcept;
     IDWriteTextFormat* format_for(FluentFont font) const noexcept;
     void fill_vertical_gradient(const D2D1_ROUNDED_RECT& rr, D2D1_COLOR_F top_col, D2D1_COLOR_F bot_col) noexcept;
@@ -94,8 +95,20 @@ private:
 
     ID2D1Factory* d2d_factory_ = nullptr;
     IDWriteFactory* dwrite_factory_ = nullptr;
-    ID2D1HwndRenderTarget* rt_ = nullptr;
+    ID2D1DCRenderTarget* rt_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    ID2D1LinearGradientBrush* grad_blue_ = nullptr;
+    ID2D1LinearGradientBrush* grad_blue_hov_ = nullptr;
+    ID2D1LinearGradientBrush* grad_red_ = nullptr;
+    ID2D1LinearGradientBrush* grad_red_hov_ = nullptr;
+    ID2D1LinearGradientBrush* grad_sel_ = nullptr;
+    HDC mem_dc_ = nullptr;
+    HBITMAP dib_bmp_ = nullptr;
+    HGDIOBJ old_bmp_ = nullptr;
+    void* dib_bits_ = nullptr;
+    int dib_w_ = 0;
+    int dib_h_ = 0;
+    HDC active_paint_dc_ = nullptr;
     IDWriteTextFormat* fmt_title_ = nullptr;
     IDWriteTextFormat* fmt_section_ = nullptr;
     IDWriteTextFormat* fmt_bold_ = nullptr;
