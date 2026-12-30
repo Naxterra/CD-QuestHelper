@@ -3191,47 +3191,36 @@ void QuestOverlay::paint(HWND hwnd) {
         draw_text_line(hdc, font_bold_, RECT{tog_rc.right + 8, body_y, kWinWidth - kPad, body_y + 24},
             utf8_to_wide(prog_buf), kColGreen, DT_RIGHT);
 
-        // Left pane: Search + Scrollable Teleporter list
-        const int left_x = kPad;
+        // Full-width Search bar + Clear Pin button (if pinned)
         const int search_y = body_y + 30;
-        RECT s_rc{left_x, search_y, left_x + kLeftPaneWidth - 28, search_y + 26};
+        const int search_right = snap_copy.active_pin.has_mod_pin ? (kWinWidth - kPad - 144) : (kWinWidth - kPad - 32);
+        RECT s_rc{kPad, search_y, search_right, search_y + 26};
         draw_round_box(hdc, s_rc, kColInputBg, search_focused_ ? kColGold : kColBorder, 4);
         std::wstring s_txt = teleporter_search_utf8_.empty()
-            ? tr(L"Search teleporters or landmarks...", L"Teleporter oder Orte suchen...", L"搜索传送点或地标...")
+            ? tr(L"Search teleporters, Sky Islands, or landmarks...", L"Teleporter, Himmelsinseln oder Orte suchen...", L"搜索传送点、天空岛或地标...")
             : utf8_to_wide(teleporter_search_utf8_) + (search_focused_ ? L"|" : L"");
-        draw_text_line(hdc, font_small_, RECT{s_rc.left + 8, s_rc.top, s_rc.right - 6, s_rc.bottom},
+        draw_text_line(hdc, font_small_, RECT{s_rc.left + 10, s_rc.top, s_rc.right - 8, s_rc.bottom},
             s_txt, teleporter_search_utf8_.empty() ? kColDim : kColText);
         add_hit(s_rc, kHitSearchBox);
 
-        RECT sc_rc{s_rc.right + 4, search_y, left_x + kLeftPaneWidth, search_y + 26};
-        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4);
-        draw_text_line(hdc, font_small_, sc_rc, L"x", kColMuted, DT_CENTER);
+        RECT sc_rc{s_rc.right + 4, search_y, s_rc.right + 30, search_y + 26};
+        draw_round_box(hdc, sc_rc, kColBtn, kColBorder, 4, is_hovered(sc_rc));
+        draw_text_line(hdc, font_small_, sc_rc, L"X", kColMuted, DT_CENTER);
         add_hit(sc_rc, kHitSearchClear);
+
+        if (snap_copy.active_pin.has_mod_pin) {
+            RECT clr_tp{sc_rc.right + 6, search_y, kWinWidth - kPad, search_y + 26};
+            draw_round_box(hdc, clr_tp, kColBtnDanger, RGB(204, 72, 72), 4, is_hovered(clr_tp));
+            draw_text_line(hdc, font_small_, clr_tp, tr(L"Clear Mod Pin", L"Pin loeschen", L"清除标记"), kColText, DT_CENTER);
+            add_hit(clr_tp, kHitClearPin);
+        }
 
         const int list_y = search_y + 32;
         const int list_h = body_y + body_h - list_y;
-        RECT list_rc{left_x, list_y, left_x + kLeftPaneWidth, list_y + list_h};
+        RECT list_rc{kPad, list_y, kWinWidth - kPad, list_y + list_h};
         draw_round_box(hdc, list_rc, kColPanel, kColBorder, 6);
 
-        const TeleporterEntry* sel_tp = nullptr;
-        if (selected_teleporter_key_ != 0) {
-            for (size_t idx : filtered_teleporter_indices_) {
-                if (idx < snap_copy.teleporters.size() &&
-                    snap_copy.teleporters[idx].knowledge_key == selected_teleporter_key_) {
-                    sel_tp = &snap_copy.teleporters[idx];
-                    break;
-                }
-            }
-        }
-        if (!sel_tp && !filtered_teleporter_indices_.empty()) {
-            const size_t first_idx = filtered_teleporter_indices_.front();
-            if (first_idx < snap_copy.teleporters.size()) {
-                sel_tp = &snap_copy.teleporters[first_idx];
-                selected_teleporter_key_ = sel_tp->knowledge_key;
-            }
-        }
-
-        const int row_h = 46;
+        const int row_h = 54;
         const int vis_rows = std::max<int>(1, (list_h - 10) / row_h);
         const int max_sc = std::max<int>(0, static_cast<int>(filtered_teleporter_indices_.size()) - vis_rows);
         teleporter_scroll_ = std::clamp(teleporter_scroll_, 0, max_sc);
@@ -3251,109 +3240,55 @@ void QuestOverlay::paint(HWND hwnd) {
                 const size_t t_idx = filtered_teleporter_indices_[fi];
                 if (t_idx >= snap_copy.teleporters.size()) continue;
                 const auto& tp = snap_copy.teleporters[t_idx];
-                const bool is_sel = (sel_tp && tp.knowledge_key == sel_tp->knowledge_key);
+                const bool is_sel = (selected_teleporter_key_ == tp.knowledge_key);
 
-                RECT rrc{list_rc.left + 6, list_rc.top + 5 + r * row_h, list_rc.right - 6, list_rc.top + 5 + r * row_h + row_h - 4};
+                RECT rrc{list_rc.left + 8, list_rc.top + 5 + r * row_h, list_rc.right - 14, list_rc.top + 5 + r * row_h + row_h - 5};
                 draw_round_box(hdc, rrc, is_sel ? kColCardSel : kColCard,
-                    is_sel ? kColBorderAcc : (tp.is_unlocked ? kColGreen : kColBorder), 5);
+                    is_sel ? kColBorderAcc : (tp.is_unlocked ? kColToggleOnBd : kColBorder), 5, is_hovered(rrc));
                 add_hit(rrc, kHitSelectTeleporter, 0, tp.knowledge_key);
 
-                draw_text_line(hdc, font_bold_, RECT{rrc.left + 8, rrc.top + 3, rrc.right - 100, rrc.top + 22},
-                    utf8_to_wide(tp.title), tp.is_unlocked ? kColGreen : kColText);
+                // Status badge pill on the left
+                RECT bdg{rrc.left + 8, rrc.top + 6, rrc.left + 82, rrc.top + 24};
+                draw_round_box(hdc, bdg, tp.is_unlocked ? kColToggleOnBg : kColInputBg,
+                    tp.is_unlocked ? kColToggleOnBd : kColGold, 6);
+                draw_text_line(hdc, font_small_, bdg,
+                    tp.is_unlocked ? tr(L"ACQUIRED", L"AKTIV", L"已激活") : tr(L"MISSING", L"FEHLT", L"未激活"),
+                    tp.is_unlocked ? kColGreen : kColGold, DT_CENTER);
 
-                std::string sub = std::string(region_display_name(tp.region, lang)) +
-                    " - " + teleporter_kind_display_name(tp.kind, lang);
-                draw_text_line(hdc, font_small_, RECT{rrc.left + 8, rrc.top + 22, rrc.right - 100, rrc.bottom - 2},
-                    utf8_to_wide(sub), kColMuted);
+                // Title + Region/Kind
+                std::string hdr_line = tp.title + "   -   " +
+                    region_display_name(tp.region, lang) + " (" + teleporter_kind_display_name(tp.kind, lang) + ")";
+                draw_text_line(hdc, font_bold_, RECT{bdg.right + 10, rrc.top + 5, rrc.right - 220, rrc.top + 25},
+                    utf8_to_wide(hdr_line), tp.is_unlocked ? kColGreen : kColText);
 
-                if (tp.is_unlocked) {
-                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
-                        tr(L"ACQUIRED", L"AKTIVIERT", L"已激活"), kColGreen, DT_RIGHT);
-                    std::string dstr = format_distance(tp.distance_m);
-                    if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
-                    draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
-                        utf8_to_wide(dstr), kColMuted, DT_RIGHT);
+                // Line 2: Specific puzzle/unlock instruction if known; otherwise clean coordinates (no generic filler)
+                const std::string specific_hint = teleporter_unlock_hint(tp, lang);
+                if (!specific_hint.empty()) {
+                    draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 27, rrc.right - 82, rrc.bottom - 4},
+                        utf8_to_wide(specific_hint), kColBlue);
                 } else {
-                    draw_text_line(hdc, font_bold_, RECT{rrc.right - 96, rrc.top + 4, rrc.right - 8, rrc.top + 22},
-                        tr(L"MISSING", L"FEHLT", L"未激活"), kColGold, DT_RIGHT);
-                    std::string dstr = format_distance(tp.distance_m);
-                    if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
-                    draw_text_line(hdc, font_small_, RECT{rrc.right - 96, rrc.top + 22, rrc.right - 8, rrc.bottom - 2},
-                        utf8_to_wide(dstr), kColText, DT_RIGHT);
+                    std::string coord_line = format_coords(tp.x, tp.y, tp.z);
+                    if (tp.kind == TeleporterKind::SkyIsland || tp.y > 1200.0f) {
+                        coord_line += "   |   Sky Layer (Middle Mouse / R3)";
+                    }
+                    draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 27, rrc.right - 82, rrc.bottom - 4},
+                        utf8_to_wide(coord_line), kColMuted);
                 }
-            }
-        }
 
-        // Right pane: Teleporter Detail + Pin Button
-        const int right_x = left_x + kLeftPaneWidth + 12;
-        const int right_w = kWinWidth - right_x - kPad;
-        const int action_bar_h = 36;
-        RECT det_rc{right_x, search_y, right_x + right_w, body_y + body_h - action_bar_h - 8};
-        draw_round_box(hdc, det_rc, kColPanel, kColBorder, 6);
+                // Right-aligned distance + compass + elevation delta + one-click Pin button
+                const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
+                    ? format_elevation_delta(snap_copy.player_y, tp.y)
+                    : std::string{};
+                std::string dstr = format_distance(tp.distance_m);
+                if (!tp.compass_dir.empty()) dstr += " " + tp.compass_dir;
+                dstr += elev;
+                draw_text_line(hdc, font_small_, RECT{rrc.right - 216, rrc.top + 6, rrc.right - 82, rrc.top + 24},
+                    utf8_to_wide(dstr), (tp.y > 1200.0f) ? kColBlue : kColGold, DT_RIGHT);
 
-        if (!sel_tp) {
-            draw_text_line(hdc, font_body_, det_rc,
-                tr(L"Select an Abyss Nexus teleporter on the left to inspect its status and pin it on the map.",
-                   L"Links einen Abyss-Nexus-Teleporter auswaehlen, um Status und Position anzuzeigen.",
-                   L"在左侧选择一个深渊枢纽传送点以查看状态并在地图上标记。"),
-                kColMuted, DT_CENTER);
-        } else {
-            renderer_.push_clip(RECT{det_rc.left + 2, det_rc.top + 2, det_rc.right - 2, det_rc.bottom - 2});
-
-            int y = det_rc.top + 14;
-            draw_text_line(hdc, font_title_, RECT{det_rc.left + 14, y, det_rc.right - 124, y + 26},
-                utf8_to_wide(sel_tp->title), kColText);
-
-            RECT badge{det_rc.right - 118, y + 2, det_rc.right - 14, y + 24};
-            draw_round_box(hdc, badge, sel_tp->is_unlocked ? kColGreen : kColBtnAccent, kColBorder, 4);
-            draw_text_line(hdc, font_small_, badge,
-                sel_tp->is_unlocked ? tr(L"ACQUIRED", L"AKTIVIERT", L"已激活") : tr(L"MISSING", L"FEHLT", L"未激活"),
-                sel_tp->is_unlocked ? RGB(14, 24, 18) : kColText, DT_CENTER);
-            y += 32;
-
-            std::string meta = std::string(region_display_name(sel_tp->region, lang)) +
-                "  |  " + teleporter_kind_display_name(sel_tp->kind, lang);
-            draw_text_line(hdc, font_bold_, RECT{det_rc.left + 14, y, det_rc.right - 14, y + 20},
-                utf8_to_wide(meta), kColBlue);
-            y += 30;
-
-            // World Location Card
-            RECT loc_card{det_rc.left + 14, y, det_rc.right - 14, y + 92};
-            draw_round_box(hdc, loc_card, kColCard, kColBorder, 5);
-            draw_text_line(hdc, font_section_, RECT{loc_card.left + 12, loc_card.top + 8, loc_card.right - 12, loc_card.top + 28},
-                tr(L"Teleporter Coordinates", L"Teleporter-Koordinaten", L"传送点坐标"), kColGold);
-            const std::string elev = is_coord_nonzero(snap_copy.player_x, snap_copy.player_y, snap_copy.player_z)
-                ? format_elevation_delta(snap_copy.player_y, sel_tp->y)
-                : std::string{};
-            std::string loc_line = format_coords(sel_tp->x, sel_tp->y, sel_tp->z) +
-                "   |   " + format_distance(sel_tp->distance_m) + " " + sel_tp->compass_dir + elev;
-            draw_text_line(hdc, font_bold_, RECT{loc_card.left + 12, loc_card.top + 34, loc_card.right - 12, loc_card.top + 56},
-                utf8_to_wide(loc_line), kColText);
-            std::wstring status_hint = sel_tp->is_unlocked
-                ? tr(L"Acquired: Shown as a Blue Abyss Nexus icon on your World Map (double-click on map to fast travel).",
-                     L"Aktiviert: Wird als blaues Abyss-Nexus-Symbol auf der Weltkarte angezeigt (Schnellreise verfuegbar).",
-                     L"已激活：在世界地图上显示为蓝色深渊枢纽图标（可在地图上双击快速旅行）。")
-                : tr(L"Missing: Stand in the center of the Abyss Nexus pad to sync it permanently.",
-                     L"Fehlt: Stelle dich in die Mitte der Abyss-Nexus-Plattform, um sie dauerhaft zu aktivieren.",
-                     L"未激活：站在深渊枢纽平台中央即可永久同步激活。");
-            draw_text_line(hdc, font_small_, RECT{loc_card.left + 12, loc_card.top + 58, loc_card.right - 12, loc_card.top + 82},
-                status_hint, sel_tp->is_unlocked ? kColGreen : kColMuted);
-
-            renderer_.pop_clip();
-
-            const int act_y = det_rc.bottom + 8;
-            RECT act_pin{right_x, act_y, right_x + 250, act_y + action_bar_h};
-            draw_round_box(hdc, act_pin, kColBtnAccent, kColBorderAcc, 5);
-            draw_text_line(hdc, font_bold_, act_pin,
-                tr(L"Pin Teleporter on Map & Compass", L"Teleporter auf Karte markieren", L"在地图和罗盘上标记"), kColText, DT_CENTER);
-            add_hit(act_pin, kHitPinTeleporter, 0, sel_tp->knowledge_key);
-
-            RECT act_clr{act_pin.right + 10, act_y, right_x + right_w, act_y + action_bar_h};
-            draw_round_box(hdc, act_clr, kColBtn, kColBorder, 5);
-            draw_text_line(hdc, font_bold_, act_clr, tr(L"Clear Mod Pin", L"Mod-Pin loeschen", L"清除模组标记"),
-                snap_copy.active_pin.has_mod_pin ? kColText : kColDim, DT_CENTER);
-            if (snap_copy.active_pin.has_mod_pin) {
-                add_hit(act_clr, kHitClearPin);
+                RECT prc{rrc.right - 74, rrc.top + 11, rrc.right - 8, rrc.bottom - 11};
+                draw_round_box(hdc, prc, kColBtnAccent, kColBorderAcc, 5, is_hovered(prc));
+                draw_text_line(hdc, font_small_, prc, tr(L"Pin", L"Pin", L"标记"), kColText, DT_CENTER);
+                add_hit(prc, kHitPinTeleporter, 0, tp.knowledge_key);
             }
         }
     } else if (active_tab_ == 4) {

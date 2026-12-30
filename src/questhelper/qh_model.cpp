@@ -2481,7 +2481,7 @@ std::vector<ProgressionGuideItem> build_progression_guide(
                     pick_lang_str(lang,
                         "Final step %zu/%zu of %s. Follow the current objective to finish this questline.",
                         "Letzter Schritt %zu/%zu von %s. Folge dem Ziel zum Abschluss.",
-                        "%s 第 %zu/%zu 步（最终步）。跟随目标完成该任务线。"),
+                        "最终步 %zu/%zu（%s）。跟随目标完成该任务线。"),
                     pos_in_chain + 1, chain_len, item.questline_name.c_str());
                 item.unlock_explanation = buf;
             } else {
@@ -3052,6 +3052,10 @@ std::string strip_markup_tags(std::string_view s) {
 }
 
 } // namespace
+
+std::string teleporter_unlock_hint(const TeleporterEntry& tp, UiLanguage lang) {
+    return lookup_specific_puzzle_solution(tp.title, tp.near_landmark, lang);
+}
 
 std::string build_puzzle_solution_hint(
     PuzzleGuideCategory cat,

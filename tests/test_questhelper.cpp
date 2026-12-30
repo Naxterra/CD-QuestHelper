@@ -1939,6 +1939,37 @@ int main(int argc, char** argv) {
         CHECK(ruins[4].solution_text.find("<br/>") == std::string::npos);
         CHECK(ruins[4].solution_text.find("Line one. Line two.") != std::string::npos);
     });
+    run_test("chinese_completion_tab_progression_guide_formats_final_step_without_crashing", []() {
+        using namespace nax::qh;
+        QuestWorldSnapshot snap{};
+        snap.player_x = -9800.0f; snap.player_y = 650.0f; snap.player_z = 200.0f;
+
+        // Multi-step questline where the final step is active (previously crashed in Chinese due to %s/%zu order mismatch).
+        QuestEntry q1{};
+        q1.mission_idx = 10; q1.mission_key = 5001; q1.parent_quest_idx = 88; q1.parent_quest_title = "Pailune Chain";
+        q1.title = "Step 1"; q1.region = WorldRegion::Pailune; q1.category = QuestCategory::Main;
+        q1.lifecycle = QuestLifecycleStatus::Completed;
+
+        QuestEntry q2{};
+        q2.mission_idx = 11; q2.mission_key = 5002; q2.parent_quest_idx = 88; q2.parent_quest_title = "Pailune Chain";
+        q2.title = "Final Step"; q2.region = WorldRegion::Pailune; q2.category = QuestCategory::Main;
+        q2.lifecycle = QuestLifecycleStatus::InProgress; q2.is_active_journal_quest = true;
+        q2.best_coord.valid = true; q2.best_coord.x = -9810.0f; q2.best_coord.y = 650.0f; q2.best_coord.z = 200.0f;
+
+        snap.quests = {q1, q2};
+        const auto items = build_progression_guide(snap, WorldRegion::All, UiLanguage::Chinese, kCleanupMaskQuests);
+        CHECK(items.size() == 1u);
+        CHECK(items[0].unlock_explanation.find("2/2") != std::string::npos);
+        CHECK(items[0].unlock_explanation.find("Pailune Chain") != std::string::npos);
+
+        // Verify teleporter_unlock_hint returns specific instructions only when known and empty otherwise.
+        TeleporterEntry tp_spec{};
+        tp_spec.title = "Sky Island Nexus #31 (Tree of Slumber)";
+        CHECK(teleporter_unlock_hint(tp_spec, UiLanguage::English).find("Sword-stab") != std::string::npos);
+        TeleporterEntry tp_plain{};
+        tp_plain.title = "Region Cave";
+        CHECK(teleporter_unlock_hint(tp_plain, UiLanguage::English).empty());
+    });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

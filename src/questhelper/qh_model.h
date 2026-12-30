@@ -796,6 +796,8 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
     bool show_completed,
     UiLanguage lang);
 
+std::string teleporter_unlock_hint(const TeleporterEntry& tp, UiLanguage lang);
+
 bool select_nearest_cleanup_target(
     const QuestWorldSnapshot& snap,
     WorldRegion region_filter,

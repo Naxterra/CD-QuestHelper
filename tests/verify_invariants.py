@@ -263,6 +263,35 @@ def check_release_binaries_clean(selected_mods: list[str]) -> tuple[bool, str]:
     return True, f"Verified {checked} dist binaries use static CRT with zero PDB or user-path leaks."
 
 
+def check_localized_format_specifiers(selected_mods: list[str]) -> tuple[bool, str]:
+    call_re = re.compile(
+        r"""(?:pick_lang_str|tr_u8|tr)\s*\(\s*(?:[^,]+,\s*)?(?:L)?"([^"]+)"\s*,\s*(?:L)?"([^"]+)"\s*,\s*(?:L)?"([^"]+)"\s*\)""",
+        re.S,
+    )
+    spec_re = re.compile(r"%(?:zu|lu|llu|u|d|i|s|c|p|(?:\.\d+)?f|llX|lX|X|x|%)")
+    mismatches: list[str] = []
+    checked = 0
+    for mod in selected_mods:
+        src_dirs = [MOD_SPECS[mod]["src_dir"], *MOD_SPECS[mod].get("extra_src_dirs", [])]
+        for src_dir in src_dirs:
+            for path in sorted(src_dir.rglob("*")):
+                if path.suffix.lower() not in {".cpp", ".h"}:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for m in call_re.finditer(text):
+                    se = [x for x in spec_re.findall(m.group(1)) if x != "%%"]
+                    sd = [x for x in spec_re.findall(m.group(2)) if x != "%%"]
+                    sz = [x for x in spec_re.findall(m.group(3)) if x != "%%"]
+                    if se or sd or sz:
+                        checked += 1
+                        if not (se == sd == sz):
+                            line = text[: m.start()].count("\n") + 1
+                            mismatches.append(f"{path.relative_to(ROOT)}:{line} EN={se} DE={sd} ZH={sz}")
+    if mismatches:
+        return False, "Localized printf format specifier mismatches: " + "; ".join(mismatches)
+    return True, f"Verified {checked} localized format strings have identical specifier order across EN/DE/ZH."
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run deterministic static and binary invariant checks.")
     parser.add_argument(
@@ -279,6 +308,7 @@ def main() -> int:
         ("verify_invariants.py::all_cpp_aob_patterns_covered_by_offline_verifiers", lambda: check_aob_patterns_synced(selected)),
         ("verify_invariants.py::default_hotkeys_disjoint_across_all_mods", check_default_hotkeys_disjoint),
         ("verify_invariants.py::release_binaries_static_crt_and_no_debug_path_leaks", lambda: check_release_binaries_clean(selected)),
+        ("verify_invariants.py::localized_printf_format_specifiers_match_across_languages", lambda: check_localized_format_specifiers(selected)),
     ]
 
     failed = 0
