@@ -819,6 +819,39 @@ std::vector<PuzzleGuideEntry> build_puzzle_and_abyss_guide(
 
 std::string teleporter_unlock_hint(const TeleporterEntry& tp, UiLanguage lang);
 
+enum class MountGuideCategory : uint8_t {
+    All = 0,
+    FlyingAndMech = 1,
+    LegendaryHorses = 2,
+    LegendaryBeasts = 3,
+    SpecialAndWild = 4,
+};
+
+struct MountGuideEntry {
+    uint32_t id = 0;
+    MountGuideCategory category = MountGuideCategory::FlyingAndMech;
+    WorldRegion region = WorldRegion::All;
+    std::string name;
+    std::string badge;
+    std::string summary;
+    std::string location_hint;
+    std::vector<std::string> steps;
+    bool is_permanent = true;
+    bool has_coord = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float distance_m = -1.0f;
+    std::string compass_dir;
+    std::string matched_landmark;
+};
+
+std::vector<MountGuideEntry> build_mount_unlock_guide(
+    const QuestWorldSnapshot& snap,
+    MountGuideCategory cat_filter,
+    std::string_view search_query,
+    UiLanguage lang);
+
 bool select_nearest_cleanup_target(
     const QuestWorldSnapshot& snap,
     WorldRegion region_filter,

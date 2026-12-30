@@ -610,6 +610,16 @@ void FluentRenderer::draw_nav_icon(NavIconKind kind, float cx, float cy, COLORRE
             rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 2.0f, cy + 3.5f), 2.0f, 2.0f), brush_);
             break;
         }
+        case NavIconKind::Mounts: {
+            // Stylized saddle/wings emblem
+            rt_->DrawLine(D2D1::Point2F(cx - 6.5f, cy - 3.0f), D2D1::Point2F(cx, cy - 6.0f), brush_, sw);
+            rt_->DrawLine(D2D1::Point2F(cx, cy - 6.0f), D2D1::Point2F(cx + 6.5f, cy - 3.0f), brush_, sw);
+            rt_->DrawLine(D2D1::Point2F(cx - 5.5f, cy + 1.0f), D2D1::Point2F(cx, cy - 2.0f), brush_, sw);
+            rt_->DrawLine(D2D1::Point2F(cx, cy - 2.0f), D2D1::Point2F(cx + 5.5f, cy + 1.0f), brush_, sw);
+            rt_->DrawLine(D2D1::Point2F(cx - 3.5f, cy + 5.0f), D2D1::Point2F(cx, cy + 2.5f), brush_, sw);
+            rt_->DrawLine(D2D1::Point2F(cx, cy + 2.5f), D2D1::Point2F(cx + 3.5f, cy + 5.0f), brush_, sw);
+            break;
+        }
     }
 }
 

@@ -105,6 +105,9 @@ enum HitKind : int {
     kHitPuzzleToggleCompleted = 52,
     kHitScrollbar = 53,
     kHitDockToggle = 54,
+    kHitMountCategory = 55,
+    kHitSelectMount = 56,
+    kHitPinMount = 57,
 };
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -1359,6 +1362,12 @@ void QuestOverlay::handle_mouse_wheel(HWND hwnd, int x, int /*y*/, int delta) {
         } else {
             vendor_scroll_ = std::max(0, vendor_scroll_ + step * 3);
         }
+    } else if (active_tab_ == 9) {
+        if (x < kNavRailWidth + 340 + kPad) {
+            mount_scroll_ = std::max(0, mount_scroll_ + step * 2);
+        } else {
+            mount_detail_scroll_ = std::clamp(mount_detail_scroll_ + step * 36, 0, std::max(0, last_max_mount_detail_scroll_));
+        }
     }
     InvalidateRect(hwnd, nullptr, FALSE);
 }
@@ -1383,6 +1392,7 @@ void QuestOverlay::apply_scrollbar_y(HWND hwnd, int scroll_id, int logical_y) {
             case 7: puzzle_scroll_ = val; break;
             case 8: vendor_dir_scroll_ = val; break;
             case 9: vendor_scroll_ = val; break;
+            case 10: mount_scroll_ = val; break;
             default: break;
         }
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1431,7 +1441,8 @@ void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
             (active_tab_ == 4) ? nearby_search_utf8_ :
             (active_tab_ == 5) ? dash_search_utf8_ :
             (active_tab_ == 6) ? puzzle_search_utf8_ :
-            (active_tab_ == 7) ? vendor_search_utf8_ : quest_search_utf8_;
+            (active_tab_ == 7) ? vendor_search_utf8_ :
+            (active_tab_ == 9) ? mount_search_utf8_ : quest_search_utf8_;
         if (vk == VK_BACK && !target_str.empty()) {
             // Trim trailing UTF-8 codepoint.
             while (!target_str.empty() && (static_cast<unsigned char>(target_str.back()) & 0xC0) == 0x80) {
@@ -1456,6 +1467,8 @@ void QuestOverlay::handle_keydown(HWND hwnd, WPARAM wp, LPARAM lp) {
                 puzzle_scroll_ = 0;
             } else if (active_tab_ == 7) {
                 vendor_scroll_ = 0;
+            } else if (active_tab_ == 9) {
+                mount_scroll_ = 0;
             } else {
                 list_scroll_ = 0;
             }
@@ -1483,7 +1496,8 @@ void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
         (active_tab_ == 4) ? nearby_search_utf8_ :
         (active_tab_ == 5) ? dash_search_utf8_ :
         (active_tab_ == 6) ? puzzle_search_utf8_ :
-        (active_tab_ == 7) ? vendor_search_utf8_ : quest_search_utf8_;
+        (active_tab_ == 7) ? vendor_search_utf8_ :
+        (active_tab_ == 9) ? mount_search_utf8_ : quest_search_utf8_;
     if (target_str.size() >= 96) {
         return;
     }
@@ -1508,6 +1522,8 @@ void QuestOverlay::handle_char(HWND hwnd, wchar_t ch) {
             puzzle_scroll_ = 0;
         } else if (active_tab_ == 7) {
             vendor_scroll_ = 0;
+        } else if (active_tab_ == 9) {
+            mount_scroll_ = 0;
         } else {
             list_scroll_ = 0;
         }
@@ -1562,7 +1578,7 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
             }
             case kHitTab:
                 active_tab_ = it->arg1;
-                if (active_tab_ >= 1 && active_tab_ <= 7) {
+                if ((active_tab_ >= 1 && active_tab_ <= 7) || active_tab_ == 9) {
                     refresh_requested_.store(true, std::memory_order_release);
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -1602,6 +1618,9 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 } else if (active_tab_ == 7) {
                     vendor_search_utf8_.clear();
                     vendor_scroll_ = 0;
+                } else if (active_tab_ == 9) {
+                    mount_search_utf8_.clear();
+                    mount_scroll_ = 0;
                 } else {
                     quest_search_utf8_.clear();
                     list_scroll_ = 0;
@@ -2191,6 +2210,47 @@ void QuestOverlay::handle_click(HWND hwnd, int x, int y) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             }
+            case kHitMountCategory:
+                mount_cat_filter_ = static_cast<MountGuideCategory>(it->arg1);
+                mount_scroll_ = 0;
+                mount_detail_scroll_ = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitSelectMount:
+                selected_mount_id_ = it->key1;
+                mount_detail_scroll_ = 0;
+                if (world_map_open_ && cfg_copy.world_map_center_on_pin) {
+                    for (const auto& m : cached_mount_items_) {
+                        if (m.id == it->key1 && m.has_coord) {
+                            queue_world_map_center_from_ui(m.x, m.y, m.z);
+                            break;
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            case kHitPinMount: {
+                for (const auto& m : cached_mount_items_) {
+                    if (m.id == it->key1 && m.has_coord) {
+                        PinCommand cmd{};
+                        cmd.type = PinCommand::Type::SetPin;
+                        cmd.x = m.x;
+                        cmd.y = m.y;
+                        cmd.z = m.z;
+                        cmd.icon_type = cfg_copy.pin_icon_type;
+                        cmd.color_index = cfg_copy.pin_color_index;
+                        cmd.is_trace_pin = cfg_copy.pin_use_trace_waypoint;
+                        cmd.replace_previous = cfg_copy.replace_previous_mod_pin;
+                        cmd.label = m.name;
+                        cmd.detail = !m.steps.empty() ? m.steps[0] : m.summary;
+                        queue_pin_command_from_ui(cmd);
+                        if (cfg_copy.audio_feedback) nax::play_ui_sound_async(nax::UiSoundKind::ToggleOn);
+                        break;
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
             default:
                 break;
         }
@@ -2285,7 +2345,7 @@ void QuestOverlay::paint(HWND hwnd) {
         ? static_cast<uint32_t>(snap_copy.teleporters.size() - snap_copy.teleporter_unlocked_count)
         : 0u;
 
-    const std::wstring nav_labels[9] = {
+    const std::wstring nav_labels[10] = {
         tr(L"Quests", L"Quests", L"任务"),
         tr(L"Memories", L"Erinner.", L"记忆"),
         tr(L"Bounties", L"Kopfgeld", L"悬赏"),
@@ -2295,8 +2355,9 @@ void QuestOverlay::paint(HWND hwnd) {
         tr(L"Puzzles & Abyss", L"Raetsel & Abyss", L"谜题与深渊"),
         tr(L"Vendors", L"Haendler", L"商人"),
         tr(L"Settings", L"Optionen", L"设置"),
+        tr(L"Mounts", L"Reittiere", L"坐骑指南"),
     };
-    const std::wstring page_titles[9] = {
+    const std::wstring page_titles[10] = {
         tr(L"Quests & Objectives", L"Quests & Ziele", L"任务与目标"),
         tr(L"Visione Memory Fragments", L"Visione-Erinnerungsfragmente", L"视觉记忆碎片"),
         tr(L"Regional Bounties", L"Regionale Kopfgelder", L"地区悬赏"),
@@ -2306,8 +2367,9 @@ void QuestOverlay::paint(HWND hwnd) {
         tr(L"Puzzles & Abyss Guide", L"Raetsel- & Abyss-Guide", L"谜题与深渊指南"),
         tr(L"Nearby Vendors & Items", L"Haendler & Sortiment", L"附近商人与商品"),
         tr(L"Settings & Hotkeys", L"Einstellungen & Tasten", L"设置与快捷键"),
+        tr(L"Mounts & ELI5 Unlock Guide", L"Reittiere & Freischalt-Guide", L"坐骑解锁保姆级指南"),
     };
-    const std::wstring nav_badges[9] = {
+    const std::wstring nav_badges[10] = {
         L"",
         snap_copy.memory_fragments_ready ? std::to_wstring(mem_remaining) : L"",
         snap_copy.bounties_ready ? std::to_wstring(bty_remaining) : L"",
@@ -2317,19 +2379,22 @@ void QuestOverlay::paint(HWND hwnd) {
         L"",
         L"",
         L"",
+        L"14",
     };
 
-    const int nav_top = kHeaderHeight + 12;
-    const int nav_item_h = 36;
-    const int nav_gap = 4;
-    float target_ind_y = static_cast<float>(nav_top + 8);
-    for (int i = 0; i < 9; ++i) {
-        const int y0 = nav_top + i * (nav_item_h + nav_gap);
+    const int nav_order[10] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8};
+    const int nav_top = kHeaderHeight + 10;
+    const int nav_item_h = 34;
+    const int nav_gap = 3;
+    float target_ind_y = static_cast<float>(nav_top + 7);
+    for (int pos = 0; pos < 10; ++pos) {
+        const int i = nav_order[pos];
+        const int y0 = nav_top + pos * (nav_item_h + nav_gap);
         RECT nrc{10, y0, kNavRailWidth - 10, y0 + nav_item_h};
         const bool sel = (active_tab_ == i);
         const bool hov = is_hovered(nrc);
         if (sel) {
-            target_ind_y = static_cast<float>(y0) + 8.0f;
+            target_ind_y = static_cast<float>(y0) + 7.0f;
             draw_round_box(hdc, nrc, RGB(36, 48, 68), RGB(92, 162, 232), 6, hov);
         } else if (hov) {
             draw_round_box(hdc, nrc, RGB(34, 39, 52), RGB(52, 58, 74), 6, true);
@@ -2346,7 +2411,7 @@ void QuestOverlay::paint(HWND hwnd) {
             nav_labels[i], tcol);
 
         if (!nav_badges[i].empty()) {
-            RECT brc{nrc.right - 36, y0 + 9, nrc.right - 6, y0 + nav_item_h - 9};
+            RECT brc{nrc.right - 36, y0 + 8, nrc.right - 6, y0 + nav_item_h - 8};
             const bool is_on = (i == 5 && snap_copy.cleanup_route.active);
             draw_round_box(hdc, brc, is_on ? kColToggleOnBg : RGB(24, 28, 38),
                            is_on ? kColToggleOnBd : RGB(52, 58, 74), 8);
@@ -2408,7 +2473,7 @@ void QuestOverlay::paint(HWND hwnd) {
     // =========================================================================
     // 2. Top Page Header Bar (x = kNavRailWidth .. kFullWinWidth, y = 0 .. kHeaderHeight)
     // =========================================================================
-    const int page_idx = std::clamp(active_tab_, 0, 8);
+    const int page_idx = std::clamp(active_tab_, 0, 9);
     draw_text_line(hdc, font_title_, RECT{kNavRailWidth + kPad, 6, kFullWinWidth - 380, kHeaderHeight},
         page_titles[page_idx], kColText);
     renderer_.draw_line(static_cast<float>(kNavRailWidth + kPad), static_cast<float>(kHeaderHeight),
@@ -4140,8 +4205,206 @@ void QuestOverlay::paint(HWND hwnd) {
                 }
             }
         }
+    } else if (active_tab_ == 9) {
+        // Tab 9: Mounts & ELI5 Unlock Guide
+        cached_mount_items_ = build_mount_unlock_guide(
+            snap_copy, mount_cat_filter_, mount_search_utf8_, cfg_copy.language);
+
+        // Top filter row: category pills + search box
+        struct MountCatBtn { MountGuideCategory cat; const wchar_t* en; const wchar_t* de; const wchar_t* zh; int w; };
+        const MountCatBtn mcats[5] = {
+            {MountGuideCategory::All, L"All (14)", L"Alle (14)", L"全部 (14)", 72},
+            {MountGuideCategory::FlyingAndMech, L"Flying & Mech", L"Flug & Mech", L"飞行与机甲", 108},
+            {MountGuideCategory::LegendaryHorses, L"Leg. Horses", L"Leg. Pferde", L"传奇马匹", 98},
+            {MountGuideCategory::LegendaryBeasts, L"Leg. Beasts", L"Leg. Bestien", L"传奇巨兽", 98},
+            {MountGuideCategory::SpecialAndWild, L"Special & Wild", L"Spezial", L"特殊坐骑", 104},
+        };
+        int mx = kPad;
+        const int my = body_y;
+        for (const auto& mc : mcats) {
+            RECT rc{mx, my, mx + mc.w, my + 24};
+            const bool active = (mount_cat_filter_ == mc.cat);
+            draw_round_box(hdc, rc, active ? kColBtnAccent : kColCard, active ? kColBorderAcc : kColBorder, 5, is_hovered(rc));
+            draw_text_line(hdc, active ? font_bold_ : font_small_, rc, tr(mc.en, mc.de, mc.zh), active ? kColText : kColMuted, DT_CENTER);
+            add_hit(rc, kHitMountCategory, static_cast<int>(mc.cat));
+            mx += mc.w + 6;
+        }
+
+        // Search input box on the right of the category pills
+        const int search_left = mx + 6;
+        const int search_right = kWinWidth - kPad - 32;
+        if (search_right > search_left + 80) {
+            RECT sbox{search_left, my, search_right, my + 24};
+            draw_round_box(hdc, sbox, kColInputBg, search_focused_ ? kColBorderAcc : kColBorder, 5);
+            std::wstring stxt = mount_search_utf8_.empty()
+                ? tr(L"Filter mounts (Wyvern, ATAG, Royler...)", L"Reittier suchen (Wyvern, ATAG, Royler...)", L"搜索坐骑（飞龙、机甲、传奇马...）")
+                : utf8_to_wide(mount_search_utf8_);
+            draw_text_line(hdc, font_small_, RECT{sbox.left + 8, sbox.top, sbox.right - 8, sbox.bottom},
+                stxt, mount_search_utf8_.empty() ? kColDim : kColText);
+            add_hit(sbox, kHitSearchBox);
+
+            RECT sclear{search_right + 4, my, kWinWidth - kPad, my + 24};
+            draw_round_box(hdc, sclear, kColCard, kColBorder, 5, is_hovered(sclear));
+            draw_text_line(hdc, font_small_, sclear, L"X", kColMuted, DT_CENTER);
+            add_hit(sclear, kHitSearchClear);
+        }
+
+        const int content_y = my + 32;
+        const int content_h = body_h - 32;
+        const int left_w = 340;
+        RECT list_panel{kPad, content_y, kPad + left_w, content_y + content_h};
+        RECT detail_panel{list_panel.right + 12, content_y, kWinWidth - kPad, content_y + content_h};
+        draw_round_box(hdc, list_panel, kColPanel, kColBorder, 6);
+        draw_round_box(hdc, detail_panel, kColPanel, kColBorder, 6);
+
+        // Ensure selected_mount_id_ points to a visible item
+        const MountGuideEntry* selected_mount = nullptr;
+        for (const auto& m : cached_mount_items_) {
+            if (m.id == selected_mount_id_) {
+                selected_mount = &m;
+                break;
+            }
+        }
+        if (!selected_mount && !cached_mount_items_.empty()) {
+            selected_mount = &cached_mount_items_[0];
+            selected_mount_id_ = selected_mount->id;
+        }
+
+        // Left pane: scrollable mount list
+        const int row_h = 54;
+        const int row_gap = 6;
+        const int list_pad = 8;
+        const int vis_rows = std::max(1, (content_h - list_pad * 2) / (row_h + row_gap));
+        const int max_mscroll = std::max(0, static_cast<int>(cached_mount_items_.size()) - vis_rows);
+        mount_scroll_ = std::clamp(mount_scroll_, 0, max_mscroll);
+        const int sb_reserve = (max_mscroll > 0) ? 14 : 0;
+
+        if (cached_mount_items_.empty()) {
+            draw_text_line(hdc, font_body_, RECT{list_panel.left + 12, list_panel.top + 16, list_panel.right - 12, list_panel.top + 40},
+                tr(L"No mounts match your filter.", L"Keine Reittiere gefunden.", L"没有符合筛选条件的坐骑。"), kColDim);
+        } else {
+            for (int r = 0; r < vis_rows; ++r) {
+                const size_t idx = static_cast<size_t>(mount_scroll_ + r);
+                if (idx >= cached_mount_items_.size()) break;
+                const auto& m = cached_mount_items_[idx];
+                const int ry = list_panel.top + list_pad + r * (row_h + row_gap);
+                RECT rrc{list_panel.left + list_pad, ry, list_panel.right - list_pad - sb_reserve, ry + row_h};
+                const bool sel = (selected_mount && selected_mount->id == m.id);
+                draw_round_box(hdc, rrc, sel ? kColCardSel : kColCard, sel ? kColBorderAcc : kColBorder, 6, is_hovered(rrc));
+
+                const COLORREF bcol =
+                    (m.category == MountGuideCategory::FlyingAndMech) ? kColBlue :
+                    (m.category == MountGuideCategory::LegendaryHorses) ? kColGold :
+                    (m.category == MountGuideCategory::LegendaryBeasts) ? kColGreen : kColMuted;
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 10, rrc.top + 6, rrc.left + 80, rrc.top + 24},
+                    utf8_to_wide(m.badge), bcol);
+                draw_text_line(hdc, font_bold_, RECT{rrc.left + 82, rrc.top + 6, rrc.right - 10, rrc.top + 24},
+                    utf8_to_wide(m.name), kColText);
+
+                std::wstring sub = utf8_to_wide(region_display_name(m.region, cfg_copy.language));
+                if (m.has_coord && m.distance_m >= 0.0f) {
+                    sub += L"  |  " + utf8_to_wide(format_distance(m.distance_m) + " " + m.compass_dir);
+                } else {
+                    sub += m.is_permanent
+                        ? tr(L"  |  Permanent", L"  |  Dauerhaft", L"  |  永久")
+                        : tr(L"  |  Temporary", L"  |  Temporaer", L"  |  临时");
+                }
+                draw_text_line(hdc, font_small_, RECT{rrc.left + 10, rrc.top + 28, rrc.right - 10, rrc.bottom - 6},
+                    sub, kColMuted);
+                add_hit(rrc, kHitSelectMount, 0, m.id);
+            }
+            if (max_mscroll > 0) {
+                RECT track{list_panel.right - 12, list_panel.top + list_pad, list_panel.right - 4, list_panel.bottom - list_pad};
+                draw_scrollbar(track, mount_scroll_, max_mscroll, vis_rows, 10);
+            }
+        }
+
+        // Right pane: ELI5 step-by-step unlock guide for selected mount
+        if (selected_mount) {
+            const auto& m = *selected_mount;
+            int dy = detail_panel.top + 14;
+            const int dl = detail_panel.left + 16;
+            const int dr = detail_panel.right - 16;
+
+            // Title + Permanent/Temporary pill
+            RECT perm_rc{dr - 116, dy, dr, dy + 24};
+            draw_round_box(hdc, perm_rc, m.is_permanent ? kColToggleOnBg : kColCard,
+                           m.is_permanent ? kColToggleOnBd : kColGold, 6);
+            draw_text_line(hdc, font_bold_, perm_rc,
+                m.is_permanent ? tr(L"PERMANENT", L"DAUERHAFT", L"永久坐骑") : tr(L"TEMPORARY", L"TEMPORAER", L"临时坐骑"),
+                m.is_permanent ? kColGreen : kColGold, DT_CENTER);
+
+            draw_text_line(hdc, font_section_, RECT{dl, dy, dr - 126, dy + 24}, utf8_to_wide(m.name), kColText);
+            dy += 28;
+
+            // Summary
+            const int sum_h = draw_text_wrapped(hdc, font_body_, RECT{dl, dy, dr, dy + 44}, utf8_to_wide(m.summary), kColMuted);
+            dy += std::max(20, sum_h) + 8;
+
+            // Location card
+            RECT loc_card{dl, dy, dr, dy + 48};
+            draw_round_box(hdc, loc_card, kColCard, kColBorder, 6);
+            draw_text_line(hdc, font_bold_, RECT{loc_card.left + 10, loc_card.top + 5, loc_card.right - 10, loc_card.top + 22},
+                tr(L"Where to Start", L"Startort", L"起始地点"), kColGold);
+            std::wstring loc_line = utf8_to_wide(m.location_hint);
+            if (m.has_coord && m.distance_m >= 0.0f) {
+                loc_line += L"  (" + utf8_to_wide(format_distance(m.distance_m) + " " + m.compass_dir +
+                            format_elevation_delta(snap_copy.player_y, m.y)) + L")";
+            }
+            draw_text_line(hdc, font_small_, RECT{loc_card.left + 10, loc_card.top + 24, loc_card.right - 10, loc_card.bottom - 5},
+                loc_line, kColText);
+            dy += 56;
+
+            // Step-by-Step ELI5 Guide header
+            draw_text_line(hdc, font_bold_, RECT{dl, dy, dr, dy + 20},
+                tr(L"Step-by-Step Unlock Guide (ELI5)", L"Schritt-fuer-Schritt-Anleitung", L"保姆级解锁步骤"), kColBlue);
+            dy += 24;
+
+            const int footer_h = 46;
+            const int steps_bottom = detail_panel.bottom - footer_h;
+            int step_y = dy - mount_detail_scroll_;
+            RECT clip_rc{dl - 2 + content_ox, dy, dr + 2 + content_ox, steps_bottom};
+            renderer_.push_clip(clip_rc);
+            for (const auto& step_text : m.steps) {
+                const int text_h = std::max(20, draw_text_wrapped(hdc, font_body_, RECT{dl + 12, -2000, dr - 12, -1880},
+                    utf8_to_wide(step_text), kColText));
+                const int card_h = text_h + 14;
+                if (step_y + card_h >= dy && step_y <= steps_bottom) {
+                    RECT scard{dl, step_y, dr, step_y + card_h};
+                    draw_round_box(hdc, scard, kColCard, kColBorder, 6);
+                    draw_text_wrapped(hdc, font_body_, RECT{scard.left + 10, scard.top + 7, scard.right - 10, scard.bottom - 5},
+                        utf8_to_wide(step_text), kColText);
+                }
+                step_y += card_h + 6;
+            }
+            renderer_.pop_clip();
+            const int total_steps_h = (step_y + mount_detail_scroll_) - dy;
+            last_max_mount_detail_scroll_ = std::max(0, total_steps_h - std::max(1, steps_bottom - dy));
+            mount_detail_scroll_ = std::clamp(mount_detail_scroll_, 0, last_max_mount_detail_scroll_);
+
+            // Bottom action bar: Pin Location button if landmark coordinate matched
+            RECT pin_rc{dl, detail_panel.bottom - 38, dl + 240, detail_panel.bottom - 10};
+            if (m.has_coord) {
+                draw_round_box(hdc, pin_rc, kColBtnAccent, kColBorderAcc, 6, is_hovered(pin_rc));
+                draw_text_line(hdc, font_bold_, pin_rc,
+                    tr(L"Pin Starting Location on Map", L"Startort auf Karte markieren", L"在地图上标记起始地点"),
+                    kColText, DT_CENTER);
+                add_hit(pin_rc, kHitPinMount, 0, m.id);
+                if (!m.matched_landmark.empty()) {
+                    draw_text_line(hdc, font_small_, RECT{pin_rc.right + 12, pin_rc.top, dr, pin_rc.bottom},
+                        tr(L"Nearest landmark: ", L"Naechster Ort: ", L"最近地标：") + utf8_to_wide(m.matched_landmark),
+                        kColMuted);
+                }
+            } else {
+                draw_text_line(hdc, font_small_, RECT{dl, detail_panel.bottom - 34, dr, detail_panel.bottom - 10},
+                    tr(L"Follow the region and story steps above to reach this mount.",
+                       L"Folge den Schritten und Regionshinweisen oben fuer dieses Reittier.",
+                       L"按上方步骤与地区指引前往即可解锁此坐骑。"),
+                    kColDim);
+            }
+        }
     } else {
-        // Tab 7: Settings & Hotkeys
+        // Tab 8: Settings & Hotkeys
         RECT left_card{kPad, body_y, kPad + 440, body_y + body_h};
         RECT right_card{left_card.right + 12, body_y, kWinWidth - kPad, body_y + body_h};
         draw_round_box(hdc, left_card, kColPanel, kColBorder, 6);

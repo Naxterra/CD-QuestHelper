@@ -2024,6 +2024,35 @@ int main(int argc, char** argv) {
         CHECK(bat_zh.find("能源 / 电池") != std::string::npos);
         CHECK(bat_zh.find("电池插槽") != std::string::npos);
     });
+    run_test("mount_unlock_guide_filters_categories_searches_and_matches_landmarks", []() {
+        using namespace nax::qh;
+        QuestWorldSnapshot snap{};
+        snap.player_x = 0.0f; snap.player_y = 100.0f; snap.player_z = 0.0f;
+
+        CompletionPoiEntry poi{};
+        poi.unique_id = 9001;
+        poi.title = "Wyvern's Cradle";
+        poi.has_coord = true;
+        poi.x = 0.0f; poi.y = 150.0f; poi.z = 500.0f;
+        snap.completion_pois = {poi};
+
+        const auto all_en = build_mount_unlock_guide(snap, MountGuideCategory::All, "", UiLanguage::English);
+        CHECK(all_en.size() == 14u);
+        CHECK(all_en[0].name.find("Wyvern") != std::string::npos);
+        CHECK(all_en[0].steps.size() == 5u);
+        CHECK(all_en[0].steps[2].find("Focused Force Palm") != std::string::npos);
+        CHECK(all_en[0].has_coord);
+        CHECK(all_en[0].matched_landmark == "Wyvern's Cradle");
+
+        const auto horses = build_mount_unlock_guide(snap, MountGuideCategory::LegendaryHorses, "", UiLanguage::German);
+        CHECK(horses.size() == 3u);
+        CHECK(horses[0].name.find("Royler") != std::string::npos);
+
+        const auto search_atag = build_mount_unlock_guide(snap, MountGuideCategory::All, "Zargan", UiLanguage::Chinese);
+        CHECK(search_atag.size() == 1u);
+        CHECK(search_atag[0].name.find("A.T.A.G.") != std::string::npos);
+        CHECK(search_atag[0].steps.size() == 4u);
+    });
 
     std::cout << "\nNax-QuestHelper unit tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

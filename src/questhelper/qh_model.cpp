@@ -3526,6 +3526,586 @@ bool select_nearest_cleanup_target(
     return found;
 }
 
+namespace {
+
+struct MountGuideSpec {
+    uint32_t id;
+    MountGuideCategory category;
+    WorldRegion region;
+    bool is_permanent;
+    const char* badge_en;
+    const char* badge_de;
+    const char* badge_zh;
+    const char* name_en;
+    const char* name_de;
+    const char* name_zh;
+    const char* summary_en;
+    const char* summary_de;
+    const char* summary_zh;
+    const char* loc_en;
+    const char* loc_de;
+    const char* loc_zh;
+    const char* landmark_keys[3];
+    const char* steps_en[5];
+    const char* steps_de[5];
+    const char* steps_zh[5];
+};
+
+constexpr MountGuideSpec kMountGuideSpecs[] = {
+    {
+        1u, MountGuideCategory::FlyingAndMech, WorldRegion::Delesyia, true,
+        "[FLYING]", "[FLUG]", "[飞行]",
+        "Wyvern (Early Flying Mount)", "Wyvern (Fruehes Flug-Reittier)", "双足飞龙（早期飞行坐骑）",
+        "Permanent flying mount unlocked by hatching a hidden Wyvern Egg and feeding the baby pet for 3 in-game days (Patch 1.10+).",
+        "Dauerhaftes Flug-Reittier: Verstecktes Wyvern-Ei ausbrueten und das Baby 3 Spieltage lang fuettern (Patch 1.10+).",
+        "永久飞行坐骑：找到隐藏的双足飞龙蛋孵化，并连续3个游戏日喂食幼龙即可解锁（1.10+补丁）。",
+        "Wyvern's Cradle (SW Delesyia, near Fort Windridge)",
+        "Wyvern's Cradle (SW-Delesyia, nahe Fort Windridge)",
+        "飞龙摇篮（德勒西亚西南部，温德里奇堡附近）",
+        {"Wyvern's Cradle", "Wyvern", "Fort Windridge"},
+        {
+            "1. Go to Wyvern's Cradle in southwest Delesyia (near Fort Windridge).",
+            "2. Enter the center crater and climb the stairs into the pillared cave.",
+            "3. Hug the left wall until you see a bismuth mineral blockage with a golden Abyss orb, then break it with Focused Force Palm (screen flashes yellow).",
+            "4. Pick up the Wyvern Egg on the right side of the hidden room and hatch it into your Baby Wyvern pet.",
+            "5. Summon the Baby Wyvern in the open world and drop Meat near it once per in-game day until Growth Level 3 (~3 days), then interact with 'Grow' to unlock the rideable Wyvern."
+        },
+        {
+            "1. Reise zu Wyvern's Cradle im Suedwesten von Delesyia (nahe Fort Windridge).",
+            "2. Geh in den Krater in der Mitte und steig die Treppen in die Saeulenhoehle hinauf.",
+            "3. Folge der linken Wand bis zu einer Bismut-Blockade mit goldener Abyss-Kugel und zerstoere sie mit Fokussierter Machthand (Bildschirm blinkt gelb).",
+            "4. Heb rechts im geheimen Raum das Wyvern-Ei auf und bruete es als Baby-Wyvern-Begleiter aus.",
+            "5. Beschwoere den Baby-Wyvern und lege einmal pro Spieltag Fleisch ab, bis Wachstumsstufe 3 (~3 Tage) erreicht ist. Waehle dann 'Wachsen' fuer das Flug-Reittier."
+        },
+        {
+            "1. 前往德勒西亚西南部的飞龙摇篮（温德里奇堡附近）。",
+            "2. 进入中央陨石坑，走上楼梯进入有石柱的洞穴。",
+            "3. 紧贴左侧墙壁走，看到带金色深渊球的铋矿石障碍后，使用聚力掌击碎（屏幕会闪黄光）。",
+            "4. 在隐藏房间右侧拾取双足飞龙蛋并孵化，获得幼年双足飞龙宠物。",
+            "5. 在野外召唤幼龙并在其附近丢下肉类（每个游戏日仅计1次成长），升至成长3级（约3天）后交互选择“成长”，即可永久解锁可骑乘的双足飞龙。"
+        }
+    },
+    {
+        2u, MountGuideCategory::FlyingAndMech, WorldRegion::Abyss, true,
+        "[FLYING]", "[FLUG]", "[飞行]",
+        "Blackstar Dragon (Endgame Flying Mount)", "Blackstar-Drache (Endgame-Flugtier)", "黑星巨龙（终局飞行坐骑）",
+        "Permanent endgame dragon mount unlocked automatically through the Chapter 11 Main Story in the Abyss.",
+        "Dauerhafter Endgame-Drache, automatisch ueber Kapitel 11 der Hauptstory im Abyss freigeschaltet.",
+        "永久终局巨龙坐骑，随主线第11章深渊剧情自动解锁。",
+        "Nest of Valor (Main Story Chapter 11)",
+        "Nest of Valor (Hauptstory Kapitel 11)",
+        "勇者之巢（主线第11章）",
+        {"Nest of Valor", "Abyss", ""},
+        {
+            "1. Progress the Main Story past Chapter 9 (where you ride a dragon temporarily at Nest of Valor).",
+            "2. Reach Chapter 11 and enter the endgame Abyss quest sequence.",
+            "3. Complete the 'Foreboding Shadow' quest chain and defeat its main boss encounter.",
+            "4. Return to the Nest of Valor to permanently register the Blackstar Dragon; summon it anytime with your mount menu (H / D-Pad Up).",
+            nullptr
+        },
+        {
+            "1. Spiele die Hauptstory ueber Kapitel 9 hinaus (dort reitest du den Drachen nur kurzzeitig im Nest of Valor).",
+            "2. Erreiche Kapitel 11 und starte die Endgame-Questreihe im Abyss.",
+            "3. Schliesse die Questreihe 'Foreboding Shadow' inklusive Bosskampf ab.",
+            "4. Kehre zum Nest of Valor zurueck, um den Blackstar-Drachen dauerhaft freizuschalten (Rufen ueber H / Steuerkreuz oben).",
+            nullptr
+        },
+        {
+            "1. 推进主线剧情超过第9章（第9章在勇者之巢仅为剧情临时骑乘）。",
+            "2. 到达第11章并进入深渊终局主线任务。",
+            "3. 完成“不祥之影（Foreboding Shadow）”任务线并击败对应主线Boss。",
+            "4. 返回勇者之巢即可永久解锁黑星巨龙；随时通过坐骑菜单（H键/十字键上）召唤。",
+            nullptr
+        }
+    },
+    {
+        3u, MountGuideCategory::FlyingAndMech, WorldRegion::Delesyia, true,
+        "[MECH]", "[MECH]", "[机甲]",
+        "A.T.A.G. (Armored Combat Mech)", "A.T.A.G. (Gepanzerter Kampf-Mech)", "A.T.A.G.（重装战斗机甲）",
+        "Permanent combat exosuit with cannons, thrusters, and flamethrower, crafted in Chapter 11.",
+        "Dauerhafter Kampf-Mech mit Kanonen, Schubduesen und Flammenwerfer, herstellbar ab Kapitel 11.",
+        "永久战斗机甲坐骑，配备火炮、推进器与火焰喷射器，第11章可制造。",
+        "Zargan Tankworks (Gorthak) & Mysterious Iron Pot Workshop",
+        "Zargan Tankworks (Gorthak) & Mysterious Iron Pot Workshop",
+        "扎尔干坦克工坊（戈尔塔克）与神秘铁锅工坊",
+        {"Zargan Tankworks", "Gorthak", "Sanctum of Benediction"},
+        {
+            "1. Progress the Main Story through Chapter 10 ('Counterattack' / 'Secret Weapon') where you pilot A.T.A.G. temporarily.",
+            "2. In Chapter 11, accept the 'New Designs' quest from artisan Marek at Zargan Tankworks (Gorthak) to earn the Small Kuku A.T.A.G. and full A.T.A.G. blueprints.",
+            "3. Gather materials: Small Kuku A.T.A.G., 300x Small Batteries, 300x Cogwheels, 2x Power Core (Verse of Sowing), 1x Core of Benediction (Sanctum of Benediction), and 1x Abyss Cell.",
+            "4. Craft the A.T.A.G. at Hernand's Mysterious Iron Pot Workshop (or Delesyia Workshop) to unlock it as a permanent summonable mount.",
+            nullptr
+        },
+        {
+            "1. Spiele Kapitel 10 ('Counterattack' / 'Secret Weapon'), in dem du den A.T.A.G. erstmals steuerst.",
+            "2. Nimm in Kapitel 11 bei Marek in den Zargan Tankworks (Gorthak) die Quest 'New Designs' an fuer den Bauplan von Small Kuku A.T.A.G. und dem vollen A.T.A.G.",
+            "3. Sammle: Small Kuku A.T.A.G., 300x Kleine Batterien, 300x Zahnraeder, 2x Power Core (Verse of Sowing), 1x Core of Benediction (Sanctum of Benediction) und 1x Abyss Cell.",
+            "4. Stelle den A.T.A.G. in Hernands Mysterious Iron Pot Workshop (oder Delesyia Workshop) als dauerhaftes Reittier her.",
+            nullptr
+        },
+        {
+            "1. 推进主线至第10章（反击/秘密武器），体验临时驾驶机甲剧情。",
+            "2. 第11章前往戈尔塔克的扎尔干坦克工坊找工匠马雷克接取“新设计（New Designs）”任务，依次获得小型库库机甲与完整A.T.A.G.蓝图。",
+            "3. 收集材料：小型库库机甲、小型电池x300、齿轮x300、能量核心-播种诗节x2、祝福核心x1（祝福圣所）、深渊电池x1。",
+            "4. 前往赫尔南德神秘铁锅工坊（或德勒西亚工坊）打造，即可永久解锁召唤。",
+            nullptr
+        }
+    },
+    {
+        4u, MountGuideCategory::FlyingAndMech, WorldRegion::Delesyia, false,
+        "[MECH]", "[MECH]", "[机械]",
+        "Marni's Mechahorse (Infinite Stamina)", "Marnis Mechahorse (Unendlich Ausdauer)", "马尼的机械马（无限耐力）",
+        "Fast infinite-stamina mechanical horse you can steal outside Delesyia (temporary open-world mount; cannot be stabled).",
+        "Schnelles mechanisches Pferd mit unendlicher Ausdauer vor Delesyia (temporaer stehlbar, nicht dauerhaft im Stall speicherbar).",
+        "高速无限耐力的机械马，可在德勒西亚城外偷取（野外临时坐骑，无法永久登记马厩）。",
+        "Stables just south of City of Delesyia South Gate (Eastern Hills)",
+        "Stall direkt suedlich des Suedtors von Delesyia (Eastern Hills)",
+        "德勒西亚城南门正南方的马厩（东部丘陵）",
+        {"Delesyia", "Eastern Hills", ""},
+        {
+            "1. Travel to the City of Delesyia and exit through the main South Gate.",
+            "2. Follow the road straight south to the stables right outside the city walls.",
+            "3. Equip any Mask in your inventory first (required to steal), interact to steal the Mechahorse, and ride away to shake off guards.",
+            nullptr, nullptr
+        },
+        {
+            "1. Reise nach Delesyia und verlasse die Stadt durch das grosse Suedtor.",
+            "2. Folge der Strasse direkt nach Sueden zum Stall ausserhalb der Stadtmauer.",
+            "3. Rueste zuerst eine beliebige Maske aus (Pflicht zum Stehlen), stiehl das Mechahorse und reite den Wachen davon.",
+            nullptr, nullptr
+        },
+        {
+            "1. 前往德勒西亚城并从主南门出城。",
+            "2. 沿大路笔直向南走，到达城墙外的马厩。",
+            "3. 先在背包中装备任意面具（偷窃必需），靠近机械马交互偷走并快速摆脱守卫。",
+            nullptr, nullptr
+        }
+    },
+    {
+        5u, MountGuideCategory::LegendaryHorses, WorldRegion::Pailune, true,
+        "[HORSE]", "[PFERD]", "[传奇马]",
+        "Royler (Legendary White Horse - Speed)", "Royler (Legendaeres weisses Pferd - Tempo)", "罗伊勒（传奇白马·极速）",
+        "Fastest permanent legendary horse in the game; tamed wild in snowy Pailune.",
+        "Schnellstes dauerhaftes legendaeres Pferd; wird wild im verschneiten Pailune gezaehmt.",
+        "游戏内速度最快的永久传奇马，需在帕伊鲁内雪山野外驯服。",
+        "Silverwolf Mountains, Pailune (camp south of the 'P' on the map)",
+        "Silverwolf Mountains, Pailune (Lager suedlich vom 'P' auf der Karte)",
+        "帕伊鲁内·银狼山脉（地图上Pailune字母P南侧营地附近）",
+        {"Silverwolf", "Pailune", ""},
+        {
+            "1. Prepare Level 6 Stamina (recommended) and light Ice Resistance gear; Royler is the hardest horse to tame.",
+            "2. Head to the Silverwolf Mountains in Pailune and search near the camp just south of the letter 'P' on the world map.",
+            "3. Crouch and approach Royler slowly, start the taming minigame (mouse/keyboard makes camera tracking easier on PC), and keep balance until tamed.",
+            "4. Ride Royler directly to any Stable to register it permanently.",
+            nullptr
+        },
+        {
+            "1. Bringe Ausdauer Stufe 6 (empfohlen) und leichte Eisresistenz mit; Royler ist am schwersten zu zaehmen.",
+            "2. Reise in die Silverwolf Mountains in Pailune und suche beim Lager suedlich vom 'P' auf der Weltkarte.",
+            "3. Schleiche dich langsam an, starte das Zaehm-Minispiel (Maus/Tastatur hilft beim Nachfuehren) und halte die Balance.",
+            "4. Reite Royler direkt zu einem Stall, um es dauerhaft zu registrieren.",
+            nullptr
+        },
+        {
+            "1. 建议准备6级耐力与轻度抗寒装备（罗伊勒是最难驯服的传奇马）。",
+            "2. 前往帕伊鲁内的银狼山脉，在大地图字母P南侧营地附近寻找雪白野马。",
+            "3. 蹲下缓慢靠近并开始驯服小游戏（PC端使用键鼠更容易跟准镜头），保持平衡直至驯服。",
+            "4. 骑乘罗伊勒前往任意马厩登记，即可永久拥有。",
+            nullptr
+        }
+    },
+    {
+        6u, MountGuideCategory::LegendaryHorses, WorldRegion::Hernand, true,
+        "[HORSE]", "[PFERD]", "[传奇马]",
+        "Rokade (Legendary Black Horse - Balanced)", "Rokade (Legendaeres schwarzes Pferd)", "罗卡德（传奇黑马·均衡）",
+        "Permanent balanced legendary horse with high survivability; the easiest of the three legendary horses to catch.",
+        "Ausgewogenes legendaeres Pferd mit hoher Ausdauer; am leichtesten von den drei legendaeren Pferden zu fangen.",
+        "均衡生存型永久传奇黑马，是三匹传奇马中最容易捕捉的一匹。",
+        "Steel Mountains lake south of Grace Estate (Hernand)",
+        "See in den Steel Mountains suedlich von Grace Estate (Hernand)",
+        "赫尔南德·钢铁山脉（格蕾丝庄园南侧湖泊附近）",
+        {"Grace Estate", "Steel Mountains", "Hernand"},
+        {
+            "1. Bring Level 6 Stamina so you do not run out during the taming minigame.",
+            "2. Travel to the Steel Mountains in Hernand and search around the lake south of Grace Estate.",
+            "3. Approach Rokade quietly, win the taming minigame, and ride it to any Stable to register it permanently.",
+            nullptr, nullptr
+        },
+        {
+            "1. Bringe Ausdauer Stufe 6 mit, damit sie beim Zaehmen nicht ausgeht.",
+            "2. Reise in die Steel Mountains in Hernand und suche am See suedlich von Grace Estate.",
+            "3. Naehere dich leise, schliesse das Zaehm-Minispiel ab und registriere Rokade an einem Stall.",
+            nullptr, nullptr
+        },
+        {
+            "1. 建议准备6级耐力，避免驯服中途体力耗尽。",
+            "2. 前往赫尔南德钢铁山脉，在格蕾丝庄园南侧湖泊周围寻找漆黑野马。",
+            "3. 悄悄靠近完成驯服小游戏，骑回任意马厩登记即可永久保存。",
+            nullptr, nullptr
+        }
+    },
+    {
+        7u, MountGuideCategory::LegendaryHorses, WorldRegion::Demeniss, true,
+        "[HORSE]", "[PFERD]", "[传奇马]",
+        "Camora (Legendary Red Horse - Combat)", "Camora (Legendaeres rotes Pferd - Kampf)", "卡莫拉（传奇红马·战斗）",
+        "Permanent combat-focused legendary red horse with high attack and defense.",
+        "Kampfstarkes legendaeres rotes Pferd mit hohem Angriff und hoher Verteidigung.",
+        "高攻高防的战斗型永久传奇红马。",
+        "Red River Oasis, west of Tashkalp (southern desert / Demeniss)",
+        "Red-River-Oase westlich von Tashkalp (suedliche Wueste / Demeniss)",
+        "红河绿洲（塔什卡尔普以西，南部沙漠区域）",
+        {"Red River", "Tashkalp", ""},
+        {
+            "1. Equip Fire/Heat Resistance gear and bring Level 6 Stamina.",
+            "2. Travel west of Tashkalp into the Red River oasis area in the southern desert.",
+            "3. Spot the red horse Camora, complete the taming minigame, and register it at a Stable.",
+            nullptr, nullptr
+        },
+        {
+            "1. Rueste Feuer-/Hitzeresistenz aus und bringe Ausdauer Stufe 6 mit.",
+            "2. Reise westlich von Tashkalp in die Red-River-Oase in der suedlichen Wueste.",
+            "3. Zaehme das rote Pferd Camora und registriere es dauerhaft an einem Stall.",
+            nullptr, nullptr
+        },
+        {
+            "1. 装备抗热/防火装并准备6级耐力。",
+            "2. 前往塔什卡尔普以西的红河绿洲区域搜寻红色传奇马。",
+            "3. 完成驯服小游戏后骑往任意马厩永久登记。",
+            nullptr, nullptr
+        }
+    },
+    {
+        8u, MountGuideCategory::LegendaryBeasts, WorldRegion::Pailune, true,
+        "[BEAST]", "[BESTIE]", "[传奇兽]",
+        "White Bear (Legendary Tank Beast)", "Weisser Baer (Legendaerer Tank)", "白熊（传奇重装巨兽）",
+        "Permanent heavy mountain tank mount unlocked by defeating the White Bear and crafting its Sigil of Solidarity at a Witch.",
+        "Dauerhafter schwerer Kampfbaer: Besiege den Weissen Baeren und schmiede sein Siegel bei einer Hexe.",
+        "永久重装坦克坐骑，击败白熊剥取材料后在女巫处制作团结印记解锁。",
+        "West of Five-Finger Mountain Valley Ancient Ruins (NW map edge)",
+        "Westlich der Five-Finger Mountain Valley Ancient Ruins (NW-Kartenrand)",
+        "五指山谷古代遗迹以西（地图西北边缘巨型骸骨附近）",
+        {"Five-Finger", "Sanctum of Solace", ""},
+        {
+            "1. Equip Level 5 Ice Resistance (such as Frostcursed Armor) because the area is freezing.",
+            "2. Travel to the far northwest edge of the map, just west of the Five-Finger Mountain Valley Ancient Ruins near the giant skeleton and Abyss Nexus.",
+            "3. Defeat the White Bear and skin it to loot the Claws of the White Bear / White Bear Helm.",
+            "4. Bring the drop to any Witch (except Sylvia) -> Abyss Gear -> craft the Sigil of Solidarity, then use it from your inventory to unlock the mount permanently.",
+            nullptr
+        },
+        {
+            "1. Rueste Eisresistenz Stufe 5 aus (z. B. Frostcursed-Ruestung), da das Gebiet extrem kalt ist.",
+            "2. Reise an den aeussersten Nordwestrand der Karte, westlich der Five-Finger Mountain Valley Ancient Ruins beim Riesenskelett.",
+            "3. Besiege den Weissen Baeren und haeute ihn fuer die Klauen / den Helm des Weissen Baeren.",
+            "4. Bringe die Beute zu einer Hexe (ausser Sylvia) -> Abyss-Ausruestung -> Sigil of Solidarity herstellen und im Inventar benutzen.",
+            nullptr
+        },
+        {
+            "1. 务必穿戴5级抗寒装备（如霜咒护甲），该区域极寒。",
+            "2. 前往地图最西北边缘，五指山谷古代遗迹以西的巨型骸骨与深渊节点附近。",
+            "3. 击败白熊并剥皮获取白熊利爪/头盔材料。",
+            "4. 前往任意女巫处（西尔维娅除外）打造“团结印记（Sigil of Solidarity）”，在背包中使用即可永久解锁。",
+            nullptr
+        }
+    },
+    {
+        9u, MountGuideCategory::LegendaryBeasts, WorldRegion::Hernand, true,
+        "[BEAST]", "[BESTIE]", "[传奇兽]",
+        "Silver Fang (Legendary White Wolf)", "Silberzahn (Legendaerer weisser Wolf)", "银牙（传奇白狼）",
+        "Permanent fast combat wolf mount unlocked via the House Celeste questline in Hernand and Witch sigil crafting.",
+        "Schneller Kampfwolf, freigeschaltet ueber die House-Celeste-Questreihe in Hernand und das Hexen-Siegel.",
+        "高速战斗白狼永久坐骑，需完成赫尔南德塞莱斯特家族任务线并制作印记。",
+        "Howling Hollow (Hernand region)",
+        "Howling Hollow (Region Hernand)",
+        "嚎叫谷（赫尔南德地区）",
+        {"Howling Hollow", "Sage's Peak", "Hernand"},
+        {
+            "1. Clear the Hernand faction chains: House Roberts, House Alfonso, House Serkis, Parish of Solumen, and Vellua Fishermen's Guild.",
+            "2. Under House Celeste, accept and finish 'Silence from Afar' (follow the golden lantern trail north of Sage's Peak and defeat Black Fang).",
+            "3. Complete the follow-up quest 'Howls from the North Gate' so Silver Fang spawns in Howling Hollow.",
+            "4. Defeat Silver Fang and skin it for the Fang of Silver Fang.",
+            "5. Craft the Sigil of Solidarity (Silver Fang) at any Witch (except Sylvia) and use it from your inventory."
+        },
+        {
+            "1. Schliesse die Hernand-Fraktionsreihen ab: House Roberts, Alfonso, Serkis, Parish of Solumen und Vellua Fishermen's Guild.",
+            "2. Nimm bei House Celeste 'Silence from Afar' an (folge der goldenen Laternenlinie noerdlich von Sage's Peak und besiege Black Fang).",
+            "3. Schliesse 'Howls from the North Gate' ab, damit Silberzahn in Howling Hollow erscheint.",
+            "4. Besiege und haeute Silberzahn fuer den Fangzahn von Silberzahn.",
+            "5. Stelle das Sigil of Solidarity bei einer Hexe (ausser Sylvia) her und benutze es im Inventar."
+        },
+        {
+            "1. 完成赫尔南德阵营任务线：罗伯茨家族、阿方索家族、瑟基斯家族、索鲁门教区、维鲁亚渔夫公会。",
+            "2. 在塞莱斯特家族下接取并完成“远方的寂静（Silence from Afar）”，在贤者之峰北侧追踪金线击败黑牙。",
+            "3. 完成后续任务“北门的嚎叫（Howls from the North Gate）”，银牙将在嚎叫谷刷新。",
+            "4. 击败并剥皮获得银牙之牙。",
+            "5. 在女巫处（西尔维娅除外）制作团结印记并在背包使用，永久解锁。"
+        }
+    },
+    {
+        10u, MountGuideCategory::LegendaryBeasts, WorldRegion::Pailune, true,
+        "[BEAST]", "[BESTIE]", "[传奇兽]",
+        "Snowwhite Deer (Legendary Swift Deer)", "Schneeweisser Hirsch (Legendaerer Hirsch)", "雪白巨鹿（传奇疾行坐骑）",
+        "Permanent swift exploration deer mount unlocked by hunting the Snowwhite Deer in Pailune and crafting its Witch sigil.",
+        "Schneller Erkundungs-Hirsch, freigeschaltet durch Jagd in Pailune und Hexen-Siegel.",
+        "疾行探索型永久传奇巨鹿，在帕伊鲁内狩猎后找女巫制作印记解锁。",
+        "Near Silverwolf Mountain Ruins / Sanctum of Solace ('A' in Pailune)",
+        "Nahe Silverwolf Mountain Ruins / Sanctum of Solace ('A' in Pailune)",
+        "帕伊鲁内银狼山遗迹 / 慰藉圣所附近（地图Pailune字母A旁）",
+        {"Sanctum of Solace", "Silverwolf", "Pailune"},
+        {
+            "1. Go to Pailune near the Silverwolf Mountain Ancient Ruins and Sanctum of Solace (around the 'A' in Pailune on the map).",
+            "2. Look for the grazing deer herd; sneak up using a deer disguise or snipe the Snowwhite Deer from range before it bolts.",
+            "3. Skin the carcass to collect the Antlers of the Snow White Deer.",
+            "4. Take the antlers to any Witch (except Sylvia) to craft the Sigil of Solidarity and consume it from your inventory.",
+            nullptr
+        },
+        {
+            "1. Reise in Pailune zu den Silverwolf Mountain Ancient Ruins / Sanctum of Solace (beim 'A' in Pailune).",
+            "2. Suche die Hirschherde, schleiche dich mit Hirsch-Tarnung an oder erlege den weissen Hirsch aus der Ferne.",
+            "3. Haeute ihn fuer das Geweih des Schneeweissen Hirsches.",
+            "4. Stelle bei einer Hexe (ausser Sylvia) das Sigil of Solidarity her und benutze es im Inventar.",
+            nullptr
+        },
+        {
+            "1. 前往帕伊鲁内银狼山遗迹与慰藉圣所附近（大地图Pailune字母A一带）。",
+            "2. 找到鹿群，使用鹿皮伪装潜行或远程狙击放倒雪白巨鹿以免其受惊逃跑。",
+            "3. 剥皮获取雪白巨鹿鹿角。",
+            "4. 前往女巫处制作团结印记并在背包使用即可永久解锁。",
+            nullptr
+        }
+    },
+    {
+        11u, MountGuideCategory::LegendaryBeasts, WorldRegion::Pailune, true,
+        "[BEAST]", "[BESTIE]", "[传奇兽]",
+        "Icicle Edge Alpine Ibex (Boss Mount)", "Eiszapfen-Steinbock (Boss-Reittier)", "冰棱高山岩羊（Boss坐骑）",
+        "Permanent frost mountain hunter mount unlocked after Chapter 8 Longleaf Tribe quests and defeating Moren.",
+        "Dauerhafter Eis-Steinbock, freigeschaltet ab Kapitel 8 ueber die Longleaf-Tribe-Reihe und Boss Moren.",
+        "冰霜山地永久坐骑，第8章完成长叶部落任务线并击败莫伦后制作印记解锁。",
+        "Longleaf Forest / Ridgehunter Tannery (Pailune)",
+        "Longleaf Forest / Ridgehunter Tannery (Pailune)",
+        "长叶森林 / 岭猎制革厂（帕伊鲁内）",
+        {"Longleaf", "Ridgehunter", "Pailune"},
+        {
+            "1. Complete Chapter 7 and begin Chapter 8 by reading Jian's Journal.",
+            "2. Finish Pailune Militia faction quests to unlock the Skoghorn Tribe chain (including 'Soul Shepherd').",
+            "3. Clear the Longleaf Tribe quests ('Longleaf Forest Lost to Darkness' and 'Longroots Lost to Darkness') using wind fans and Axiom Force.",
+            "4. Complete 'The Sport Hunter', defeat Moren the Mistwood Huntmaster, and craft the Sigil of Solidarity at a Witch.",
+            nullptr
+        },
+        {
+            "1. Schliesse Kapitel 7 ab und starte Kapitel 8 ueber Jians Tagebuch.",
+            "2. Erledige die Pailune-Miliz-Quests fuer die Skoghorn-Tribe-Reihe (inkl. 'Soul Shepherd').",
+            "3. Schliesse die Longleaf-Tribe-Quests ab (Windraeder + Axiom-Kraft nutzen).",
+            "4. Schliesse 'The Sport Hunter' ab, besiege Moren den Mistwood Huntmaster und schmiede das Siegel bei einer Hexe.",
+            nullptr
+        },
+        {
+            "1. 完成第7章并阅读简的日志开启第8章。",
+            "2. 完成帕伊鲁内民兵阵营任务，解锁斯考格霍恩部落任务线（含灵魂牧羊人）。",
+            "3. 使用风扇与公理之力完成长叶部落的黑暗净化任务。",
+            "4. 完成“竞技猎手（The Sport Hunter）”，击败迷雾林猎手大师莫伦，在女巫处制作团结印记解锁。",
+            nullptr
+        }
+    },
+    {
+        12u, MountGuideCategory::LegendaryBeasts, WorldRegion::CrimsonDesert, true,
+        "[BEAST]", "[BESTIE]", "[传奇兽]",
+        "Rock Tusk Warthog (Legendary Juggernaut)", "Felszahn-Warzenschwein (Boss-Reittier)", "岩牙疣猪（传奇重装野猪）",
+        "Permanent heavy warthog mount unlocked by defeating boss Ravok of the Savage Fangs at Bordig Camp.",
+        "Schweres Kampf-Warzenschwein, freigeschaltet durch Boss Ravok im Bordig Camp.",
+        "重装冲锋型永久疣猪坐骑，在博尔迪格营地击败狂牙拉沃克后制作印记解锁。",
+        "Bordig Camp (SE of Tashkalp, NW of Red River, Desert)",
+        "Bordig Camp (SO von Tashkalp, NW von Red River, Wueste)",
+        "博尔迪格营地（沙漠区，塔什卡尔普东南、红河西北）",
+        {"Bordig", "Tashkalp", "Red River"},
+        {
+            "1. Travel to Bordig Camp in the Crimson Desert region (southeast of Tashkalp, northwest of Red River).",
+            "2. Clear out the boar-riding bandits guarding the camp.",
+            "3. Defeat the camp boss Ravok of the Savage Fangs and loot his rare beast material.",
+            "4. Take the drop to any Witch (except Sylvia) to craft the Sigil of Solidarity and consume it from your inventory.",
+            nullptr
+        },
+        {
+            "1. Reise zum Bordig Camp in der Wueste (suedoestlich von Tashkalp, nordwestlich von Red River).",
+            "2. Besiege die Warzenschwein-Banditen im Lager.",
+            "3. Besiege den Boss Ravok of the Savage Fangs und sammle seine seltene Beute ein.",
+            "4. Stelle das Sigil of Solidarity bei einer Hexe (ausser Sylvia) her und benutze es im Inventar.",
+            nullptr
+        },
+        {
+            "1. 前往红色沙漠区域的博尔迪格营地（塔什卡尔普东南、红河西北）。",
+            "2. 清理营地内的野猪骑兵土匪。",
+            "3. 击败Boss狂牙拉沃克并拾取稀有掉落材料。",
+            "4. 前往女巫处（西尔维娅除外）制作团结印记并在背包使用，永久解锁。",
+            nullptr
+        }
+    },
+    {
+        13u, MountGuideCategory::SpecialAndWild, WorldRegion::Demeniss, true,
+        "[SPECIAL]", "[SPEZIAL]", "[特殊]",
+        "Leaping Kuku Bird (Hatched Mount)", "Kuku-Vogel (Ausgebruetetes Reittier)", "跳跃库库鸟（孵化永久坐骑）",
+        "Permanent agile jumping bird mount hatched from a secret egg hidden inside Bloodsteel Camp.",
+        "Agiles Sprung-Reittier, ausgebrueht aus einem geheimen Ei im Bloodsteel Camp.",
+        "灵活跳跃型永久坐骑，从血钢营地密室获取鸟蛋并孵化解锁。",
+        "Bloodsteel Camp (Steel Mountains, southern Demeniss coast)",
+        "Bloodsteel Camp (Steel Mountains, Suedkueste Demeniss)",
+        "血钢营地（钢铁山脉，德梅尼斯南部海岸）",
+        {"Bloodsteel", "Steel Mountains", ""},
+        {
+            "1. Infiltrate or clear Bloodsteel Camp in the Steel Mountains (south-southeast of Hernand).",
+            "2. Find the north tower with a red arrow painted on its lower wall and flip the hidden wall panel.",
+            "3. Pick up the Kuku Bird Egg inside and read the Kuku book on the nearby table.",
+            "4. Carry the egg to a light-colored active nest on your map (avoid burnt nests), place it inside, wait ~5 minutes, and select 'Hatch'.",
+            nullptr
+        },
+        {
+            "1. Schleiche in das Bloodsteel Camp in den Steel Mountains (sued-suedoestlich von Hernand) oder raeume es.",
+            "2. Suche den Nordturm mit rotem Pfeil an der unteren Wand und oeffne das geheime Wandpaneel.",
+            "3. Nimm das Kuku-Vogel-Ei und lies das Kuku-Buch auf dem Tisch daneben.",
+            "4. Bringe das Ei zu einem hellen, aktiven Nest auf der Karte (keine verbrannten Nester), warte ca. 5 Minuten und waehle 'Ausbrueten'.",
+            nullptr
+        },
+        {
+            "1. 潜入或清理钢铁山脉的血钢营地（赫尔南德南偏东南方向）。",
+            "2. 找到北塔下墙画有红色箭头的位置，翻开隐藏墙板。",
+            "3. 拾取库库鸟蛋并阅读旁边桌上的库库鸟书籍。",
+            "4. 将蛋带到地图上浅色活跃鸟巢（勿选烧焦的废巢），放入等待约5分钟后选择“孵化”即可永久解锁。",
+            nullptr
+        }
+    },
+    {
+        14u, MountGuideCategory::SpecialAndWild, WorldRegion::CrimsonDesert, true,
+        "[SPECIAL]", "[SPEZIAL]", "[特殊]",
+        "Red-Feathered Raptor (Tamed Combat Mount)", "Rotfeder-Raptor (Gezaehmtes Reittier)", "红羽迅猛龙（驯服坐骑）",
+        "Fast combat raptor mount obtained by subduing enemy raptor riders in the desert and feeding the raptor Raw Meat.",
+        "Schneller Kampf-Raptor: Gegnerische Raptor-Reiter in der Wueste besiegen und mit rohem Fleisch zaehmen.",
+        "高速战斗迅猛龙坐骑，在沙漠击败敌方骑手后用生肉驯服。",
+        "Arid desert enemy camps (bring Raw Meat from a butcher/pig-sign vendor)",
+        "Wuesten-Gegnerlager (Rohes Fleisch beim Metzger/Schweineschild kaufen)",
+        "干旱沙漠敌方营地（先在屠夫/猪头标志商人处备好生肉）",
+        {"Tashkalp", "Red River", ""},
+        {
+            "1. Buy or loot Raw Meat first (look for pig-sign butcher stalls in desert towns).",
+            "2. Find an arid desert enemy camp where riders are mounted on Red-Feathered Raptors.",
+            "3. Knock the rider off, subdue the raptor in combat, then approach carefully and feed it Raw Meat to tame it permanently.",
+            nullptr, nullptr
+        },
+        {
+            "1. Besorge zuerst rohes Fleisch (Metzger mit Schweineschild in Wuestenstaedten).",
+            "2. Suche ein Gegnerlager in der Wueste mit Rotfeder-Raptor-Reitern.",
+            "3. Wirf den Reiter ab, schwaeche den Raptor im Kampf, naehere dich vorsichtig und fuettere ihn mit rohem Fleisch.",
+            nullptr, nullptr
+        },
+        {
+            "1. 先购买或打猎准备好生肉（沙漠城镇带猪头标志的肉铺可买）。",
+            "2. 前往干旱沙漠中敌方骑乘红羽迅猛龙的营地。",
+            "3. 击落骑手并在战斗中制服迅猛龙，随后小心靠近喂食生肉即可驯服。",
+            nullptr, nullptr
+        }
+    },
+};
+
+} // namespace
+
+std::vector<MountGuideEntry> build_mount_unlock_guide(
+    const QuestWorldSnapshot& snap,
+    MountGuideCategory cat_filter,
+    std::string_view search_query,
+    UiLanguage lang) {
+
+    std::vector<MountGuideEntry> out;
+    out.reserve(std::size(kMountGuideSpecs));
+    const bool have_player = is_coord_nonzero(snap.player_x, snap.player_y, snap.player_z);
+
+    for (const auto& spec : kMountGuideSpecs) {
+        if (cat_filter != MountGuideCategory::All && spec.category != cat_filter) {
+            continue;
+        }
+        MountGuideEntry e{};
+        e.id = spec.id;
+        e.category = spec.category;
+        e.region = spec.region;
+        e.is_permanent = spec.is_permanent;
+        e.badge = pick_lang_str(lang, spec.badge_en, spec.badge_de, spec.badge_zh);
+        e.name = pick_lang_str(lang, spec.name_en, spec.name_de, spec.name_zh);
+        e.summary = pick_lang_str(lang, spec.summary_en, spec.summary_de, spec.summary_zh);
+        e.location_hint = pick_lang_str(lang, spec.loc_en, spec.loc_de, spec.loc_zh);
+
+        const char* const* raw_steps =
+            (lang == UiLanguage::German) ? spec.steps_de :
+            (lang == UiLanguage::Chinese) ? spec.steps_zh : spec.steps_en;
+        for (size_t s = 0; s < 5u; ++s) {
+            if (raw_steps[s] && raw_steps[s][0] != '\0') {
+                e.steps.emplace_back(raw_steps[s]);
+            }
+        }
+
+        if (!search_query.empty()) {
+            bool matched = contains_icase(e.name, search_query) ||
+                           contains_icase(e.summary, search_query) ||
+                           contains_icase(e.location_hint, search_query) ||
+                           contains_icase(e.badge, search_query) ||
+                           contains_icase(spec.name_en, search_query) ||
+                           contains_icase(spec.loc_en, search_query);
+            if (!matched) {
+                for (const auto& st : e.steps) {
+                    if (contains_icase(st, search_query)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                continue;
+            }
+        }
+
+        // Resolve live world coordinates from loaded POIs or Abyss Nexus teleporters using verified landmark keys.
+        for (size_t k = 0; k < 3u && !e.has_coord; ++k) {
+            const char* key = spec.landmark_keys[k];
+            if (!key || key[0] == '\0') {
+                continue;
+            }
+            for (const auto& p : snap.completion_pois) {
+                if (!p.has_coord || !is_coord_nonzero(p.x, p.y, p.z)) {
+                    continue;
+                }
+                if (contains_icase(p.title, key) || contains_icase(p.subtitle, key)) {
+                    e.has_coord = true;
+                    e.x = p.x;
+                    e.y = p.y;
+                    e.z = p.z;
+                    e.matched_landmark = p.title;
+                    break;
+                }
+            }
+            if (!e.has_coord) {
+                for (const auto& tp : snap.teleporters) {
+                    if (!is_coord_nonzero(tp.x, tp.y, tp.z)) {
+                        continue;
+                    }
+                    if (contains_icase(tp.title, key) || contains_icase(tp.near_landmark, key)) {
+                        e.has_coord = true;
+                        e.x = tp.x;
+                        e.y = tp.y;
+                        e.z = tp.z;
+                        e.matched_landmark = !tp.near_landmark.empty() ? tp.near_landmark : tp.title;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (e.has_coord && have_player) {
+            e.distance_m = horizontal_distance(snap.player_x, snap.player_z, e.x, e.z);
+            e.compass_dir = bearing_to_compass(compute_bearing_deg(snap.player_x, snap.player_z, e.x, e.z));
+        }
+
+        out.push_back(std::move(e));
+    }
+
+    return out;
+}
+
 bool is_cleanup_target_completed(
     const QuestWorldSnapshot& snap,
     CleanupTargetKind kind,

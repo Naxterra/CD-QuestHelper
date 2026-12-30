@@ -41,6 +41,7 @@ enum class NavIconKind : uint8_t {
     Puzzles = 6,
     Vendors = 7,
     Settings = 8,
+    Mounts = 9,
 };
 
 class FluentRenderer {

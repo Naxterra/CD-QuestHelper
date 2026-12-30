@@ -140,7 +140,7 @@ private:
     std::string nearby_query_utf8_;
 
     // UI-thread-only state
-    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Completion, 6 = Puzzles & Abyss, 7 = Vendors, 8 = Settings
+    int active_tab_ = 0; // 0 = Quests, 1 = Memories, 2 = Bounties, 3 = Teleporters, 4 = Nearby, 5 = Completion, 6 = Puzzles & Abyss, 7 = Vendors, 8 = Settings, 9 = Mounts
     QuestCategory category_filter_ = QuestCategory::All;
     QuestSortMode quest_sort_mode_ = QuestSortMode::Distance;
     const QuestWorldSnapshot* cached_filter_snap_ptr_ = nullptr;
@@ -192,6 +192,13 @@ private:
     int vendor_dir_scroll_ = 0;
     int vendor_scroll_ = 0;
     std::vector<size_t> filtered_vendor_indices_;
+    MountGuideCategory mount_cat_filter_ = MountGuideCategory::All;
+    std::string mount_search_utf8_;
+    uint32_t selected_mount_id_ = 1u;
+    int mount_scroll_ = 0;
+    int mount_detail_scroll_ = 0;
+    int last_max_mount_detail_scroll_ = 0;
+    std::vector<MountGuideEntry> cached_mount_items_;
     bool search_focused_ = false;
     uint32_t selected_mission_key_ = 0;
     int list_scroll_ = 0;
