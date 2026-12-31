@@ -2367,7 +2367,7 @@ void QuestOverlay::paint(HWND hwnd) {
         tr(L"Puzzles & Abyss Guide", L"Raetsel- & Abyss-Guide", L"谜题与深渊指南"),
         tr(L"Nearby Vendors & Items", L"Haendler & Sortiment", L"附近商人与商品"),
         tr(L"Settings & Hotkeys", L"Einstellungen & Tasten", L"设置与快捷键"),
-        tr(L"Mounts & ELI5 Unlock Guide", L"Reittiere & Freischalt-Guide", L"坐骑解锁保姆级指南"),
+        tr(L"Mounts & Unlock Guide", L"Reittiere & Freischalt-Guide", L"坐骑解锁指南"),
     };
     const std::wstring nav_badges[10] = {
         L"",
@@ -4355,15 +4355,15 @@ void QuestOverlay::paint(HWND hwnd) {
                 loc_line, kColText);
             dy += 56;
 
-            // Step-by-Step ELI5 Guide header
+            // Step-by-Step Unlock Guide header
             draw_text_line(hdc, font_bold_, RECT{dl, dy, dr, dy + 20},
-                tr(L"Step-by-Step Unlock Guide (ELI5)", L"Schritt-fuer-Schritt-Anleitung", L"保姆级解锁步骤"), kColBlue);
+                tr(L"Step-by-Step Unlock Guide", L"Schritt-fuer-Schritt-Anleitung", L"解锁步骤"), kColBlue);
             dy += 24;
 
             const int footer_h = 46;
             const int steps_bottom = detail_panel.bottom - footer_h;
             int step_y = dy - mount_detail_scroll_;
-            RECT clip_rc{dl - 2 + content_ox, dy, dr + 2 + content_ox, steps_bottom};
+            RECT clip_rc{dl - 2, dy, dr + 2, steps_bottom};
             renderer_.push_clip(clip_rc);
             for (const auto& step_text : m.steps) {
                 const int text_h = std::max(20, draw_text_wrapped(hdc, font_body_, RECT{dl + 12, -2000, dr - 12, -1880},
