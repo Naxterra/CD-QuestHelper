@@ -506,6 +506,10 @@ constexpr size_t kServerTfSlotTeleportSectorPos = 51; // +0x198 (0x03040D90)
 constexpr size_t kServerTfMinVtableSlots = kServerTfSlotTeleportSectorPos + 1;
 constexpr size_t kServerTfMaxVtableSlots = 128;
 constexpr size_t kServerTfVtablePoolCount = 8;
+constexpr size_t kServerPlayerSlotIsPlayer = 47; // +0x178 (called at 0x03043BDD inside 0x03043090 right after SectorPos update)
+constexpr size_t kServerPlayerMinVtableSlots = kServerPlayerSlotIsPlayer + 1;
+constexpr size_t kServerPlayerMaxVtableSlots = 2048;
+constexpr size_t kServerPlayerVtablePoolCount = 4;
 constexpr uint32_t kCarriedFbRingCap = 16; // power of 2
 
 struct ServerSectorPos {
@@ -532,6 +536,7 @@ using FnReleaseActorRef = void(__fastcall*)(ServerActorRef* ref);
 using FnTransformGetSectorPos = ServerSectorPos*(__fastcall*)(void* transform_comp, ServerSectorPos* out_pos);
 using FnServerTransformSlot42 = void(__fastcall*)(void* server_tf_comp, uint8_t arg2);
 using FnServerTransformTeleportSectorPos = void(__fastcall*)(void* server_tf_comp, const ServerSectorPos* dest_pos, float yaw);
+using FnServerPlayerSlot47 = uint8_t(__fastcall*)(void* server_player);
 
 struct PendingCarriedTeleport {
     std::atomic<uint32_t> state{0}; // 0=idle, 1=writing, 2=pending, 3=reading
@@ -564,6 +569,14 @@ std::atomic<uint32_t> g_srv_tf_vtable_pool_next{0};
 std::atomic<void*> g_hooked_srv_tf_obj{nullptr};
 std::atomic<uintptr_t*> g_hooked_srv_tf_vt{nullptr};
 std::atomic<FnServerTransformSlot42> g_orig_srv_tf_slot42{nullptr};
+
+alignas(16) uintptr_t g_srv_player_vtable_pool[kServerPlayerVtablePoolCount][kServerPlayerMaxVtableSlots + 16] = {};
+std::atomic<uintptr_t*> g_srv_player_vtable_pool_orig[kServerPlayerVtablePoolCount]{};
+std::atomic<uint32_t> g_srv_player_vtable_pool_next{0};
+std::atomic<void*> g_hooked_srv_player_obj{nullptr};
+std::atomic<uintptr_t*> g_hooked_srv_player_vt{nullptr};
+std::atomic<FnServerPlayerSlot47> g_orig_srv_player_slot47{nullptr};
+thread_local bool g_in_carried_tp_sync = false;
 std::atomic<bool> g_keep_carried_on_tp_atomic{true};
 std::atomic<uint32_t> g_last_server_captured_catchee_key{0};
 PendingCarriedTeleport g_pending_carried_tp{};
@@ -6369,6 +6382,145 @@ void seh_capture_carried_before_teleport(const ResolvedQuestSymbols& syms, void*
     }
 }
 
+void seh_follow_carried_actor_on_shard(const ResolvedQuestSymbols& syms, const void* server_self_player,
+    uint32_t fallback_catchee_key) noexcept;
+
+uint8_t __fastcall nax_qh_server_player_slot47_hook(void* self) noexcept {
+    // Runs synchronously inside 0x03043090 at 0x03043BDD right after 0x00805D00 writes Kliff's
+    // new ServerSectorPos and BEFORE Sector A unloads and despawns cross-region outlaws (e.g. Haldin).
+    if (!g_in_carried_tp_sync &&
+        g_pending_carried_tp.state.load(std::memory_order_relaxed) == 2u &&
+        !g_server_shutdown.load(std::memory_order_acquire) &&
+        g_server_syms_ready.load(std::memory_order_acquire) &&
+        g_keep_carried_on_tp_atomic.load(std::memory_order_acquire) &&
+        self != nullptr) {
+        g_in_carried_tp_sync = true;
+        seh_follow_carried_actor_on_shard(g_server_syms, self, 0u);
+        g_in_carried_tp_sync = false;
+    }
+    if (auto orig = g_orig_srv_player_slot47.load(std::memory_order_acquire)) {
+        return orig(self);
+    }
+    return 1u;
+}
+
+void seh_install_server_player_hook_on_shard(const ResolvedQuestSymbols& syms, const void* server_self_player) noexcept {
+    __try {
+        if (!server_self_player || !syms.can_preserve_carried_on_teleport()) return;
+        void* sp_obj = const_cast<void*>(server_self_player);
+        auto* cur_vt = *reinterpret_cast<uintptr_t* const*>(sp_obj);
+        if (!cur_vt) return;
+        const uintptr_t self_hook_va = reinterpret_cast<uintptr_t>(&nax_qh_server_player_slot47_hook);
+        if (cur_vt[kServerPlayerSlotIsPlayer] == self_hook_va) {
+            g_hooked_srv_player_obj.store(sp_obj, std::memory_order_release);
+            g_hooked_srv_player_vt.store(cur_vt, std::memory_order_release);
+            return;
+        }
+
+        const uintptr_t vt_va = reinterpret_cast<uintptr_t>(cur_vt);
+        const bool vt_in_exe = is_in_module(vt_va, syms.module_base, syms.image_size);
+        if (vt_in_exe) {
+            if (!is_in_range(cur_vt[kServerPlayerSlotIsPlayer], syms.code_base, syms.code_size)) {
+                publish_carried_tp_feedback(1u, 0u, 7u, 0, 0, 0.0f, 0.0f, 0.0f);
+                return;
+            }
+        } else {
+            if (!is_executable_code_ptr(cur_vt[kServerPlayerSlotIsPlayer])) {
+                publish_carried_tp_feedback(2u, 0u, 7u, 0, 0, 0.0f, 0.0f, 0.0f);
+                return;
+            }
+        }
+        for (size_t i = 0; i < kServerPlayerMinVtableSlots; ++i) {
+            const uintptr_t entry = cur_vt[i];
+            if (!is_in_range(entry, syms.code_base, syms.code_size) && !is_executable_code_ptr(entry)) {
+                publish_carried_tp_feedback(static_cast<uint32_t>(i), 3u, 7u, 0, 0, 0.0f, 0.0f, 0.0f);
+                return;
+            }
+        }
+
+        size_t slot_count = kServerPlayerMinVtableSlots;
+        for (size_t i = kServerPlayerMinVtableSlots; i < kServerPlayerMaxVtableSlots; ++i) {
+            const uintptr_t entry = cur_vt[i];
+            if (!is_in_range(entry, syms.code_base, syms.code_size) && !is_executable_code_ptr(entry)) {
+                break;
+            }
+            ++slot_count;
+        }
+        // Fail closed if ServerPlayer vtable exceeds static pool capacity so we never truncate a vtable.
+        if (slot_count >= kServerPlayerMaxVtableSlots) {
+            publish_carried_tp_feedback(static_cast<uint32_t>(slot_count), 4u, 7u, 0, 0, 0.0f, 0.0f, 0.0f);
+            return;
+        }
+
+        size_t prior_chain_count = 0;
+        uintptr_t prior_chain[kMaxVtableChainEntries] = {};
+        if (!vt_in_exe && cur_vt[slot_count] == 0 && cur_vt[slot_count + 1] == kVtableChainMagic) {
+            const size_t cnt = static_cast<size_t>(cur_vt[slot_count + 2]);
+            if (cnt <= kMaxVtableChainEntries) {
+                for (size_t i = 0; i < cnt; ++i) {
+                    const uintptr_t member = cur_vt[slot_count + 3 + i];
+                    if (member == self_hook_va) {
+                        g_hooked_srv_player_obj.store(sp_obj, std::memory_order_release);
+                        g_hooked_srv_player_vt.store(cur_vt, std::memory_order_release);
+                        return;
+                    }
+                    prior_chain[prior_chain_count++] = member;
+                }
+            }
+        }
+
+        uintptr_t* target_vt = nullptr;
+        for (uint32_t i = 0; i < kServerPlayerVtablePoolCount; ++i) {
+            if (g_srv_player_vtable_pool_orig[i].load(std::memory_order_acquire) == cur_vt) {
+                target_vt = g_srv_player_vtable_pool[i] + 1;
+                break;
+            }
+        }
+
+        if (!target_vt) {
+            uint32_t pool_idx = g_srv_player_vtable_pool_next.load(std::memory_order_acquire);
+            for (;;) {
+                if (pool_idx >= kServerPlayerVtablePoolCount) {
+                    return;
+                }
+                if (g_srv_player_vtable_pool_next.compare_exchange_weak(
+                        pool_idx, pool_idx + 1u, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                    break;
+                }
+            }
+            uintptr_t* dst = g_srv_player_vtable_pool[pool_idx];
+            dst[0] = cur_vt[-1];
+            std::memcpy(dst + 1, cur_vt, slot_count * sizeof(uintptr_t));
+            dst[1 + kServerPlayerSlotIsPlayer] = self_hook_va;
+            dst[1 + slot_count] = 0;
+            dst[2 + slot_count] = kVtableChainMagic;
+            size_t out_chain_cnt = 0;
+            for (size_t i = 0; i < prior_chain_count && out_chain_cnt + 1 < kMaxVtableChainEntries; ++i) {
+                dst[4 + slot_count + out_chain_cnt++] = prior_chain[i];
+            }
+            dst[4 + slot_count + out_chain_cnt++] = self_hook_va;
+            dst[3 + slot_count] = out_chain_cnt;
+            g_srv_player_vtable_pool_orig[pool_idx].store(cur_vt, std::memory_order_release);
+            target_vt = dst + 1;
+        }
+
+        g_orig_srv_player_slot47.store(
+            reinterpret_cast<FnServerPlayerSlot47>(cur_vt[kServerPlayerSlotIsPlayer]),
+            std::memory_order_release);
+
+        void* prev = InterlockedCompareExchangePointer(
+            reinterpret_cast<PVOID*>(sp_obj),
+            reinterpret_cast<PVOID>(target_vt),
+            reinterpret_cast<PVOID>(cur_vt));
+        if (prev == reinterpret_cast<PVOID>(cur_vt)) {
+            g_hooked_srv_player_obj.store(sp_obj, std::memory_order_release);
+            g_hooked_srv_player_vt.store(target_vt, std::memory_order_release);
+            publish_carried_tp_feedback(static_cast<uint32_t>(slot_count), 0u, 6u, 0, 0, 0.0f, 0.0f, 0.0f);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 void __fastcall nax_qh_server_tf_slot42_hook(void* self, uint8_t arg2) noexcept {
     if (!g_server_shutdown.load(std::memory_order_acquire) &&
         g_server_syms_ready.load(std::memory_order_acquire) &&
@@ -6398,6 +6550,7 @@ void seh_install_server_tf_hook_on_shard(const ResolvedQuestSymbols& syms, const
         if (cur_vt[kServerTfSlotPreTeleport] == self_hook_va) {
             g_hooked_srv_tf_obj.store(srv_tf, std::memory_order_release);
             g_hooked_srv_tf_vt.store(cur_vt, std::memory_order_release);
+            seh_install_server_player_hook_on_shard(syms, server_self_player);
             return;
         }
 
@@ -6437,6 +6590,7 @@ void seh_install_server_tf_hook_on_shard(const ResolvedQuestSymbols& syms, const
                     if (member == self_hook_va) {
                         g_hooked_srv_tf_obj.store(srv_tf, std::memory_order_release);
                         g_hooked_srv_tf_vt.store(cur_vt, std::memory_order_release);
+                        seh_install_server_player_hook_on_shard(syms, server_self_player);
                         return;
                     }
                     prior_chain[prior_chain_count++] = member;
@@ -6494,6 +6648,7 @@ void seh_install_server_tf_hook_on_shard(const ResolvedQuestSymbols& syms, const
             g_hooked_srv_tf_vt.store(target_vt, std::memory_order_release);
             publish_carried_tp_feedback(0u, 0u, 5u, 0, 0, 0.0f, 0.0f, 0.0f);
         }
+        seh_install_server_player_hook_on_shard(syms, server_self_player);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -10169,6 +10324,15 @@ void QuestGameBridge::tick_carried_actor_teleport(bool enabled, uint64_t now_ms,
         } else if (it.outcome == 5u) {
             nax::Logger::instance().info(
                 "Installed zero-code-patch ServerTransformActorComponent pre-teleport hook (slot 42).");
+        } else if (it.outcome == 6u) {
+            nax::Logger::instance().info(
+                "Installed zero-code-patch ServerPlayer sync teleport hook (slot 47, slots=%u).",
+                it.catchee_actor_key);
+        } else if (it.outcome == 7u) {
+            nax::Logger::instance().warn(
+                "ServerPlayer sync teleport hook skipped (reason=%u detail=%u).",
+                static_cast<unsigned>(it.actor_type),
+                it.catchee_actor_key);
         }
     }
     g_carried_tp_fb_ring.read_idx.store(fb_r, std::memory_order_release);
@@ -10198,8 +10362,9 @@ void QuestGameBridge::tick_carried_actor_teleport(bool enabled, uint64_t now_ms,
             cached_self_actor_key_ = ps.self_actor_key;
             cached_self_session_id_ = ps.self_session_id;
 
-            // Install (or refresh after save reload) the server-side pre-teleport hook on server_player.
+            // Install (or refresh after save reload) the server-side pre-teleport & sync hooks on server_player.
             const bool need_hook = (g_hooked_srv_tf_obj.load(std::memory_order_acquire) == nullptr) ||
+                                   (g_hooked_srv_player_obj.load(std::memory_order_acquire) == nullptr) ||
                                    (last_srv_tf_hook_req_actor_key_ != ps.self_actor_key);
             if (need_hook && (last_srv_tf_hook_req_ms_ == 0u || (now_ms - last_srv_tf_hook_req_ms_) >= 3000u)) {
                 NaxServerPinCommandData cmd{};
